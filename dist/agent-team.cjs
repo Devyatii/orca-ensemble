@@ -1,10 +1,9 @@
 "use strict";
 
 // src/cli/agent-team.ts
-var import_node_child_process = require("node:child_process");
-var import_node_fs = require("node:fs");
+var import_node_fs2 = require("node:fs");
 var import_node_net = require("node:net");
-var import_node_path = require("node:path");
+var import_node_path2 = require("node:path");
 
 // src/shared/agents.ts
 var CHAT_AGENTS = /* @__PURE__ */ new Set(["claude", "codex", "omp", "grok", "cursor", "kimi", "copilot"]);
@@ -21,14 +20,55 @@ var import_node_crypto = require("node:crypto");
 function rootKey(pluginRoot2) {
   return (0, import_node_crypto.createHash)("sha256").update(pluginRoot2).digest("hex").slice(0, 12);
 }
-function socketPath(pluginRoot2) {
-  return `/tmp/orca-ensemble-${rootKey(pluginRoot2)}.sock`;
+function folderKey(pluginRoot2, os) {
+  return rootKey(os === "win32" ? pluginRoot2.toLowerCase() : pluginRoot2);
+}
+function socketPath(pluginRoot2, os = process.platform) {
+  if (os === "win32") return `\\\\.\\pipe\\orca-ensemble-${folderKey(pluginRoot2, os)}`;
+  return `/tmp/orca-ensemble-${folderKey(pluginRoot2, os)}.sock`;
+}
+function orcaCliName(os = process.platform) {
+  return os === "win32" ? "orca.exe" : "orca";
+}
+function commandLineTooLong(error, os = process.platform) {
+  return os === "win32" && error?.code === "ENAMETOOLONG" ? "The prompt is too long for a Windows command line (about 32,000 characters at most); shorten it." : null;
+}
+
+// src/cli/orca-cli.ts
+var import_node_child_process = require("node:child_process");
+var import_node_fs = require("node:fs");
+var import_node_path = require("node:path");
+function orcaCli() {
+  if (process.env.ORCA_CLI_COMMAND && (0, import_node_fs.existsSync)(process.env.ORCA_CLI_COMMAND)) return process.env.ORCA_CLI_COMMAND;
+  const beside = process.env.ORCA_CLI_BIN_DIR ? (0, import_node_path.join)(process.env.ORCA_CLI_BIN_DIR, orcaCliName()) : null;
+  if (beside && (0, import_node_fs.existsSync)(beside)) return beside;
+  return "orca";
+}
+function runOrca(args, timeoutMs) {
+  return new Promise((resolve) => {
+    try {
+      (0, import_node_child_process.execFile)(orcaCli(), [...args, "--json"], { env: process.env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+        let parsed = null;
+        try {
+          const text = String(stdout).trim();
+          parsed = JSON.parse(text.startsWith("{") ? text : text.slice(text.lastIndexOf("\n{") + 1));
+        } catch {
+          parsed = null;
+        }
+        if (parsed?.ok) return resolve({ ok: true, result: parsed.result });
+        resolve({ ok: false, error: parsed?.error?.message ?? (String(stderr).trim() || error?.message || "orca CLI failed"), code: parsed?.error?.code });
+      });
+    } catch (error) {
+      const failure = error;
+      resolve({ ok: false, error: commandLineTooLong(failure) ?? (failure.message || "orca CLI failed") });
+    }
+  });
 }
 
 // src/cli/agent-team.ts
 function pluginRoot() {
-  const here = (0, import_node_path.dirname)((0, import_node_fs.realpathSync)(process.argv[1] ?? __filename));
-  return (0, import_node_fs.realpathSync)((0, import_node_path.join)(here, ".."));
+  const here = (0, import_node_path2.dirname)((0, import_node_fs2.realpathSync)(process.argv[1] ?? __filename));
+  return (0, import_node_fs2.realpathSync)((0, import_node_path2.join)(here, ".."));
 }
 function readStdin(waitMs) {
   return new Promise((resolve) => {
@@ -104,26 +144,6 @@ async function main() {
     process.stderr.write("agent-team: the Ensemble plugin is not running in Orca (enable it in Settings \u2192 Plugins), so the team can't be reached.\n");
     return 2;
   }
-}
-function orcaCli() {
-  if (process.env.ORCA_CLI_COMMAND && (0, import_node_fs.existsSync)(process.env.ORCA_CLI_COMMAND)) return process.env.ORCA_CLI_COMMAND;
-  if (process.env.ORCA_CLI_BIN_DIR && (0, import_node_fs.existsSync)((0, import_node_path.join)(process.env.ORCA_CLI_BIN_DIR, "orca"))) return (0, import_node_path.join)(process.env.ORCA_CLI_BIN_DIR, "orca");
-  return "orca";
-}
-function runOrca(args, timeoutMs) {
-  return new Promise((resolve) => {
-    (0, import_node_child_process.execFile)(orcaCli(), [...args, "--json"], { env: process.env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
-      let parsed = null;
-      try {
-        const text = String(stdout).trim();
-        parsed = JSON.parse(text.startsWith("{") ? text : text.slice(text.lastIndexOf("\n{") + 1));
-      } catch {
-        parsed = null;
-      }
-      if (parsed?.ok) return resolve({ ok: true, result: parsed.result });
-      resolve({ ok: false, error: parsed?.error?.message ?? (String(stderr).trim() || error?.message || "orca CLI failed"), code: parsed?.error?.code });
-    });
-  });
 }
 function send(path, request) {
   return new Promise((resolve) => {

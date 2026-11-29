@@ -8,6 +8,7 @@ import { Button, Icon, Segmented, Spinner } from "../kit";
 import { call } from "../orca";
 import { GrowText, languageOptions, Select, type LanguageChoice } from "./controls";
 import type { TeamDraft } from "./draft";
+import { projectOfFocus } from "./project";
 import type { Check } from "./validate";
 
 type Where = "here" | "worktree";
@@ -39,8 +40,7 @@ export function StartModal({ team, check, onClose, onStarted }: { team: TeamDraf
       .then((next) => {
         setState(next);
         const projects = next.projects.filter((project) => project.kind === "git");
-        const path = next.focused?.path ?? "";
-        const match = projects.find((project) => path === project.path || path.startsWith(`${project.path}/`)) ?? projects.find((project) => project.name === next.focused?.name) ?? projects[0];
+        const match = projectOfFocus(projects, next.focused);
         setProjectPath((current) => current || match?.path || "");
       })
       .catch((reason: Error) => setLoadError(reason?.message ?? String(reason)));

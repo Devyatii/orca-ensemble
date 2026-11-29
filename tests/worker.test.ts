@@ -1,6 +1,6 @@
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { handleShim, initCollaboration, onAgentStatus } from "../src/worker/collab";
@@ -648,7 +648,7 @@ describe("the launch hook", () => {
 
   it("puts agent-team on every agent's PATH", async () => {
     const event = await onAgentLaunch(deps(), { agent: "codex", workspaceId: "p::/repo", terminalId: "t1", command: "codex", env: {} });
-    expect(event.env.PATH?.startsWith("/plugins/agent-team/bin:")).toBe(true);
+    expect(event.env.PATH?.startsWith(`${join("/plugins/agent-team", "bin")}${delimiter}`)).toBe(true);
     expect(event.env.AGENT_TEAM_SOCKET).toBe("/tmp/s.sock");
   });
 

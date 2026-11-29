@@ -21,6 +21,11 @@ export type OrcaModelList = { models: OrcaModel[]; listing: boolean };
 export const RUNTIME_FILE = "orca-runtime.json";
 /** Where Orca moves a socket whose path would be too long; it must then sit in this user's private folders. */
 const SHORT_SOCKET_DIR = "/tmp/.orca-daemon-";
+/**
+ * A Windows pipe on this machine: `\\.\pipe\<name>` or `\\?\pipe\<name>`, the name without `\` (Windows allows none in
+ * it) or `/`, and not `.` or `..`. Windows resolves `..` in a `\\.\` path, so `\\.\pipe\..\UNC\<host>\…` is on <host>.
+ */
+const LOCAL_PIPE = /^\\\\[.?]\\pipe\\(?!\.\.?$)[^\\/]+$/i;
 const MAX_ANSWER = 8 * 1024 * 1024;
 /** How long Orca waits for a listing it started (its model picker's wait), with some room. */
 const LISTING_WAIT_MS = 40_000;
@@ -46,21 +51,25 @@ export function socketTrusted(endpoint: string, uid: number | undefined = proces
   }
 }
 
-/** Orca's local runtime from its profile: its socket (or Windows pipe) and token; null when there is none to trust. */
-export function runtimeOf(profile: string, trusted: (endpoint: string) => boolean = socketTrusted): Runtime | null {
+/**
+ * Orca's local runtime from its profile: its socket and token; null when there is none to trust. On Windows it is a
+ * named pipe, and only one on this machine: a pipe on another host would get the token over SMB.
+ */
+export function runtimeOf(profile: string, trusted: (endpoint: string) => boolean = socketTrusted, os: NodeJS.Platform = process.platform): Runtime | null {
   let meta: { transports?: unknown; transport?: unknown; authToken?: unknown } | null;
   try {
     meta = JSON.parse(readFileSync(join(profile, RUNTIME_FILE), "utf8"));
   } catch {
     return null;
   }
+  const kind = os === "win32" ? "named-pipe" : "unix";
   const transports: unknown[] = Array.isArray(meta?.transports) ? meta.transports : meta?.transport ? [meta.transport] : [];
   const local = transports.find((entry): entry is { kind: string; endpoint: string } => {
     const transport = entry as { kind?: unknown; endpoint?: unknown } | null;
-    return (transport?.kind === "unix" || transport?.kind === "named-pipe") && typeof transport.endpoint === "string" && transport.endpoint.length > 0;
+    return transport?.kind === kind && typeof transport.endpoint === "string" && transport.endpoint.length > 0 && (os !== "win32" || LOCAL_PIPE.test(transport.endpoint));
   });
   if (!local || typeof meta?.authToken !== "string" || !meta.authToken) return null;
-  if (local.kind === "unix" && !trusted(local.endpoint)) return null;
+  if (os !== "win32" && !trusted(local.endpoint)) return null;
   return { endpoint: local.endpoint, token: meta.authToken };
 }
 

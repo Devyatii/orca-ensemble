@@ -14,6 +14,7 @@ import { OrcaAdapter, type OrcaWorker } from "./adapter";
 import { createApi } from "./api";
 import { handleShim, initCollaboration, noteAgentWorking, onAgentStatus, startSweep } from "./collab";
 import { onAgentLaunch, onAgentPrompt, type HookDeps } from "./hooks";
+import { listenRetrying } from "./listen";
 import { Store } from "./store";
 import { teamOfLead } from "./teams";
 
@@ -177,15 +178,19 @@ export function deactivate(): void {
 }
 
 /**
- * Serves `agent-team` on a Unix socket. Protocol 1: one JSON request line in, one JSON response out. Protocol 2 (the
- * request says `protocol: 2`): while the request is handled, the worker may send `exec` lines, which the command runs
- * as `orca <args> --json` in its own shell and answers with `exec-result` lines; the reply line ends the connection.
+ * Serves `agent-team` on a Unix socket (a named pipe on Windows). Protocol 1: one JSON request line in, one JSON
+ * response out. Protocol 2 (the request says `protocol: 2`): while the request is handled, the worker may send `exec`
+ * lines, which the command runs as `orca <args> --json` in its own shell and answers with `exec-result` lines; the reply
+ * line ends the connection.
  */
 function serveShim(path: string, handle: (request: ShimRequest, caller: Caller | null) => Promise<{ text: string; isError: boolean }>, log: (message: string) => void): Server {
-  try {
-    unlinkSync(path);
-  } catch {
-    // No stale socket.
+  // A pipe can't be removed (trying connects to whoever holds it), and goes away with its last holder.
+  if (process.platform !== "win32") {
+    try {
+      unlinkSync(path);
+    } catch {
+      // No stale socket.
+    }
   }
   const server = createServer((socket) => {
     let buffer = "";
@@ -261,7 +266,6 @@ function serveShim(path: string, handle: (request: ShimRequest, caller: Caller |
     });
     socket.on("error", () => undefined);
   });
-  server.on("error", (error) => log(`agent-team socket: ${String(error)}`));
-  server.listen(path);
+  listenRetrying(server, path, log);
   return server;
 }

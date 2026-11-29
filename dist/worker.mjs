@@ -9,7 +9,7 @@ var __export = (target, all) => {
 import { realpathSync } from "node:fs";
 import { createServer } from "node:net";
 import { unlinkSync } from "node:fs";
-import { dirname as dirname3, join as join10 } from "node:path";
+import { dirname as dirname3, join as join9 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/shared/json.ts
@@ -85,11 +85,28 @@ import { join } from "node:path";
 function rootKey(pluginRoot2) {
   return createHash("sha256").update(pluginRoot2).digest("hex").slice(0, 12);
 }
-function socketPath(pluginRoot2) {
-  return `/tmp/orca-ensemble-${rootKey(pluginRoot2)}.sock`;
+function folderKey(pluginRoot2, os) {
+  return rootKey(os === "win32" ? pluginRoot2.toLowerCase() : pluginRoot2);
 }
-function dataDir(pluginRoot2) {
-  return join(homedir(), ".orca-ensemble", rootKey(pluginRoot2));
+function socketPath(pluginRoot2, os = process.platform) {
+  if (os === "win32") return `\\\\.\\pipe\\orca-ensemble-${folderKey(pluginRoot2, os)}`;
+  return `/tmp/orca-ensemble-${folderKey(pluginRoot2, os)}.sock`;
+}
+function orcaCliName(os = process.platform) {
+  return os === "win32" ? "orca.exe" : "orca";
+}
+function commandLineTooLong(error2, os = process.platform) {
+  return os === "win32" && error2?.code === "ENAMETOOLONG" ? "The prompt is too long for a Windows command line (about 32,000 characters at most); shorten it." : null;
+}
+function baseName(path, os = process.platform) {
+  if (os === "win32") return path.split(/[\\/]/).filter(Boolean).pop() ?? "";
+  return path.split("/").pop() ?? "";
+}
+function isWslPath(path) {
+  return !!path && /^\\\\(?:[.?]\\UNC\\)?wsl(?:\.localhost|\$)\\/i.test(path.replace(/\//g, "\\"));
+}
+function dataDir(pluginRoot2, os = process.platform) {
+  return join(homedir(), ".orca-ensemble", folderKey(pluginRoot2, os));
 }
 var ENV = {
   socket: "AGENT_TEAM_SOCKET",
@@ -101,7 +118,7 @@ var ENV = {
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir as homedir2, platform } from "node:os";
-import { dirname, join as join2 } from "node:path";
+import { dirname, join as join2, posix, win32 } from "node:path";
 
 // src/shared/agents.ts
 var SURFACES = ["chat", "terminal"];
@@ -234,23 +251,49 @@ function defaultProfile() {
   if (platform() === "win32") return join2(process.env.APPDATA ?? join2(homedir2(), "AppData", "Roaming"), "orca");
   return join2(process.env.XDG_CONFIG_HOME ?? join2(homedir2(), ".config"), "orca");
 }
-function cliBeside(execPath) {
+function cliBeside(execPath, os = platform()) {
+  const name2 = orcaCliName(os);
+  if (os === "win32") {
+    const cli = join2(dirname(execPath), "resources", "bin", name2);
+    return existsSync(cli) ? cli : null;
+  }
   const marker = ".app/Contents/";
   const at = execPath.indexOf(marker);
   if (at >= 0) {
-    const cli = join2(execPath.slice(0, at + marker.length), "Resources", "bin", "orca");
+    const cli = join2(execPath.slice(0, at + marker.length), "Resources", "bin", name2);
     if (existsSync(cli)) return cli;
   }
   for (let dir = dirname(execPath), depth = 0; depth < 5; dir = dirname(dir), depth += 1) {
-    for (const candidate of [join2(dir, "resources", "bin", "orca"), join2(dir, "bin", "orca")]) if (existsSync(candidate)) return candidate;
+    for (const candidate of [join2(dir, "resources", "bin", name2), join2(dir, "bin", name2)]) if (existsSync(candidate)) return candidate;
   }
   return null;
+}
+var WINDOWS_ENV = /* @__PURE__ */ new Set(["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH"]);
+function windowsVar(env, name2) {
+  const upper = name2.toUpperCase();
+  return Object.entries(env).find(([key2, value]) => key2.toUpperCase() === upper && value)?.[1];
+}
+function cliCommand(cli, args, profile, os = platform(), env = process.env) {
+  if (os !== "win32") {
+    return { file: "/bin/bash", args: [cli, ...args], options: { env: { HOME: homedir2(), PATH: `${posix.dirname(cli)}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: env.TMPDIR ?? "/tmp", ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
+  }
+  const kept = Object.fromEntries(Object.entries(env).filter(([key2, value]) => value && WINDOWS_ENV.has(key2.toUpperCase())));
+  const systemRoot = windowsVar(env, "SystemRoot") ?? "C:\\Windows";
+  const path = [win32.dirname(cli), win32.join(systemRoot, "System32"), systemRoot].join(";");
+  return { file: cli, args, options: { env: { ...kept, PATH: path, ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
+}
+function listModelsCommand(agent, os = platform(), env = process.env) {
+  if (os === "win32") return { file: windowsVar(env, "ComSpec") ?? "cmd.exe", args: ["/d", "/s", "/c", `${agent} --list-models`] };
+  const shell = env.SHELL && existsSync(env.SHELL) ? env.SHELL : "/bin/zsh";
+  return { file: shell, args: ["-lc", `${agent} --list-models`] };
 }
 var OrcaAdapter = class _OrcaAdapter {
   constructor(orca2) {
     this.orca = orca2;
     this.cli = cliBeside(process.execPath);
-    this.profile = profileFromParent();
+    const fromOrca = process.env.ORCA_USER_DATA_PATH || null;
+    this.pinned = !!fromOrca;
+    this.profile = fromOrca ?? profileFromParent();
   }
   /** Agents by terminal id, kept from agent.status.changed and agents.list. */
   agents = /* @__PURE__ */ new Map();
@@ -264,9 +307,11 @@ var OrcaAdapter = class _OrcaAdapter {
   teamBin = "agent-team";
   cli;
   profile;
-  /** The profile an agent's shell reported; it wins over a guess. */
+  /** Whether Orca named the profile itself; then nothing an agent reports changes it. */
+  pinned;
+  /** The profile an agent's shell reported; it wins over a guess, never over the one Orca named. */
   learnProfile(userDataPath) {
-    if (userDataPath && userDataPath !== this.profile) this.profile = userDataPath;
+    if (!this.pinned && userDataPath && userDataPath !== this.profile) this.profile = userDataPath;
   }
   get cliPath() {
     return this.cli;
@@ -287,18 +332,23 @@ var OrcaAdapter = class _OrcaAdapter {
   runCli(args, timeoutMs = 6e4) {
     const cli = this.cli;
     if (!cli) return Promise.reject(new Error("The orca CLI was not found next to Orca."));
-    const env = { HOME: homedir2(), PATH: `${dirname(cli)}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: process.env.TMPDIR ?? "/tmp", ORCA_USER_DATA_PATH: this.profile ?? defaultProfile() };
+    const run = cliCommand(cli, [...args, "--json"], this.profilePath);
     return new Promise((resolve, reject) => {
-      execFile("/bin/bash", [cli, ...args, "--json"], { env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error2, stdout) => {
-        let parsed = null;
-        try {
-          parsed = JSON.parse(stdout);
-        } catch {
-        }
-        if (parsed?.ok) return resolve(parsed.result);
-        const message = parsed?.error?.message ?? error2?.message ?? (String(stdout).trim() || "orca CLI failed");
-        reject(Object.assign(new Error(message), { code: parsed?.error?.code }));
-      });
+      try {
+        execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error2, stdout) => {
+          let parsed = null;
+          try {
+            parsed = JSON.parse(stdout);
+          } catch {
+          }
+          if (parsed?.ok) return resolve(parsed.result);
+          const message = parsed?.error?.message ?? error2?.message ?? (String(stdout).trim() || "orca CLI failed");
+          reject(Object.assign(new Error(message), { code: parsed?.error?.code }));
+        });
+      } catch (error2) {
+        const tooLong = commandLineTooLong(error2, platform());
+        reject(tooLong ? new Error(tooLong) : error2);
+      }
     });
   }
   /**
@@ -308,9 +358,9 @@ var OrcaAdapter = class _OrcaAdapter {
   rawCli(args, timeoutMs = 6e4) {
     const cli = this.cli;
     if (!cli) return Promise.reject(new Error("The orca CLI was not found next to Orca."));
-    const env = { HOME: homedir2(), PATH: `${dirname(cli)}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: process.env.TMPDIR ?? "/tmp", ORCA_USER_DATA_PATH: this.profile ?? defaultProfile() };
+    const run = cliCommand(cli, args, this.profilePath);
     return new Promise((resolve, reject) => {
-      execFile("/bin/bash", [cli, ...args], { env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error2, stdout) => error2 ? reject(error2) : resolve(String(stdout)));
+      execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error2, stdout) => error2 ? reject(error2) : resolve(String(stdout)));
     });
   }
   // ----- Agents and terminals
@@ -551,14 +601,15 @@ var OrcaAdapter = class _OrcaAdapter {
   modelLists = /* @__PURE__ */ new Map();
   /**
    * The models an agent lists as `provider/id`: pi and omp (which shares pi's command line) print them with
-   * `--list-models`, run in a login shell so their own PATH applies. Cached for 5 minutes; empty when it can't be run.
+   * `--list-models`, run in a login shell so their own PATH applies (cmd on Windows, where npm installs them as
+   * `.cmd` shims). Cached for 5 minutes; empty when it can't be run.
    */
   async agentModels(agent) {
     const known = this.modelLists.get(agent);
     if (known && Date.now() - known.at < 5 * 6e4) return known.models;
-    const shell = process.env.SHELL && existsSync(process.env.SHELL) ? process.env.SHELL : "/bin/zsh";
+    const run = listModelsCommand(agent);
     const models = await new Promise((resolve) => {
-      execFile(shell, ["-lc", `${agent} --list-models`], { timeout: 2e4, maxBuffer: 4 * 1024 * 1024 }, (error2, stdout) => resolve(error2 && !stdout ? [] : parsePiModels(String(stdout))));
+      execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve(error2 && !stdout ? [] : parsePiModels(String(stdout))));
     });
     this.modelLists.set(agent, { at: Date.now(), models });
     return models;
@@ -10699,6 +10750,7 @@ import { createConnection } from "node:net";
 import { dirname as dirname2, join as join7 } from "node:path";
 var RUNTIME_FILE = "orca-runtime.json";
 var SHORT_SOCKET_DIR = "/tmp/.orca-daemon-";
+var LOCAL_PIPE = /^\\\\[.?]\\pipe\\(?!\.\.?$)[^\\/]+$/i;
 var MAX_ANSWER = 8 * 1024 * 1024;
 var LISTING_WAIT_MS = 4e4;
 var READ_MS = 1e4;
@@ -10718,20 +10770,21 @@ function socketTrusted(endpoint, uid = process.getuid?.()) {
     return false;
   }
 }
-function runtimeOf(profile, trusted = socketTrusted) {
+function runtimeOf(profile, trusted = socketTrusted, os = process.platform) {
   let meta2;
   try {
     meta2 = JSON.parse(readFileSync(join7(profile, RUNTIME_FILE), "utf8"));
   } catch {
     return null;
   }
+  const kind = os === "win32" ? "named-pipe" : "unix";
   const transports = Array.isArray(meta2?.transports) ? meta2.transports : meta2?.transport ? [meta2.transport] : [];
   const local = transports.find((entry) => {
     const transport = entry;
-    return (transport?.kind === "unix" || transport?.kind === "named-pipe") && typeof transport.endpoint === "string" && transport.endpoint.length > 0;
+    return transport?.kind === kind && typeof transport.endpoint === "string" && transport.endpoint.length > 0 && (os !== "win32" || LOCAL_PIPE.test(transport.endpoint));
   });
   if (!local || typeof meta2?.authToken !== "string" || !meta2.authToken) return null;
-  if (local.kind === "unix" && !trusted(local.endpoint)) return null;
+  if (os !== "win32" && !trusted(local.endpoint)) return null;
   return { endpoint: local.endpoint, token: meta2.authToken };
 }
 function readCatalog(runtime, params, timeoutMs) {
@@ -10887,7 +10940,7 @@ async function leadView(deps, lead) {
   const { team, source } = await teamOfLead(deps.adapter.orca, lead);
   const run = deps.store.leadRun(lead.terminalId, false);
   const state = lead.endedAt ? "ended" : deps.live(lead.terminalId) ?? "unknown";
-  const name2 = lead.path.split("/").pop() ?? lead.path;
+  const name2 = baseName(lead.path);
   return {
     terminalId: lead.terminalId,
     workspaceId: lead.workspaceId,
@@ -11011,7 +11064,11 @@ function createApi(deps) {
       return adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, prompt, focus: true, surface: "terminal" });
     }
   }
+  function notInWsl(path) {
+    if ((deps.platform ?? process.platform) === "win32" && isWslPath(path)) throw new Error("Agent teams can't run in a WSL workspace yet: its agents can't reach the plugin. Pick a Windows workspace.");
+  }
   async function start(input) {
+    notInWsl(input.newWorkspace && input.projectPath ? input.projectPath : input.workspacePath ?? input.projectPath);
     const settings = await deps.settings();
     const picked = await resolveTeam(input.team);
     let team = picked.team;
@@ -11041,7 +11098,7 @@ ${prompt}`, surface: "terminal" });
       });
       await store2.updateIndex((index) => {
         const lead = index.leads[made.terminalId];
-        index.leads[made.terminalId] = { ...lead ?? { ...base, terminalId: made.terminalId, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, workspaceId: lead?.workspaceId ?? made.workspaceId, path: made.path, projectName: input.projectPath.split("/").pop() ?? "" };
+        index.leads[made.terminalId] = { ...lead ?? { ...base, terminalId: made.terminalId, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, workspaceId: lead?.workspaceId ?? made.workspaceId, path: made.path, projectName: baseName(input.projectPath) };
       });
       return { terminalId: made.terminalId, workspaceId: made.workspaceId, path: made.path };
     }
@@ -11051,18 +11108,19 @@ ${prompt}`, surface: "terminal" });
     const { terminalId } = await startLead({ path, team, prompt: marked });
     await store2.updateIndex((index) => {
       const lead = index.leads[terminalId];
-      index.leads[terminalId] = { ...lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, path, projectName: path.split("/").pop() ?? "" };
+      index.leads[terminalId] = { ...lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, path, projectName: baseName(path) };
     });
     return { terminalId, workspaceId: store2.lead(terminalId)?.workspaceId ?? null, path };
   }
   async function adopt(input) {
+    notInWsl(input.path);
     const settings = await deps.settings();
     const picked = await resolveTeam(input.team);
     let team = picked.team;
     const override = input.mode && input.mode !== team.mode ? input.mode : null;
     const language = toLanguage(input.language ?? team.language, settings.language === "auto" ? languageFromLocale(deps.locale()) : settings.language);
     team = { ...team, language };
-    await store2.setLead({ terminalId: input.terminalId, workspaceId: input.workspaceId, path: input.path, projectId: null, projectName: input.path.split("/").pop() ?? "", source: picked.source, team, language, mode: override, locked: null, roles: [], brief: null, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
+    await store2.setLead({ terminalId: input.terminalId, workspaceId: input.workspaceId, path: input.path, projectId: null, projectName: baseName(input.path), source: picked.source, team, language, mode: override, locked: null, roles: [], brief: null, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
     const label = picked.source.kind === "file" ? picked.source.file : `the team "${teamTitle(team)}"`;
     const sent = await adapter.sendIfIdle(input.terminalId, promptsFor(language).leadStartPrompt(team, label, ""));
     if (!sent) await adapter.send(input.terminalId, promptsFor(language).leadStartPrompt(team, label, ""));
@@ -11133,6 +11191,7 @@ ${prompt}`, surface: "terminal" });
     openTeamFile: async ({ root, file }) => openFileAt(root, file),
     /** Starts a planner agent that reads the project and writes a team file, opened in the team editor when done. */
     planTeam: async ({ root, goal, name: name2, language, agent, model }) => {
+      notInWsl(root);
       const settings = await deps.settings();
       const lang = toLanguage(language, settings.language === "auto" ? languageFromLocale(deps.locale()) : settings.language);
       let file = `${TEAMS_DIR}/${teamFileName(name2 || "team")}`;
@@ -11216,7 +11275,7 @@ ${prompt}`, focus: false });
 }
 
 // src/worker/hooks.ts
-import { join as join9 } from "node:path";
+import { posix as posix2, win32 as win322 } from "node:path";
 function shellWords(command) {
   const words = [];
   let current = "";
@@ -11288,7 +11347,7 @@ async function nativeLead(deps, input) {
     workspaceId: input.workspaceId,
     path: input.path,
     projectId: parts.projectId,
-    projectName: input.path.split("/").pop() ?? "",
+    projectName: baseName(input.path),
     source,
     team,
     language,
@@ -11302,10 +11361,19 @@ async function nativeLead(deps, input) {
   };
   return { session, note };
 }
+function withBinOnPath(env, bin, os) {
+  if (os !== "win32") return { ...env, PATH: `${bin}:${env.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}` };
+  const keys = Object.keys(env).filter((key3) => key3.toUpperCase() === "PATH");
+  const key2 = keys[0] ?? "PATH";
+  const rest = Object.fromEntries(Object.entries(env).filter(([name2]) => name2.toUpperCase() !== "PATH"));
+  return { ...rest, [key2]: `${bin};${env[key2] ?? process.env.PATH ?? ""}` };
+}
 var sourceText2 = (session) => session.source.kind === "file" ? session.source.file : session.source.kind === "preset" ? `the preset "${teamTitle(session.team)}"` : "the team chosen at start";
 async function onAgentLaunch(deps, event) {
-  const bin = join9(deps.pluginRoot, "bin");
-  const env = { ...event.env, [ENV.socket]: deps.socket, [ENV.bin]: bin, [ENV.node]: deps.nodeBin, PATH: `${bin}:${event.env.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}` };
+  const os = deps.platform ?? process.platform;
+  if (os === "win32" && isWslPath(workspaceParts(event.workspaceId).path)) return event;
+  const bin = (os === "win32" ? win322 : posix2).join(deps.pluginRoot, "bin");
+  const env = { ...withBinOnPath(event.env, bin, os), [ENV.socket]: deps.socket, [ENV.bin]: bin, [ENV.node]: deps.nodeBin };
   let words;
   try {
     words = shellWords(event.command);
@@ -11365,7 +11433,7 @@ async function onAgentPrompt(deps, event, lookup) {
   const directive = settings.directive ? parseDirective(event.prompt) : null;
   if (!directive) return null;
   const place = await lookup(event.terminalId);
-  if (!place) return null;
+  if (!place || (deps.platform ?? process.platform) === "win32" && isWslPath(place.path)) return null;
   const made = await nativeLead(deps, { terminalId: event.terminalId, workspaceId: place.workspaceId, path: place.path, agent: event.agent ?? "claude", directive });
   if (!made) return null;
   await deps.store.setLead(made.session);
@@ -11375,13 +11443,34 @@ async function onAgentPrompt(deps, event, lookup) {
 ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "") };
 }
 
+// src/worker/listen.ts
+function listenRetrying(server, path, log, attempts = 20, delayMs = 500) {
+  let tries = 0;
+  let timer;
+  let closed = false;
+  server.once("close", () => {
+    closed = true;
+    clearTimeout(timer);
+  });
+  server.on("error", (error2) => {
+    if (error2.code !== "EADDRINUSE" || server.listening) {
+      log(`agent-team socket: ${String(error2)}`);
+      return;
+    }
+    tries += 1;
+    if (tries === attempts) log(`agent-team socket: ${path} is still in use by another process; still trying`);
+    if (!closed) timer = setTimeout(() => closed || server.listen(path), tries >= attempts ? delayMs * 10 : delayMs);
+  });
+  server.listen(path);
+}
+
 // src/worker/main.ts
 var pluginRoot = (() => {
   const here = dirname3(fileURLToPath(import.meta.url));
   try {
-    return realpathSync(join10(here, ".."));
+    return realpathSync(join9(here, ".."));
   } catch {
-    return join10(here, "..");
+    return join9(here, "..");
   }
 })();
 var locale = "en";
@@ -11390,7 +11479,7 @@ async function activate(orca2) {
   const adapter = new OrcaAdapter(orca2);
   const store2 = new Store(dataDir(pluginRoot));
   await store2.load();
-  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), join10(pluginRoot, "bin", "agent-team"));
+  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), join9(pluginRoot, "bin", "agent-team"));
   const problems = [];
   if (!adapter.cliPath) problems.push("The orca CLI was not found beside Orca, so members can't be started or messaged in the background.");
   const settings = async () => {
@@ -11509,9 +11598,11 @@ function deactivate() {
   for (const handler of deactivateHandlers.splice(0)) handler();
 }
 function serveShim(path, handle, log) {
-  try {
-    unlinkSync(path);
-  } catch {
+  if (process.platform !== "win32") {
+    try {
+      unlinkSync(path);
+    } catch {
+    }
   }
   const server = createServer((socket) => {
     let buffer = "";
@@ -11583,8 +11674,7 @@ function serveShim(path, handle, log) {
     });
     socket.on("error", () => void 0);
   });
-  server.on("error", (error2) => log(`agent-team socket: ${String(error2)}`));
-  server.listen(path);
+  listenRetrying(server, path, log);
   return server;
 }
 export {
