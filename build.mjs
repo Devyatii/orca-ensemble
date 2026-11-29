@@ -10,7 +10,7 @@ function allCss() {
     for (const name of readdirSync(dir).sort()) {
       const path = join(dir, name);
       if (statSync(path).isDirectory()) walk(path);
-      else if (name.endsWith(".css") && path !== "src/ui/styles.css") files.push(path);
+      else if (name.endsWith(".css") && path !== join("src/ui", "styles.css")) files.push(path);
     }
   };
   walk("src/ui");
