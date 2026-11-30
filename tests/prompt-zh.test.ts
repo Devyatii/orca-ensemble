@@ -88,6 +88,8 @@ function cases(): Array<[string, string, string]> {
     both("leadNoticePrompt (team)", (m) => m.leadNoticePrompt, plain),
     both("leadNoticePrompt (delegation)", (m) => m.leadNoticePrompt, delegation),
     both("planWaitingPrompt", (m) => m.planWaitingPrompt, gated, approved),
+    both("leadAttentionPrompt", (m) => m.leadAttentionPrompt, plain, [{ ...post, to: ["lead"] }], [{ ...plain.members[0]!, state: "attention" as const }]),
+    both("leadAttentionPrompt (mail only)", (m) => m.leadAttentionPrompt, plain, [{ ...post, to: ["lead"] }], []),
     both("planWaitingPrompt (no owner title)", (m) => m.planWaitingPrompt, gated, unnamed),
     both("modeChangedPrompt (override)", (m) => m.modeChangedPrompt, "team", "auto"),
     both("modeChangedPrompt (team's mode)", (m) => m.modeChangedPrompt, null, "delegation"),

@@ -1,6 +1,6 @@
 // What the plugin tells agents, in English (see prompt-zh.ts for Chinese). The lead and members reach the team through
 // the `agent-team` command the plugin puts on their PATH: `agent-team <command> '<json>'`, or the JSON on stdin.
-import { briefText, inboxText, taskBoardText, taskReady, TO_ALL, type BoardPost, type BoardTask, type Brief, type Run } from "./collab";
+import { briefText, inboxText, taskBoardText, taskReady, TO_ALL, type BoardPost, type BoardTask, type Brief, type Run, type RunMember } from "./collab";
 import { LEAD_TOOLS, MEMBER_TOOLS, MODE_SPECS, PLUGIN_MESSAGE_PREFIX, TEAM_BIN, type TeamMode } from "./modes";
 import { runtimeLabel, type Role, type Team } from "./team";
 
@@ -77,7 +77,7 @@ function delegationRules(team: Team): string[] {
     `1. Split the request into parts and give each part to the role that owns it, by its folders and notes. ${noFit}`,
     `2. Run \`${T.delegate}\` once with all the parts. A member sees only its own task, not the user's request or the other members, so make each task self-contained: context, files, acceptance criteria and what to report back.`,
     "3. Give parts that touch the same files to one role, or delegate the second after the first has finished.",
-    `4. Run \`${T.wait}\` to collect the results; run it again while members still work. When a result is incomplete or wrong, follow up with \`${T.send}\` and wait again.`,
+    `4. End your turn: never sit in a command waiting for members. The plugin messages you when every member has finished, when a member writes to you or needs the user (a permission prompt). Then run \`${T.wait}\`, which returns at once with the results. When a result is incomplete or wrong, follow up with \`${T.send}\` and end your turn again.`,
     "5. Report what each role did, what was checked and what is left. Your reply after collecting the results is recorded as the batch's summary.",
   ];
 }
@@ -90,8 +90,8 @@ function teamRules(): string[] {
     `2. Brief and plan: write the brief (title, goal, requirements, acceptance criteria, constraints, out of scope) and break the work into tasks: a title, details saying what done means, the role that should do it (or none for anyone), the earlier tasks it waits for, and the files it will change. Set planApproval when the user wants to approve how members go about their tasks. Record it all with \`${T.brief}\`, show the brief and the tasks to the user, ask them to confirm or correct, and end your turn.`,
     `3. Only after the user replies to confirm it, run \`${T.kickoff}\` with \`userConfirmation\` set to their confirming words, quoted exactly. The plugin checks that the user sent them after the brief was recorded (the user may also press Confirm in the Ensemble panel). After a correction, record it again with \`${T.brief}\`.`,
     "4. The run: the plugin posts the brief, puts the tasks on the board and starts a member for each role. Members claim ready tasks, mark them done with what they changed, and take the next one. The plugin hands open tasks to idle members and starts members for roles with work. Members message each other and you through the board. After the work the plugin runs a review round: members check each other's done tasks and send back what doesn't meet the brief.",
-    `5. Lead the run: run \`${T.wait}\` (again while members work). Approve plans or send them back with feedback (\`${T.tasks}\`); answer questions (\`${T.broadcast}\` to several members, \`${T.send}\` to one); add, reassign, reopen with feedback, or drop tasks (\`${T.tasks}\`).`,
-    `6. Integrate: when the run has finished, read the board (\`${T.board}\`), check every acceptance criterion against the done tasks, send back tasks that miss one and wait again. Then report to the user what was done, how it was checked and what is left.`,
+    `5. Lead the run without waiting in it: after \`${T.kickoff}\`, end your turn. The plugin messages you when a plan waits for your approval, a member writes to you or needs the user, and when a round has finished; messages to you also come back in your command output. Approve plans or send them back with feedback (\`${T.tasks}\`); answer questions (\`${T.broadcast}\` to several members, \`${T.send}\` to one); add, reassign, reopen with feedback, or drop tasks (\`${T.tasks}\`); then end your turn again. \`${T.wait}\` returns at once with what has come in.`,
+    `6. Integrate: when the plugin tells you the run has finished, read the board (\`${T.board}\`), check every acceptance criterion against the done tasks, send back tasks that miss one and end your turn until they are done again. Then report to the user what was done, how it was checked and what is left.`,
     `7. When the user accepts the result, run \`${T.close}\`. A follow-up that changes the requirement goes through intake again.`,
   ];
 }
@@ -292,8 +292,17 @@ export function leadNoticePrompt(run: Run): string {
   return `${PLUGIN_MESSAGE_PREFIX} Delegation run ${run.id} "${run.title}": every member has finished. Run \`${T.wait}\` (it returns at once) to collect their results, then report to the user.`;
 }
 
+/** Tells an idle lead what came in while it wasn't waiting: posts addressed to it, and members that wait for the user. */
+export function leadAttentionPrompt(run: Run, mail: readonly BoardPost[], attention: readonly RunMember[]): string {
+  const lines = [`${PLUGIN_MESSAGE_PREFIX} Run ${run.id} "${run.title}" needs you.`];
+  if (mail.length) lines.push("", inboxText(mail, "en"), "", `Answer with \`${T.broadcast}\` or \`${T.send}\`; ask the user first when it changes the requirement.`);
+  if (attention.length) lines.push("", `Waiting for the user (a permission prompt in their terminal or chat): ${attention.map((member) => `${member.title} (${member.role})`).join(", ")}. Tell the user which member needs them; it carries on once they answer.`);
+  lines.push("", "Then end your turn: the plugin messages you again when the run needs you.");
+  return lines.join("\n");
+}
+
 export function planWaitingPrompt(run: Run, task: BoardTask): string {
-  return `${PLUGIN_MESSAGE_PREFIX} ${task.ownerTitle ?? "A member"} submitted a plan for ${task.id} "${task.title}" in team run ${run.id}:\n${task.plan?.text ?? ""}\n\nApprove it or send it back with feedback (\`${T.tasks}\`, review), then run \`${T.wait}\`.`;
+  return `${PLUGIN_MESSAGE_PREFIX} ${task.ownerTitle ?? "A member"} submitted a plan for ${task.id} "${task.title}" in team run ${run.id}:\n${task.plan?.text ?? ""}\n\nApprove it or send it back with feedback (\`${T.tasks}\`, review), then end your turn: the plugin messages you again when the run needs you.`;
 }
 
 export function modeChangedPrompt(mode: TeamMode | null, configured: TeamMode): string {

@@ -25,7 +25,6 @@ import { detectOrchestration, Orchestra, resetOrchestrationSupport } from "./orc
 import { asActor, newLaunchId, type LeadSession, type SessionRole, type Store } from "./store";
 import { claudeTranscript, claudeTurn, lastReplyFromScreen, typedAfter } from "./transcripts";
 
-const MAX_WAIT_SECONDS = 540;
 const BOARD_LIMIT = 24_000;
 
 const now = () => new Date().toISOString();
@@ -437,8 +436,8 @@ async function closeActive(leadId: string, lang: PromptLanguage): Promise<string
   if (!roundComplete(active) && active.members.length) {
     const working = workingMembers(active).map((member) => member.title).join(", ");
     return lang === "zh"
-      ? `运行 ${active.id}（${active.mode === "team" ? "团队" : "委派"}模式）还在进行（${working}）。请先运行 ${LEAD_TOOLS.wait}，或用 ${LEAD_TOOLS.send} 调整。`
-      : `Run ${active.id} (${active.mode} mode) is still working (${working}). Run ${LEAD_TOOLS.wait} first, or ${LEAD_TOOLS.send} to adjust it.`;
+      ? `运行 ${active.id}（${active.mode === "team" ? "团队" : "委派"}模式）还在进行（${working}）。先结束你的回合等它完成（插件会通知你），或用 ${LEAD_TOOLS.send} 调整。`
+      : `Run ${active.id} (${active.mode} mode) is still working (${working}). End your turn until it finishes (the plugin tells you), or use ${LEAD_TOOLS.send} to adjust it.`;
   }
   await store.mutate(active.id, (run) => ({ ...run, status: "closed", claims: [], updatedAt: now() }));
   return null;
@@ -492,12 +491,13 @@ type Action =
   | { kind: "verdicts"; run: Run; owners: { agentId: string; taskIds: string[]; dispatchedAt: string }[] }
   | { kind: "plans"; taskIds: string[] }
   | { kind: "round"; run: Run }
+  | { kind: "tell"; mail: number; previousMail: number; attention: { agentId: string; told: string; previous: string }[] }
   | { kind: "notify"; round: number; previous: number };
 
 /**
  * After a change: staff roles that have work, hand open tasks to idle members, tell the lead about plans waiting for it,
  * start the next team round, or tell an idle lead that its run needs it. Whether to act is decided inside the run's
- * serialized update, so two callers racing (a hook and agent-team wait's reconcile) never act twice.
+ * serialized update, so two callers racing (a hook and the sweep's reconcile) never act twice.
  */
 function advance(runId: string, depth = 0): Promise<void> {
   return asActor("plugin", () => moveAlong(runId, depth));
@@ -535,6 +535,17 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
       const started = startRound(current, now());
       action = { kind: "round", run: started };
       return started;
+    }
+    if (step.kind === "tell-lead") {
+      // Marked as told before sending, so two callers never send it twice; given back below when it isn't sent.
+      const attention = step.attention.map((agentId) => {
+        const member = memberOf(current, agentId)!;
+        return { agentId, told: member.dispatchedAt, previous: member.attentionTold };
+      });
+      action = { kind: "tell", mail: step.mail, previousMail: current.leadMailNotified, attention };
+      let next: Run = step.mail ? { ...current, leadMailNotified: Math.max(current.leadMailNotified, step.mail) } : current;
+      for (const entry of attention) next = updateMember(next, entry.agentId, { attentionTold: entry.told }, now());
+      return next;
     }
     if (step.kind === "notify-lead") {
       action = { kind: "notify", round: current.round, previous: current.notifiedRound };
@@ -591,6 +602,24 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
     else {
       const seen = new Set<string>();
       await store.log(runId, plans.flatMap((task) => (seen.has(task.id) ? [] : [{ component: "plans" as const, action: "notify" as const, direction: "out" as const, from: "plugin" as const, to: ["lead"], subject: (seen.add(task.id), task.id), note: excerpt(task.plan?.text, 140) }])));
+    }
+    return;
+  }
+  if (taken.kind === "tell") {
+    const run = store.get(runId)!;
+    const mail = leadInbox(run).filter((post) => post.seq > Math.max(taken.previousMail, run.leadInboxSeq) && post.seq <= taken.mail);
+    const attention = taken.attention.map((entry) => memberOf(run, entry.agentId)).filter((member): member is RunMember => !!member);
+    const sent = mail.length || attention.length ? await sendWhenIdle(run.leadAgentId, promptsFor(run.language).leadAttentionPrompt(run, mail, attention), 4).catch(() => false) : true;
+    if (sent) {
+      await store.mutate(runId, (current) => (mail.length ? markInbox(current, "lead", mail.at(-1)!.seq, now()) : current));
+      if (mail.length || attention.length) await store.log(runId, [{ component: run.mode === "team" ? "board" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: mail.length ? `#${mail.at(-1)!.seq}` : "attention", note: excerpt([...mail.map((post) => post.text), ...attention.map((member) => `${member.title}: needs the user`)].join(" · "), 140) }]);
+    } else {
+      // The lead is busy: give the notice back, so its turn end or the sweep sends it (mail also rides its command output).
+      await store.mutate(runId, (current) => {
+        let back: Run = current.leadMailNotified === taken.mail ? { ...current, leadMailNotified: taken.previousMail } : current;
+        for (const entry of taken.attention) if (memberOf(back, entry.agentId)?.attentionTold === entry.told) back = updateMember(back, entry.agentId, { attentionTold: entry.previous }, now());
+        return back;
+      });
     }
     return;
   }
@@ -728,7 +757,11 @@ export async function onAgentStatus(payload: { terminalId?: string; state: strin
   const run = store.memberRun(terminalId);
   const member = run ? memberOf(run, terminalId) : undefined;
   if (run && member) {
-    if (payload.state === "blocked" && member.state === "working") await store.mutate(run.id, (current) => updateMember(current, terminalId, { state: "attention" }, now()));
+    if (payload.state === "blocked" && member.state === "working") {
+      await store.mutate(run.id, (current) => updateMember(current, terminalId, { state: "attention" }, now()));
+      // The lead isn't waiting in a command: wake it, so it can tell the user who waits for them.
+      void advance(run.id).catch((error) => console.error(`[ensemble] attention in ${run.id}`, error));
+    }
     if (payload.state === "working" && member.state === "attention") await store.mutate(run.id, (current) => updateMember(current, terminalId, { state: "working" }, now()));
     if (payload.state === "done" && (member.state === "working" || member.state === "attention")) {
       // Orca's orchestration supervises the member: its dispatch is what says the work is over and how it ended, and
@@ -1133,7 +1166,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const busy = active?.members.some((member) => !member.retired && key(member.role) === key(roleName) && (member.state === "working" || member.state === "attention"));
       if (remove) {
         if (!existing) return fail(tr(`There is no role "${roleName}" you formed.`, `你没有建过角色「${roleName}」。`));
-        if (busy) return fail(tr(`A member of ${roleName} is still working. Run ${L.wait} first.`, `${roleName} 的成员还在工作，请先运行 ${L.wait}。`));
+        if (busy) return fail(tr(`A member of ${roleName} is still working: end your turn, and change the role once the plugin tells you it reported.`, `${roleName} 的成员还在工作：先结束你的回合，插件告诉你它已汇报后再修改这个角色。`));
         await store.setSessionRoles(agent.id, ctx.sessionRoles.filter((role) => role !== existing));
         if (active) await store.mutate(active.id, (current) => retireRole(current, roleName, now()));
         return leadMail(agent.id, ok(tr(`Removed ${roleName}.`, `已删除 ${roleName}。`)));
@@ -1142,7 +1175,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const list = ctx.team.candidates.map((entry) => `${entry.name} (${runtimeLabel(entry)})`).join(", ");
       if (!pick) return fail(candidate ? tr(`There is no candidate "${candidate}". Candidates: ${list}.`, `没有候选成员「${candidate}」。候选成员：${list}。`) : tr(`Pick a candidate for the new role. Candidates: ${list}.`, `请为新角色选择一个候选成员。候选成员：${list}。`));
       const moved = existing !== undefined && (existing.agent !== pick.agent || existing.model !== pick.model || existing.effort !== pick.effort);
-      if (moved && busy) return fail(tr(`A member of ${roleName} is still working on ${existing!.candidate}. Run ${L.wait} first.`, `${roleName} 的成员还在 ${existing!.candidate} 上工作，请先运行 ${L.wait}。`));
+      if (moved && busy) return fail(tr(`A member of ${roleName} is still working on ${existing!.candidate}: end your turn, and change it once the plugin tells you it reported.`, `${roleName} 的成员还在 ${existing!.candidate} 上工作：先结束你的回合，插件告诉你它已汇报后再修改。`));
       const role: SessionRole = {
         name: existing?.name ?? roleName,
         candidate: pick.name,
@@ -1171,8 +1204,8 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
     name: L.delegate,
     title: tr("Delegate tasks", "委派任务"),
     description: tr(
-      `Delegation mode (${MODE_SPECS.delegation.pattern}): give self-contained tasks to roles. Each member sees only its own task and reports back only to you. Returns at once; then run ${L.wait}.`,
-      `委派模式（${MODE_SPECS.delegation.pattern}）：把独立完整的任务交给角色。每个成员只看到自己的任务，只向你汇报。立即返回，之后运行 ${L.wait}。`,
+      `Delegation mode (${MODE_SPECS.delegation.pattern}): give self-contained tasks to roles. Each member sees only its own task and reports back only to you. Returns at once; then end your turn: the plugin messages you when the members have reported.`,
+      `委派模式（${MODE_SPECS.delegation.pattern}）：把独立完整的任务交给角色。每个成员只看到自己的任务，只向你汇报。立即返回，之后结束你的回合：成员汇报后插件会给你发消息。`,
     ),
     input: z.object({
       tasks: z.array(z.object({
@@ -1204,7 +1237,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       }
       if (run) {
         const busy = [...byRole.values()].filter((group) => run!.members.some((member) => key(member.role) === key(group.spec.name) && (member.state === "working" || member.state === "attention")));
-        if (busy.length) return fail(tr(`${busy.map((group) => group.spec.name).join(", ")} still work on run ${run.id}. Run ${L.wait} first, or ${L.send} to change their task.`, `${busy.map((group) => group.spec.name).join(", ")} 还在运行 ${run.id} 中工作。请先运行 ${L.wait}，或用 ${L.send} 修改它们的任务。`));
+        if (busy.length) return fail(tr(`${busy.map((group) => group.spec.name).join(", ")} still work on run ${run.id}: end your turn until they report (the plugin tells you), or use ${L.send} to change their task.`, `${busy.map((group) => group.spec.name).join(", ")} 还在运行 ${run.id} 中工作：先结束你的回合等它们汇报（插件会通知你），或用 ${L.send} 修改它们的任务。`));
       }
       if (resolved.formed.length) await store.setSessionRoles(agent.id, resolved.ctx.sessionRoles);
       await lockIfAuto(ctx, agent.id, "delegation");
@@ -1240,7 +1273,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         ...lines,
         ...(warnings.length ? ["", tr("Warnings:", "注意："), ...warnings.map((warning) => `- ${warning}`)] : []),
         "",
-        tr(`Run ${L.wait} to collect the results.`, `运行 ${L.wait} 收集结果。`),
+        tr("End your turn now: the plugin messages you when the members have reported, and when one writes to you or needs the user.", "现在结束你的回合：成员汇报、有成员给你发消息或需要用户处理时，插件会给你发消息。"),
       ].join("\n"), { runId: run.id, members: run.members.map(({ role, agentId, title: memberTitle, state }) => ({ role, agentId, title: memberTitle, state })) });
     },
   });
@@ -1315,8 +1348,8 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
     name: L.kickoff,
     title: tr("Start a team run", "启动团队运行"),
     description: tr(
-      `Team mode (${MODE_SPECS.team.pattern}): start the team on the brief and task plan recorded with ${L.brief}, once the user has confirmed them. Posts the brief, fills the task board and starts the roles together. Returns at once; then run ${L.wait}.`,
-      `团队模式（${MODE_SPECS.team.pattern}）：用户确认后，按 ${L.brief} 记录的简报和任务计划启动团队。会发布简报、填好任务板并同时启动各角色。立即返回，之后运行 ${L.wait}。`,
+      `Team mode (${MODE_SPECS.team.pattern}): start the team on the brief and task plan recorded with ${L.brief}, once the user has confirmed them. Posts the brief, fills the task board and starts the roles together. Returns at once; then end your turn: the plugin messages you when the run needs you.`,
+      `团队模式（${MODE_SPECS.team.pattern}）：用户确认后，按 ${L.brief} 记录的简报和任务计划启动团队。会发布简报、填好任务板并同时启动各角色。立即返回，之后结束你的回合：运行需要你时插件会给你发消息。`,
     ),
     input: z.object({
       userConfirmation: z.string().min(1).describe(tr("The user's words confirming the brief, quoted exactly from the message they sent after you showed it", "用户确认简报的原话，必须原样引用你展示简报之后用户发的消息")),
@@ -1374,7 +1407,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         "",
         taskBoardText(run, lang),
         "",
-        tr(`Run ${L.wait}. The plugin hands open tasks to idle members, starts members for roles with work, and runs the review round by itself.`, `运行 ${L.wait}。插件会把待办任务派给空闲成员、为有任务但没有成员的角色启动成员，并自动进行互评轮。`),
+        tr("End your turn now. The plugin hands open tasks to idle members, starts members for roles with work, runs the review round by itself, and messages you when a plan waits for you, a member writes to you or needs the user, and when the run has finished.", "现在结束你的回合。插件会把待办任务派给空闲成员、为有任务但没有成员的角色启动成员、自动进行互评轮；有计划等你审批、有成员给你发消息或需要用户处理、运行结束时，插件会给你发消息。"),
       ].join("\n"), { runId: run.id, members: run.members.map(({ role, agentId, title }) => ({ role, agentId, title })) });
     },
   });
@@ -1468,7 +1501,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         errors.length ? `${tr("Some changes were not made:", "部分修改没有完成：")}\n${errors.map((error) => `- ${error}`).join("\n")}\n` : tr("Done.", "已完成。"),
         taskBoardText(latest, lang),
         "",
-        tr(`Run ${L.wait} for the members.`, `运行 ${L.wait} 等待成员。`),
+        tr("End your turn; the plugin messages you when the members have reported.", "结束你的回合；成员汇报后插件会给你发消息。"),
       ].join("\n")));
     },
   });
@@ -1511,7 +1544,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         tr(`Posted on the board of run ${run.id} (round ${next.round} of ${next.rounds}).`, `已发到运行 ${run.id} 的黑板（第 ${next.round}/${next.rounds} 轮）。`),
         idle.length ? tr(`Sent to: ${idle.map((member) => member.title).join(", ")}.`, `已发给：${idle.map((member) => member.title).join(", ")}。`) : "",
         running.length ? tr(`Still working, it reaches them with their next tool result: ${running.map((member) => member.title).join(", ")}.`, `仍在工作的成员会在下一次工具返回中收到：${running.map((member) => member.title).join(", ")}。`) : "",
-        tr(`Run ${L.wait} for their answers.`, `运行 ${L.wait} 等待他们的回复。`),
+        tr("End your turn; the plugin messages you when they answer or report.", "结束你的回合；他们回复或汇报后插件会给你发消息。"),
       ].filter(Boolean).join("\n")));
     },
   });
@@ -1534,7 +1567,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       if (!run) return fail(tr(`There is no run yet. Use ${L.delegate} or ${L.kickoff}.`, `还没有运行。请用 ${L.delegate} 或 ${L.kickoff}。`));
       const member = agentId ? memberOf(run, agentId) : [...run.members].reverse().find((entry) => role !== undefined && key(entry.role) === key(role) && !entry.retired);
       if (!member) return fail(tr(`No member of run ${run.id} matches ${agentId ?? role ?? "(no role or agentId given)"}. Members: ${run.members.map((entry) => memberName(entry)).join(", ")}.`, `运行 ${run.id} 中没有成员匹配 ${agentId ?? role ?? "（未给出 role 或 agentId）"}。成员：${run.members.map((entry) => memberName(entry, true)).join(", ")}。`));
-      if (!(await isIdleAgent(member.agentId, ctx.lead.workspaceId))) return fail(tr(`${member.title} is still working. Run ${L.wait} first, so the message doesn't interrupt it.`, `${member.title} 还在工作。请先运行 ${L.wait}，以免打断它。`));
+      if (!(await isIdleAgent(member.agentId, ctx.lead.workspaceId))) return fail(tr(`${member.title} is still working: end your turn and send it once it has reported (the plugin tells you), so the message doesn't interrupt it. In team mode, a board post reaches it in its next command output.`, `${member.title} 还在工作：先结束你的回合，等它汇报后再发（插件会通知你），以免打断它。团队模式下，黑板帖子会在它下一次命令输出中送达。`));
       const spec = roleSpec(ctx, member.role);
       const header = spec ? headerFor(spec, run.language) : "";
       const MP = promptsFor(run.language);
@@ -1551,7 +1584,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         await store.mutate(run.id, (current) => markInbox(wakeMembers(current, [member.agentId], now()), member.agentId, Math.max(posted, unread.at(-1)?.seq ?? 0), now()));
       } else {
         const sent = await sendIfIdle(member.agentId, MP.delegationTaskPrompt(run, header ? `${header}\n\n${message}` : message)).catch(() => false);
-        if (!sent) return leadMail(agent.id, fail(tr(`${member.title} just started working. Run ${L.wait} first.`, `${member.title} 刚开始工作，请先运行 ${L.wait}。`)));
+        if (!sent) return leadMail(agent.id, fail(tr(`${member.title} just started working: end your turn and send it once it has reported.`, `${member.title} 刚开始工作：先结束你的回合，等它汇报后再发。`)));
         await store.mutate(run.id, (current) => {
           const batch = startBatch({ ...current, status: "active" }, now());
           // A follow-up is a packet of its own for one member, in the member's existing context.
@@ -1560,58 +1593,43 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         });
         if (spec) await store.log(run.id, [contextEvent(member.agentId, spec, true, member.title)]);
       }
-      return leadMail(agent.id, ok(tr(`Sent to ${member.title}. Run ${L.wait} for the result.`, `已发给 ${member.title}。运行 ${L.wait} 等待结果。`)));
+      return leadMail(agent.id, ok(tr(`Sent to ${member.title}. End your turn; the plugin messages you when it reports.`, `已发给 ${member.title}。结束你的回合；它汇报后插件会给你发消息。`)));
     },
   });
 
+  // The lead never waits in this command: it ends its turn, and the plugin messages it when the run needs it (see
+  // nextStep). The command only collects what has come in, so the lead's session isn't held up while members work.
   const waitTool = defineTool({
     name: L.wait,
-    title: tr("Wait for the team", "等待团队"),
+    title: tr("Collect the team's results", "收取团队结果"),
     description: tr(
-      `Wait until the current run's members finish (a team run: its last round, with no open task left for an idle member), a member needs attention, a plan waits for your approval, a member writes to you, or the timeout passes; then return their results or the new board posts. At most ${MAX_WAIT_SECONDS} seconds per call; call again while members still work.`,
-      `等待当前运行的成员完成（团队运行：最后一轮，且没有可派给空闲成员的待办任务），或有成员需要处理、有计划等你审批、有成员给你发消息、或超时；然后返回结果或黑板上的新帖子。每次最多 ${MAX_WAIT_SECONDS} 秒；成员还在工作时请再次调用。`,
+      "Returns at once with what has come in: members' results, messages to you, plans waiting for your approval, members that need the user. Never wait for members in a command: after you act, end your turn, and the plugin messages you when every member has finished, a plan waits, a member writes to you or needs the user.",
+      "立即返回已经收到的内容：成员的结果、发给你的消息、等你审批的计划、需要用户处理的成员。不要在命令里等成员：处理完后结束你的回合，所有成员完成、有计划待审批、有成员给你发消息或需要用户处理时，插件会给你发消息。",
     ),
-    input: z.object({ timeoutSeconds: z.number().int().min(5).max(MAX_WAIT_SECONDS).optional().describe(tr(`Default 300, at most ${MAX_WAIT_SECONDS}`, `默认 300，最多 ${MAX_WAIT_SECONDS}`)) }),
-    async execute({ timeoutSeconds }, { agent, signal }) {
+    // Older leads may still pass a timeout; it is ignored.
+    input: z.object({ timeoutSeconds: z.number().optional().describe(tr("Ignored: this command returns at once", "已忽略：本命令立即返回")) }),
+    async execute(_input, { agent }) {
       const ctx = await leadContext(agent);
       const first = store.leadRun(agent.id, false);
       if (!first) return fail(tr(`There is no run yet. Use ${L.delegate} or ${L.kickoff}.`, `还没有运行。请用 ${L.delegate} 或 ${L.kickoff}。`));
-      const deadline = Date.now() + (timeoutSeconds ?? 300) * 1000;
-      // Things already known when the wait began were reported before; only new ones end the wait early.
-      const known = new Set(first.members.filter((member) => member.state === "attention").map((member) => member.agentId));
-      const knownPlans = new Set(pendingPlans(first).map((task) => task.id));
-      const mailFrom = first.posts.at(-1)?.seq ?? 0;
-      let lastCheck = 0;
+      // Catch up on members whose turn end was missed meanwhile (for example while the plugin reloaded), once.
+      if (first.members.some((member) => member.state === "working" || member.state === "attention")) await reconcile(first.id).catch((error) => console.error(`[ensemble] reconcile ${first.id} failed`, error));
       // A run isn't finished while the plugin is starting members for roles that have work.
       const finished = (run: Run) => runFinished(run) && !isStaffing(run.id) && (run.mode !== "team" || !staffableRoles(ctx, run).length);
-      for (;;) {
-        const run = store.get(first.id)!;
-        const final = finished(run);
-        const attention = run.members.some((member) => member.state === "attention" && !known.has(member.agentId));
-        const plans = pendingPlans(run).some((task) => !knownPlans.has(task.id));
-        const mail = leadInbox(run).some((post) => post.seq > mailFrom);
-        const stalled = run.members.length === 0 || (!run.members.some((member) => member.state === "working") && !nextStepPending(run) && !isStaffing(run.id));
-        if (final || attention || plans || mail || stalled || Date.now() >= deadline || signal.aborted) break;
-        if (Date.now() - lastCheck > 10_000) {
-          lastCheck = Date.now();
-          await reconcile(run.id).catch((error) => console.error(`[ensemble] reconcile ${run.id} failed`, error));
-          continue;
-        }
-        await sleep(2000, signal);
-      }
       const run = store.get(first.id)!;
       const final = finished(run);
       const { text, readSeq } = resultsText(run);
       await store.mutate(run.id, (current) => ({ ...markCollected(current, now(), readSeq), notifiedRound: final ? Math.max(current.notifiedRound, current.round) : current.notifiedRound }));
+      const endTurn = tr("End your turn now; the plugin messages you when the run needs you.", "现在结束你的回合；运行需要你时插件会给你发消息。");
       const head = final
         ? run.mode === "team"
           ? tr("The team run has finished. Check the done tasks against the brief's acceptance criteria, send back what misses them, and report to the user.", "团队运行已结束。请对照简报的验收标准检查已完成的任务，把不达标的打回，然后向用户汇报。")
           : tr("Every member has finished.", "所有成员都已完成。")
         : pendingPlans(run).length
-          ? tr(`Plans wait for your approval: review them with ${L.tasks}.`, `有计划等你审批：用 ${L.tasks} 审批。`)
+          ? tr(`Plans wait for your approval: review them with ${L.tasks}, then end your turn.`, `有计划等你审批：用 ${L.tasks} 审批，然后结束你的回合。`)
           : run.members.some((member) => member.state === "attention")
-            ? tr("A member needs attention (a permission prompt or an error): tell the user which one. Others may still work.", "有成员需要处理（权限请求或出错）：告诉用户是哪一个。其他成员可能还在工作。")
-            : tr(`Members are still working. Run ${L.wait} again, or answer the user meanwhile; the plugin tells you when the run has finished.`, `成员还在工作。请再次运行 ${L.wait}，或先回复用户；运行结束时插件会通知你。`);
+            ? tr(`A member needs the user (a permission prompt or an error): tell the user which one. ${endTurn}`, `有成员需要用户处理（权限请求或出错）：告诉用户是哪一个。${endTurn}`)
+            : tr(`Members are still working. ${endTurn}`, `成员还在工作。${endTurn}`);
       return leadMail(agent.id, ok(`${head}\n\n${text}`, { runId: run.id, final, members: run.members.map(({ role, title, state }) => ({ role, title, state })) }));
     },
   });
@@ -1649,7 +1667,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const run = store.leadRun(agent.id, true);
       if (!run) return ok(tr("No run is in progress.", "没有进行中的运行。"));
       const working = workingMembers(run);
-      if (working.length) return fail(tr(`${working.map((member) => member.title).join(", ")} still work. Run ${L.wait} first.`, `${working.map((member) => member.title).join(", ")} 还在工作，请先运行 ${L.wait}。`));
+      if (working.length) return fail(tr(`${working.map((member) => member.title).join(", ")} still work: end your turn until they report (the plugin tells you).`, `${working.map((member) => member.title).join(", ")} 还在工作：先结束你的回合，等它们汇报（插件会通知你）。`));
       await store.mutate(run.id, (current) => {
         const noted = note?.trim() && current.mode === "team" ? addPost(current, { author: "lead", agentId: agent.id, kind: "note", text: note.trim(), to: [], files: [] }, now()).run : current;
         return { ...noted, status: "closed", claims: [], updatedAt: now() };
@@ -1735,12 +1753,10 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const notes: string[] = [];
       const everyone = recipients.some((name) => key(name) === TO_ALL);
       if (recipients.some((name) => key(name) === "lead")) {
-        const message = zh
-          ? `${PLUGIN_MESSAGE_PREFIX} ${memberName(member, true)}在团队运行 ${run.id} 的黑板上给你留言（#${posted}，${kind}）：\n${text}\n\n用 ${L.broadcast} 或 ${L.send} 回复；如果涉及需求变更，先问用户。请用中文回复。`
-          : `${PLUGIN_MESSAGE_PREFIX} ${memberName(member)} wrote to you on the board of team run ${run.id} (#${posted}, ${kind}):\n${text}\n\nAnswer with ${L.broadcast} or ${L.send}; ask the user first when it changes the requirement.`;
-        const sent = await sendIfIdle(run.leadAgentId, message).catch(() => false);
-        if (sent) await store.mutate(run.id, (current) => markInbox(current, "lead", posted, now()));
-        notes.push(sent ? tr("The lead was told.", "已通知协调器。") : tr("The lead gets it with its next tool result.", "协调器会在下一次工具返回中收到。"));
+        // The plugin wakes an idle lead with it (and keeps trying while it's busy); a busy one also gets it in its output.
+        await advance(run.id).catch((error) => console.error(`[ensemble] telling the lead of ${run.id}`, error));
+        const told = (store.get(run.id)?.leadInboxSeq ?? 0) >= posted;
+        notes.push(told ? tr("The lead was told.", "已通知协调器。") : tr("The lead gets it as soon as it is free.", "协调器空闲时会收到。"));
       }
       const targets = run.members.filter((entry) => entry.agentId !== agent.id && !entry.retired && entry.state !== "failed" && (everyone || recipients.some((name) => key(name) === key(entry.role) || key(name) === key(entry.title))));
       for (const name of recipients) {

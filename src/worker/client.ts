@@ -219,18 +219,30 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
       const view = await api.session({ terminalId });
       if (!view) return fail(`The session ${terminalId} is gone.`);
       const state = deps.state(terminalId) ?? view.state;
-      if (state === "working") {
+      const leadWorking = state === "working";
+      // The lead doesn't wait for its members: it ends its turn while they work and is woken when they report. So the
+      // session is still busy while a member works, and while results wait for the lead's next turn.
+      const detail = !leadWorking && view.run?.status === "active" ? await api.runDetail({ runId: view.run.id }).catch(() => null) : null;
+      const members = (detail?.members ?? []).filter((member) => !member.retired);
+      const membersWorking = members.filter((member) => member.state === "working").length;
+      const membersBlocked = members.filter((member) => member.state === "attention");
+      const uncollected = members.filter((member) => !member.collected && member.state !== "working" && member.state !== "attention").length;
+      const working = leadWorking || membersWorking > 0;
+      if (working) {
         sawWork = true;
         idleSince = null;
       } else if (idleSince === null) idleSince = now();
       const briefWaits = !!view.pendingBrief && !view.pendingBrief.confirmed;
       const idleFor = idleSince === null ? 0 : now() - idleSince;
+      // Results the lead hasn't collected: give it time to start its integration turn.
+      const settle = uncollected > 0 ? 90_000 : 4000;
       const outcome =
         view.ended ? "ended"
         : state === "blocked" ? "blocked"
-        : briefWaits && state !== "working" ? "brief"
+        : membersBlocked.length ? "member"
+        : briefWaits && !working ? "brief"
         // An agent reports idle while it starts: idle counts once it worked, or after a while without working.
-        : state !== "working" && ((sawWork && idleFor >= 4000) || (!sawWork && now() - started >= 30_000 && idleFor >= 4000)) ? "replied"
+        : !working && ((sawWork && idleFor >= settle) || (!sawWork && now() - started >= 30_000 && idleFor >= settle)) ? "replied"
         : now() >= deadline ? "timeout"
         : null;
       if (outcome) {
@@ -238,9 +250,10 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
         const head = {
           ended: "The session has ended.",
           blocked: "The lead is waiting for a permission in Orca: allow or deny it there, then wait again.",
+          member: `A member waits for a person in Orca (a permission prompt in its terminal or chat): ${membersBlocked.map((member) => member.title).join(", ")}. Answer it there, then wait again.`,
           brief: "The lead recorded a brief and waits for confirmation: `confirm` it, or `say` what to change.",
           replied: "The lead finished its turn.",
-          timeout: `Still working after ${seconds} s: wait again.`,
+          timeout: `Still working after ${seconds} s (the lead or its members): wait again.`,
         }[outcome];
         return ok([head, "", ...statusLines(view, reply)], { outcome, session: view, lastReply: reply });
       }

@@ -1,7 +1,7 @@
 // What the plugin tells agents, in Simplified Chinese: the twin of prompt.ts, with the same exports and signatures. Keep
 // the two files in step: a rule added to one belongs in the other. Commands, JSON field names and values, ids and the
 // message prefix stay as they are; everything else is Chinese, and the agents are told to reply in Chinese.
-import { briefText, inboxText, taskBoardText, taskReady, TO_ALL, type BoardPost, type BoardTask, type Brief, type Run } from "./collab";
+import { briefText, inboxText, taskBoardText, taskReady, TO_ALL, type BoardPost, type BoardTask, type Brief, type Run, type RunMember } from "./collab";
 import { LEAD_TOOLS, MEMBER_TOOLS, MODE_SPECS, PLUGIN_MESSAGE_PREFIX, TEAM_BIN, type TeamMode } from "./modes";
 import type { RoleNote } from "./prompt";
 import { runtimeLabel, type Team } from "./team";
@@ -88,7 +88,7 @@ function delegationRules(team: Team): string[] {
     `1. 把请求拆成若干部分，按角色的文件夹和说明，把每一部分交给负责它的角色。${noFit}`,
     `2. 带上所有部分，只运行一次 \`${T.delegate}\`。成员只能看到自己的任务，看不到用户的请求和其他成员，所以每个任务都要自成一体：写清背景、文件、验收标准，以及需要汇报什么。`,
     "3. 涉及相同文件的部分交给同一个角色，或者等第一个完成后再委派第二个。",
-    `4. 运行 \`${T.wait}\` 收集结果；成员还在工作时，再运行一次。结果不完整或有错时，用 \`${T.send}\` 追问，然后再次等待。`,
+    `4. 结束你的回合：不要停在命令里等成员。所有成员完成、有成员给你发消息或需要用户处理（权限请求）时，插件会给你发消息。届时运行 \`${T.wait}\`，它会立即返回结果。结果不完整或有错时，用 \`${T.send}\` 追问，然后再次结束回合。`,
     "5. 汇报每个角色做了什么、检查了什么、还剩什么。你收集完结果后的回复会记录为这一批的总结。",
   ];
 }
@@ -101,8 +101,8 @@ function teamRules(): string[] {
     `2. 需求简报和计划：写出需求简报（标题、目标、需求、验收标准、约束、不在范围内的内容），并把工作拆成任务：标题、说明（写清怎样算完成）、应由哪个角色来做（或不指定，任何人都可以做）、它要等待的前置任务，以及它会修改的文件。用户希望审批成员的做法时，设置 planApproval（计划审批）。用 \`${T.brief}\` 记录这一切，把需求简报和任务展示给用户，请用户确认或修正，然后结束你的回合。`,
     `3. 只有在用户回复确认之后，才运行 \`${T.kickoff}\`，并把 \`userConfirmation\` 设为用户确认的原话，逐字引用。插件会检查这句话是用户在需求简报记录之后发出的（用户也可以在「智能体团队」面板中点「确认」）。用户提出修正后，用 \`${T.brief}\` 重新记录。`,
     "4. 运行过程：插件会发布需求简报，把任务放上任务板，并为每个角色启动一个成员。成员认领就绪的任务，完成后标记为完成并写明改了什么，然后接下一个。插件会把未领取的任务交给空闲的成员，并为有工作的角色启动成员。成员之间以及成员和你之间通过黑板发消息。工作完成后，插件会进行一轮评审：成员互相检查对方已完成的任务，把不符合需求简报的打回。",
-    `5. 主持运行：运行 \`${T.wait}\`（成员还在工作时再运行一次）。批准计划，或附上反馈打回（\`${T.tasks}\`）；回答问题（\`${T.broadcast}\` 发给多个成员，\`${T.send}\` 发给一个成员）；新增、重新分配、附上反馈重开或取消任务（\`${T.tasks}\`）。`,
-    `6. 整合：运行结束后，阅读黑板（\`${T.board}\`），对照已完成的任务逐条检查每个验收标准，把未达标的任务打回，然后再次等待。之后向用户汇报完成了什么、如何检查的、还剩什么。`,
+    `5. 主持运行但不要在其中等待：\`${T.kickoff}\` 之后结束你的回合。有计划等你审批、有成员给你发消息或需要用户处理、某一轮结束时，插件会给你发消息；发给你的消息也会出现在命令输出中。批准计划，或附上反馈打回（\`${T.tasks}\`）；回答问题（\`${T.broadcast}\` 发给多个成员，\`${T.send}\` 发给一个成员）；新增、重新分配、附上反馈重开或取消任务（\`${T.tasks}\`）；然后再次结束回合。\`${T.wait}\` 会立即返回已收到的内容。`,
+    `6. 整合：插件告诉你运行结束后，阅读黑板（\`${T.board}\`），对照已完成的任务逐条检查每个验收标准，把未达标的任务打回，然后结束回合直到它们重新完成。之后向用户汇报完成了什么、如何检查的、还剩什么。`,
     `7. 用户接受结果后，运行 \`${T.close}\`。修改了需求的后续请求要重新走需求对接。`,
   ];
 }
@@ -307,9 +307,18 @@ export function leadNoticePrompt(run: Run): string {
   return `${PLUGIN_MESSAGE_PREFIX} 委派运行 ${run.id}「${run.title}」：所有成员都已完成。运行 \`${T.wait}\`（会立即返回）收集他们的结果，然后用简体中文向用户汇报。`;
 }
 
+/** Tells an idle lead what came in while it wasn't waiting: posts addressed to it, and members that wait for the user. */
+export function leadAttentionPrompt(run: Run, mail: readonly BoardPost[], attention: readonly RunMember[]): string {
+  const lines = [`${PLUGIN_MESSAGE_PREFIX} 运行 ${run.id}「${run.title}」需要你处理。`];
+  if (mail.length) lines.push("", inboxText(mail, "zh"), "", `用 \`${T.broadcast}\` 或 \`${T.send}\` 回复；如果涉及需求变更，先问用户。请用简体中文回复。`);
+  if (attention.length) lines.push("", `等待用户处理（在其终端或会话中的权限请求）：${attention.map((member) => `${member.title}（${member.role}）`).join("、")}。告诉用户是哪个成员需要他处理；用户回应后它会继续。`);
+  lines.push("", "然后结束你的回合：运行需要你时插件会再给你发消息。");
+  return lines.join("\n");
+}
+
 export function planWaitingPrompt(run: Run, task: BoardTask): string {
   const who = task.ownerTitle ? `${task.ownerTitle} ` : "一名成员";
-  return `${PLUGIN_MESSAGE_PREFIX} ${who}为团队运行 ${run.id} 中的 ${task.id}「${task.title}」提交了计划：\n${task.plan?.text ?? ""}\n\n批准它，或附上反馈打回（\`${T.tasks}\`，review），然后运行 \`${T.wait}\`。`;
+  return `${PLUGIN_MESSAGE_PREFIX} ${who}为团队运行 ${run.id} 中的 ${task.id}「${task.title}」提交了计划：\n${task.plan?.text ?? ""}\n\n批准它，或附上反馈打回（\`${T.tasks}\`，review），然后结束你的回合：运行需要你时插件会再给你发消息。`;
 }
 
 export function modeChangedPrompt(mode: TeamMode | null, configured: TeamMode): string {

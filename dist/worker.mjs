@@ -636,6 +636,7 @@ function createRun(input) {
     tasks: [],
     planApproval: input.mode === "team" && input.planApproval === true,
     leadInboxSeq: 0,
+    leadMailNotified: 0,
     leadReadSeq: 0,
     notifiedRound: 0,
     events: [],
@@ -649,11 +650,12 @@ function normalizeRun(run) {
     language: run.language ?? "en",
     planApproval: run.planApproval ?? false,
     leadInboxSeq: run.leadInboxSeq ?? 0,
+    leadMailNotified: run.leadMailNotified ?? run.leadInboxSeq ?? 0,
     events: Array.isArray(run.events) ? run.events : [],
     batches: Array.isArray(run.batches) ? run.batches : [],
     eventSeq: run.eventSeq ?? (Array.isArray(run.events) ? run.events.at(-1)?.seq ?? 0 : 0),
     tasks: (Array.isArray(run.tasks) ? run.tasks : []).map((task) => ({ ...task, plan: task.plan ? { ...task.plan, delivered: task.plan.delivered ?? true } : null, feedback: task.feedback ?? "", returnedBy: task.returnedBy ?? null })),
-    members: run.members.map((member) => ({ ...member, dispatches: member.dispatches ?? 0, inboxSeq: member.inboxSeq ?? 0, retired: member.retired ?? false }))
+    members: run.members.map((member) => ({ ...member, dispatches: member.dispatches ?? 0, inboxSeq: member.inboxSeq ?? 0, retired: member.retired ?? false, attentionTold: member.attentionTold ?? "" }))
   };
 }
 function memberOf(run, agentId) {
@@ -663,7 +665,7 @@ function updateMember(run, agentId, patch, now2) {
   return { ...run, updatedAt: now2, members: run.members.map((member) => member.agentId === agentId ? { ...member, ...patch } : member) };
 }
 function upsertMember(run, member, now2) {
-  const fresh = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now2, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false };
+  const fresh = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now2, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false, attentionTold: "" };
   const exists = memberOf(run, member.agentId) !== void 0;
   return { ...run, updatedAt: now2, members: exists ? run.members.map((entry) => entry.agentId === member.agentId ? fresh : entry) : [...run.members, fresh] };
 }
@@ -716,8 +718,16 @@ function runFinished(run) {
 function workingMembers(run) {
   return run.members.filter(busy);
 }
+function untoldForLead(run) {
+  const seen = Math.max(run.leadMailNotified ?? 0, run.leadInboxSeq);
+  const mail = leadInbox(run).filter((post) => post.seq > seen).at(-1)?.seq ?? 0;
+  const attention = run.members.filter((member) => member.state === "attention" && !member.retired && member.attentionTold !== member.dispatchedAt).map((member) => member.agentId);
+  return { mail, attention };
+}
 function nextStep(run) {
   if (run.status !== "active") return { kind: "none" };
+  const untold = untoldForLead(run);
+  const tell = untold.mail || untold.attention.length ? { kind: "tell-lead", ...untold } : null;
   if (run.mode === "team") {
     const assignments = dispatchPlan(run);
     if (assignments.length) return { kind: "dispatch", assignments };
@@ -725,10 +735,12 @@ function nextStep(run) {
     const idleOwners = verdicts.filter((task) => memberOf(run, task.owner)?.state === "done").map((task) => task.id);
     if (idleOwners.length) return { kind: "verdicts", taskIds: idleOwners };
     const plans = pendingPlans(run);
-    const untold = plans.filter((task) => !task.plan.notified).map((task) => task.id);
-    if (untold.length) return { kind: "plans", taskIds: untold };
+    const unnoticed = plans.filter((task) => !task.plan.notified).map((task) => task.id);
+    if (unnoticed.length) return { kind: "plans", taskIds: unnoticed };
+    if (tell) return tell;
     if (plans.length || verdicts.length) return { kind: "none" };
   }
+  if (tell) return tell;
   if (!roundComplete(run)) return { kind: "none" };
   if (run.mode === "team" && run.round < run.rounds && run.members.some((member) => member.state === "done")) return { kind: "next-round", round: run.round + 1 };
   if (run.notifiedRound >= run.round) return { kind: "none" };
@@ -1208,6 +1220,7 @@ __export(prompt_exports, {
   broadcastPrompt: () => broadcastPrompt,
   chatNote: () => chatNote,
   delegationTaskPrompt: () => delegationTaskPrompt,
+  leadAttentionPrompt: () => leadAttentionPrompt,
   leadNoticePrompt: () => leadNoticePrompt,
   leadStartPrompt: () => leadStartPrompt,
   memberStartPrompt: () => memberStartPrompt,
@@ -7679,7 +7692,7 @@ function delegationRules(team) {
     `1. Split the request into parts and give each part to the role that owns it, by its folders and notes. ${noFit}`,
     `2. Run \`${T.delegate}\` once with all the parts. A member sees only its own task, not the user's request or the other members, so make each task self-contained: context, files, acceptance criteria and what to report back.`,
     "3. Give parts that touch the same files to one role, or delegate the second after the first has finished.",
-    `4. Run \`${T.wait}\` to collect the results; run it again while members still work. When a result is incomplete or wrong, follow up with \`${T.send}\` and wait again.`,
+    `4. End your turn: never sit in a command waiting for members. The plugin messages you when every member has finished, when a member writes to you or needs the user (a permission prompt). Then run \`${T.wait}\`, which returns at once with the results. When a result is incomplete or wrong, follow up with \`${T.send}\` and end your turn again.`,
     "5. Report what each role did, what was checked and what is left. Your reply after collecting the results is recorded as the batch's summary."
   ];
 }
@@ -7691,8 +7704,8 @@ function teamRules() {
     `2. Brief and plan: write the brief (title, goal, requirements, acceptance criteria, constraints, out of scope) and break the work into tasks: a title, details saying what done means, the role that should do it (or none for anyone), the earlier tasks it waits for, and the files it will change. Set planApproval when the user wants to approve how members go about their tasks. Record it all with \`${T.brief}\`, show the brief and the tasks to the user, ask them to confirm or correct, and end your turn.`,
     `3. Only after the user replies to confirm it, run \`${T.kickoff}\` with \`userConfirmation\` set to their confirming words, quoted exactly. The plugin checks that the user sent them after the brief was recorded (the user may also press Confirm in the Ensemble panel). After a correction, record it again with \`${T.brief}\`.`,
     "4. The run: the plugin posts the brief, puts the tasks on the board and starts a member for each role. Members claim ready tasks, mark them done with what they changed, and take the next one. The plugin hands open tasks to idle members and starts members for roles with work. Members message each other and you through the board. After the work the plugin runs a review round: members check each other's done tasks and send back what doesn't meet the brief.",
-    `5. Lead the run: run \`${T.wait}\` (again while members work). Approve plans or send them back with feedback (\`${T.tasks}\`); answer questions (\`${T.broadcast}\` to several members, \`${T.send}\` to one); add, reassign, reopen with feedback, or drop tasks (\`${T.tasks}\`).`,
-    `6. Integrate: when the run has finished, read the board (\`${T.board}\`), check every acceptance criterion against the done tasks, send back tasks that miss one and wait again. Then report to the user what was done, how it was checked and what is left.`,
+    `5. Lead the run without waiting in it: after \`${T.kickoff}\`, end your turn. The plugin messages you when a plan waits for your approval, a member writes to you or needs the user, and when a round has finished; messages to you also come back in your command output. Approve plans or send them back with feedback (\`${T.tasks}\`); answer questions (\`${T.broadcast}\` to several members, \`${T.send}\` to one); add, reassign, reopen with feedback, or drop tasks (\`${T.tasks}\`); then end your turn again. \`${T.wait}\` returns at once with what has come in.`,
+    `6. Integrate: when the plugin tells you the run has finished, read the board (\`${T.board}\`), check every acceptance criterion against the done tasks, send back tasks that miss one and end your turn until they are done again. Then report to the user what was done, how it was checked and what is left.`,
     `7. When the user accepts the result, run \`${T.close}\`. A follow-up that changes the requirement goes through intake again.`
   ];
 }
@@ -7860,11 +7873,18 @@ function leadNoticePrompt(run) {
   }
   return `${PLUGIN_MESSAGE_PREFIX} Delegation run ${run.id} "${run.title}": every member has finished. Run \`${T.wait}\` (it returns at once) to collect their results, then report to the user.`;
 }
+function leadAttentionPrompt(run, mail, attention) {
+  const lines = [`${PLUGIN_MESSAGE_PREFIX} Run ${run.id} "${run.title}" needs you.`];
+  if (mail.length) lines.push("", inboxText(mail, "en"), "", `Answer with \`${T.broadcast}\` or \`${T.send}\`; ask the user first when it changes the requirement.`);
+  if (attention.length) lines.push("", `Waiting for the user (a permission prompt in their terminal or chat): ${attention.map((member) => `${member.title} (${member.role})`).join(", ")}. Tell the user which member needs them; it carries on once they answer.`);
+  lines.push("", "Then end your turn: the plugin messages you again when the run needs you.");
+  return lines.join("\n");
+}
 function planWaitingPrompt(run, task) {
   return `${PLUGIN_MESSAGE_PREFIX} ${task.ownerTitle ?? "A member"} submitted a plan for ${task.id} "${task.title}" in team run ${run.id}:
 ${task.plan?.text ?? ""}
 
-Approve it or send it back with feedback (\`${T.tasks}\`, review), then run \`${T.wait}\`.`;
+Approve it or send it back with feedback (\`${T.tasks}\`, review), then end your turn: the plugin messages you again when the run needs you.`;
 }
 function modeChangedPrompt(mode, configured) {
   const now2 = mode ?? configured;
@@ -7890,6 +7910,7 @@ __export(prompt_zh_exports, {
   broadcastPrompt: () => broadcastPrompt2,
   chatNote: () => chatNote2,
   delegationTaskPrompt: () => delegationTaskPrompt2,
+  leadAttentionPrompt: () => leadAttentionPrompt2,
   leadNoticePrompt: () => leadNoticePrompt2,
   leadStartPrompt: () => leadStartPrompt2,
   memberStartPrompt: () => memberStartPrompt2,
@@ -7971,7 +7992,7 @@ function delegationRules2(team) {
     `1. \u628A\u8BF7\u6C42\u62C6\u6210\u82E5\u5E72\u90E8\u5206\uFF0C\u6309\u89D2\u8272\u7684\u6587\u4EF6\u5939\u548C\u8BF4\u660E\uFF0C\u628A\u6BCF\u4E00\u90E8\u5206\u4EA4\u7ED9\u8D1F\u8D23\u5B83\u7684\u89D2\u8272\u3002${noFit}`,
     `2. \u5E26\u4E0A\u6240\u6709\u90E8\u5206\uFF0C\u53EA\u8FD0\u884C\u4E00\u6B21 \`${T2.delegate}\`\u3002\u6210\u5458\u53EA\u80FD\u770B\u5230\u81EA\u5DF1\u7684\u4EFB\u52A1\uFF0C\u770B\u4E0D\u5230\u7528\u6237\u7684\u8BF7\u6C42\u548C\u5176\u4ED6\u6210\u5458\uFF0C\u6240\u4EE5\u6BCF\u4E2A\u4EFB\u52A1\u90FD\u8981\u81EA\u6210\u4E00\u4F53\uFF1A\u5199\u6E05\u80CC\u666F\u3001\u6587\u4EF6\u3001\u9A8C\u6536\u6807\u51C6\uFF0C\u4EE5\u53CA\u9700\u8981\u6C47\u62A5\u4EC0\u4E48\u3002`,
     "3. \u6D89\u53CA\u76F8\u540C\u6587\u4EF6\u7684\u90E8\u5206\u4EA4\u7ED9\u540C\u4E00\u4E2A\u89D2\u8272\uFF0C\u6216\u8005\u7B49\u7B2C\u4E00\u4E2A\u5B8C\u6210\u540E\u518D\u59D4\u6D3E\u7B2C\u4E8C\u4E2A\u3002",
-    `4. \u8FD0\u884C \`${T2.wait}\` \u6536\u96C6\u7ED3\u679C\uFF1B\u6210\u5458\u8FD8\u5728\u5DE5\u4F5C\u65F6\uFF0C\u518D\u8FD0\u884C\u4E00\u6B21\u3002\u7ED3\u679C\u4E0D\u5B8C\u6574\u6216\u6709\u9519\u65F6\uFF0C\u7528 \`${T2.send}\` \u8FFD\u95EE\uFF0C\u7136\u540E\u518D\u6B21\u7B49\u5F85\u3002`,
+    `4. \u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF1A\u4E0D\u8981\u505C\u5728\u547D\u4EE4\u91CC\u7B49\u6210\u5458\u3002\u6240\u6709\u6210\u5458\u5B8C\u6210\u3001\u6709\u6210\u5458\u7ED9\u4F60\u53D1\u6D88\u606F\u6216\u9700\u8981\u7528\u6237\u5904\u7406\uFF08\u6743\u9650\u8BF7\u6C42\uFF09\u65F6\uFF0C\u63D2\u4EF6\u4F1A\u7ED9\u4F60\u53D1\u6D88\u606F\u3002\u5C4A\u65F6\u8FD0\u884C \`${T2.wait}\`\uFF0C\u5B83\u4F1A\u7ACB\u5373\u8FD4\u56DE\u7ED3\u679C\u3002\u7ED3\u679C\u4E0D\u5B8C\u6574\u6216\u6709\u9519\u65F6\uFF0C\u7528 \`${T2.send}\` \u8FFD\u95EE\uFF0C\u7136\u540E\u518D\u6B21\u7ED3\u675F\u56DE\u5408\u3002`,
     "5. \u6C47\u62A5\u6BCF\u4E2A\u89D2\u8272\u505A\u4E86\u4EC0\u4E48\u3001\u68C0\u67E5\u4E86\u4EC0\u4E48\u3001\u8FD8\u5269\u4EC0\u4E48\u3002\u4F60\u6536\u96C6\u5B8C\u7ED3\u679C\u540E\u7684\u56DE\u590D\u4F1A\u8BB0\u5F55\u4E3A\u8FD9\u4E00\u6279\u7684\u603B\u7ED3\u3002"
   ];
 }
@@ -7983,8 +8004,8 @@ function teamRules2() {
     `2. \u9700\u6C42\u7B80\u62A5\u548C\u8BA1\u5212\uFF1A\u5199\u51FA\u9700\u6C42\u7B80\u62A5\uFF08\u6807\u9898\u3001\u76EE\u6807\u3001\u9700\u6C42\u3001\u9A8C\u6536\u6807\u51C6\u3001\u7EA6\u675F\u3001\u4E0D\u5728\u8303\u56F4\u5185\u7684\u5185\u5BB9\uFF09\uFF0C\u5E76\u628A\u5DE5\u4F5C\u62C6\u6210\u4EFB\u52A1\uFF1A\u6807\u9898\u3001\u8BF4\u660E\uFF08\u5199\u6E05\u600E\u6837\u7B97\u5B8C\u6210\uFF09\u3001\u5E94\u7531\u54EA\u4E2A\u89D2\u8272\u6765\u505A\uFF08\u6216\u4E0D\u6307\u5B9A\uFF0C\u4EFB\u4F55\u4EBA\u90FD\u53EF\u4EE5\u505A\uFF09\u3001\u5B83\u8981\u7B49\u5F85\u7684\u524D\u7F6E\u4EFB\u52A1\uFF0C\u4EE5\u53CA\u5B83\u4F1A\u4FEE\u6539\u7684\u6587\u4EF6\u3002\u7528\u6237\u5E0C\u671B\u5BA1\u6279\u6210\u5458\u7684\u505A\u6CD5\u65F6\uFF0C\u8BBE\u7F6E planApproval\uFF08\u8BA1\u5212\u5BA1\u6279\uFF09\u3002\u7528 \`${T2.brief}\` \u8BB0\u5F55\u8FD9\u4E00\u5207\uFF0C\u628A\u9700\u6C42\u7B80\u62A5\u548C\u4EFB\u52A1\u5C55\u793A\u7ED9\u7528\u6237\uFF0C\u8BF7\u7528\u6237\u786E\u8BA4\u6216\u4FEE\u6B63\uFF0C\u7136\u540E\u7ED3\u675F\u4F60\u7684\u56DE\u5408\u3002`,
     `3. \u53EA\u6709\u5728\u7528\u6237\u56DE\u590D\u786E\u8BA4\u4E4B\u540E\uFF0C\u624D\u8FD0\u884C \`${T2.kickoff}\`\uFF0C\u5E76\u628A \`userConfirmation\` \u8BBE\u4E3A\u7528\u6237\u786E\u8BA4\u7684\u539F\u8BDD\uFF0C\u9010\u5B57\u5F15\u7528\u3002\u63D2\u4EF6\u4F1A\u68C0\u67E5\u8FD9\u53E5\u8BDD\u662F\u7528\u6237\u5728\u9700\u6C42\u7B80\u62A5\u8BB0\u5F55\u4E4B\u540E\u53D1\u51FA\u7684\uFF08\u7528\u6237\u4E5F\u53EF\u4EE5\u5728\u300C\u667A\u80FD\u4F53\u56E2\u961F\u300D\u9762\u677F\u4E2D\u70B9\u300C\u786E\u8BA4\u300D\uFF09\u3002\u7528\u6237\u63D0\u51FA\u4FEE\u6B63\u540E\uFF0C\u7528 \`${T2.brief}\` \u91CD\u65B0\u8BB0\u5F55\u3002`,
     "4. \u8FD0\u884C\u8FC7\u7A0B\uFF1A\u63D2\u4EF6\u4F1A\u53D1\u5E03\u9700\u6C42\u7B80\u62A5\uFF0C\u628A\u4EFB\u52A1\u653E\u4E0A\u4EFB\u52A1\u677F\uFF0C\u5E76\u4E3A\u6BCF\u4E2A\u89D2\u8272\u542F\u52A8\u4E00\u4E2A\u6210\u5458\u3002\u6210\u5458\u8BA4\u9886\u5C31\u7EEA\u7684\u4EFB\u52A1\uFF0C\u5B8C\u6210\u540E\u6807\u8BB0\u4E3A\u5B8C\u6210\u5E76\u5199\u660E\u6539\u4E86\u4EC0\u4E48\uFF0C\u7136\u540E\u63A5\u4E0B\u4E00\u4E2A\u3002\u63D2\u4EF6\u4F1A\u628A\u672A\u9886\u53D6\u7684\u4EFB\u52A1\u4EA4\u7ED9\u7A7A\u95F2\u7684\u6210\u5458\uFF0C\u5E76\u4E3A\u6709\u5DE5\u4F5C\u7684\u89D2\u8272\u542F\u52A8\u6210\u5458\u3002\u6210\u5458\u4E4B\u95F4\u4EE5\u53CA\u6210\u5458\u548C\u4F60\u4E4B\u95F4\u901A\u8FC7\u9ED1\u677F\u53D1\u6D88\u606F\u3002\u5DE5\u4F5C\u5B8C\u6210\u540E\uFF0C\u63D2\u4EF6\u4F1A\u8FDB\u884C\u4E00\u8F6E\u8BC4\u5BA1\uFF1A\u6210\u5458\u4E92\u76F8\u68C0\u67E5\u5BF9\u65B9\u5DF2\u5B8C\u6210\u7684\u4EFB\u52A1\uFF0C\u628A\u4E0D\u7B26\u5408\u9700\u6C42\u7B80\u62A5\u7684\u6253\u56DE\u3002",
-    `5. \u4E3B\u6301\u8FD0\u884C\uFF1A\u8FD0\u884C \`${T2.wait}\`\uFF08\u6210\u5458\u8FD8\u5728\u5DE5\u4F5C\u65F6\u518D\u8FD0\u884C\u4E00\u6B21\uFF09\u3002\u6279\u51C6\u8BA1\u5212\uFF0C\u6216\u9644\u4E0A\u53CD\u9988\u6253\u56DE\uFF08\`${T2.tasks}\`\uFF09\uFF1B\u56DE\u7B54\u95EE\u9898\uFF08\`${T2.broadcast}\` \u53D1\u7ED9\u591A\u4E2A\u6210\u5458\uFF0C\`${T2.send}\` \u53D1\u7ED9\u4E00\u4E2A\u6210\u5458\uFF09\uFF1B\u65B0\u589E\u3001\u91CD\u65B0\u5206\u914D\u3001\u9644\u4E0A\u53CD\u9988\u91CD\u5F00\u6216\u53D6\u6D88\u4EFB\u52A1\uFF08\`${T2.tasks}\`\uFF09\u3002`,
-    `6. \u6574\u5408\uFF1A\u8FD0\u884C\u7ED3\u675F\u540E\uFF0C\u9605\u8BFB\u9ED1\u677F\uFF08\`${T2.board}\`\uFF09\uFF0C\u5BF9\u7167\u5DF2\u5B8C\u6210\u7684\u4EFB\u52A1\u9010\u6761\u68C0\u67E5\u6BCF\u4E2A\u9A8C\u6536\u6807\u51C6\uFF0C\u628A\u672A\u8FBE\u6807\u7684\u4EFB\u52A1\u6253\u56DE\uFF0C\u7136\u540E\u518D\u6B21\u7B49\u5F85\u3002\u4E4B\u540E\u5411\u7528\u6237\u6C47\u62A5\u5B8C\u6210\u4E86\u4EC0\u4E48\u3001\u5982\u4F55\u68C0\u67E5\u7684\u3001\u8FD8\u5269\u4EC0\u4E48\u3002`,
+    `5. \u4E3B\u6301\u8FD0\u884C\u4F46\u4E0D\u8981\u5728\u5176\u4E2D\u7B49\u5F85\uFF1A\`${T2.kickoff}\` \u4E4B\u540E\u7ED3\u675F\u4F60\u7684\u56DE\u5408\u3002\u6709\u8BA1\u5212\u7B49\u4F60\u5BA1\u6279\u3001\u6709\u6210\u5458\u7ED9\u4F60\u53D1\u6D88\u606F\u6216\u9700\u8981\u7528\u6237\u5904\u7406\u3001\u67D0\u4E00\u8F6E\u7ED3\u675F\u65F6\uFF0C\u63D2\u4EF6\u4F1A\u7ED9\u4F60\u53D1\u6D88\u606F\uFF1B\u53D1\u7ED9\u4F60\u7684\u6D88\u606F\u4E5F\u4F1A\u51FA\u73B0\u5728\u547D\u4EE4\u8F93\u51FA\u4E2D\u3002\u6279\u51C6\u8BA1\u5212\uFF0C\u6216\u9644\u4E0A\u53CD\u9988\u6253\u56DE\uFF08\`${T2.tasks}\`\uFF09\uFF1B\u56DE\u7B54\u95EE\u9898\uFF08\`${T2.broadcast}\` \u53D1\u7ED9\u591A\u4E2A\u6210\u5458\uFF0C\`${T2.send}\` \u53D1\u7ED9\u4E00\u4E2A\u6210\u5458\uFF09\uFF1B\u65B0\u589E\u3001\u91CD\u65B0\u5206\u914D\u3001\u9644\u4E0A\u53CD\u9988\u91CD\u5F00\u6216\u53D6\u6D88\u4EFB\u52A1\uFF08\`${T2.tasks}\`\uFF09\uFF1B\u7136\u540E\u518D\u6B21\u7ED3\u675F\u56DE\u5408\u3002\`${T2.wait}\` \u4F1A\u7ACB\u5373\u8FD4\u56DE\u5DF2\u6536\u5230\u7684\u5185\u5BB9\u3002`,
+    `6. \u6574\u5408\uFF1A\u63D2\u4EF6\u544A\u8BC9\u4F60\u8FD0\u884C\u7ED3\u675F\u540E\uFF0C\u9605\u8BFB\u9ED1\u677F\uFF08\`${T2.board}\`\uFF09\uFF0C\u5BF9\u7167\u5DF2\u5B8C\u6210\u7684\u4EFB\u52A1\u9010\u6761\u68C0\u67E5\u6BCF\u4E2A\u9A8C\u6536\u6807\u51C6\uFF0C\u628A\u672A\u8FBE\u6807\u7684\u4EFB\u52A1\u6253\u56DE\uFF0C\u7136\u540E\u7ED3\u675F\u56DE\u5408\u76F4\u5230\u5B83\u4EEC\u91CD\u65B0\u5B8C\u6210\u3002\u4E4B\u540E\u5411\u7528\u6237\u6C47\u62A5\u5B8C\u6210\u4E86\u4EC0\u4E48\u3001\u5982\u4F55\u68C0\u67E5\u7684\u3001\u8FD8\u5269\u4EC0\u4E48\u3002`,
     `7. \u7528\u6237\u63A5\u53D7\u7ED3\u679C\u540E\uFF0C\u8FD0\u884C \`${T2.close}\`\u3002\u4FEE\u6539\u4E86\u9700\u6C42\u7684\u540E\u7EED\u8BF7\u6C42\u8981\u91CD\u65B0\u8D70\u9700\u6C42\u5BF9\u63A5\u3002`
   ];
 }
@@ -8156,12 +8177,19 @@ function leadNoticePrompt2(run) {
   }
   return `${PLUGIN_MESSAGE_PREFIX} \u59D4\u6D3E\u8FD0\u884C ${run.id}\u300C${run.title}\u300D\uFF1A\u6240\u6709\u6210\u5458\u90FD\u5DF2\u5B8C\u6210\u3002\u8FD0\u884C \`${T2.wait}\`\uFF08\u4F1A\u7ACB\u5373\u8FD4\u56DE\uFF09\u6536\u96C6\u4ED6\u4EEC\u7684\u7ED3\u679C\uFF0C\u7136\u540E\u7528\u7B80\u4F53\u4E2D\u6587\u5411\u7528\u6237\u6C47\u62A5\u3002`;
 }
+function leadAttentionPrompt2(run, mail, attention) {
+  const lines = [`${PLUGIN_MESSAGE_PREFIX} \u8FD0\u884C ${run.id}\u300C${run.title}\u300D\u9700\u8981\u4F60\u5904\u7406\u3002`];
+  if (mail.length) lines.push("", inboxText(mail, "zh"), "", `\u7528 \`${T2.broadcast}\` \u6216 \`${T2.send}\` \u56DE\u590D\uFF1B\u5982\u679C\u6D89\u53CA\u9700\u6C42\u53D8\u66F4\uFF0C\u5148\u95EE\u7528\u6237\u3002\u8BF7\u7528\u7B80\u4F53\u4E2D\u6587\u56DE\u590D\u3002`);
+  if (attention.length) lines.push("", `\u7B49\u5F85\u7528\u6237\u5904\u7406\uFF08\u5728\u5176\u7EC8\u7AEF\u6216\u4F1A\u8BDD\u4E2D\u7684\u6743\u9650\u8BF7\u6C42\uFF09\uFF1A${attention.map((member) => `${member.title}\uFF08${member.role}\uFF09`).join("\u3001")}\u3002\u544A\u8BC9\u7528\u6237\u662F\u54EA\u4E2A\u6210\u5458\u9700\u8981\u4ED6\u5904\u7406\uFF1B\u7528\u6237\u56DE\u5E94\u540E\u5B83\u4F1A\u7EE7\u7EED\u3002`);
+  lines.push("", "\u7136\u540E\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF1A\u8FD0\u884C\u9700\u8981\u4F60\u65F6\u63D2\u4EF6\u4F1A\u518D\u7ED9\u4F60\u53D1\u6D88\u606F\u3002");
+  return lines.join("\n");
+}
 function planWaitingPrompt2(run, task) {
   const who = task.ownerTitle ? `${task.ownerTitle} ` : "\u4E00\u540D\u6210\u5458";
   return `${PLUGIN_MESSAGE_PREFIX} ${who}\u4E3A\u56E2\u961F\u8FD0\u884C ${run.id} \u4E2D\u7684 ${task.id}\u300C${task.title}\u300D\u63D0\u4EA4\u4E86\u8BA1\u5212\uFF1A
 ${task.plan?.text ?? ""}
 
-\u6279\u51C6\u5B83\uFF0C\u6216\u9644\u4E0A\u53CD\u9988\u6253\u56DE\uFF08\`${T2.tasks}\`\uFF0Creview\uFF09\uFF0C\u7136\u540E\u8FD0\u884C \`${T2.wait}\`\u3002`;
+\u6279\u51C6\u5B83\uFF0C\u6216\u9644\u4E0A\u53CD\u9988\u6253\u56DE\uFF08\`${T2.tasks}\`\uFF0Creview\uFF09\uFF0C\u7136\u540E\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF1A\u8FD0\u884C\u9700\u8981\u4F60\u65F6\u63D2\u4EF6\u4F1A\u518D\u7ED9\u4F60\u53D1\u6D88\u606F\u3002`;
 }
 function modeChangedPrompt2(mode, configured) {
   const now2 = mode ?? configured;
@@ -8888,7 +8916,6 @@ function typedAfter(lines, before) {
 }
 
 // src/worker/collab.ts
-var MAX_WAIT_SECONDS = 540;
 var BOARD_LIMIT = 24e3;
 var now = () => (/* @__PURE__ */ new Date()).toISOString();
 var ok = (text2, structuredContent) => ({ text: text2, ...structuredContent === void 0 ? {} : { structuredContent } });
@@ -9158,7 +9185,7 @@ async function closeActive(leadId, lang) {
   if (!active) return null;
   if (!roundComplete(active) && active.members.length) {
     const working = workingMembers(active).map((member) => member.title).join(", ");
-    return lang === "zh" ? `\u8FD0\u884C ${active.id}\uFF08${active.mode === "team" ? "\u56E2\u961F" : "\u59D4\u6D3E"}\u6A21\u5F0F\uFF09\u8FD8\u5728\u8FDB\u884C\uFF08${working}\uFF09\u3002\u8BF7\u5148\u8FD0\u884C ${LEAD_TOOLS.wait}\uFF0C\u6216\u7528 ${LEAD_TOOLS.send} \u8C03\u6574\u3002` : `Run ${active.id} (${active.mode} mode) is still working (${working}). Run ${LEAD_TOOLS.wait} first, or ${LEAD_TOOLS.send} to adjust it.`;
+    return lang === "zh" ? `\u8FD0\u884C ${active.id}\uFF08${active.mode === "team" ? "\u56E2\u961F" : "\u59D4\u6D3E"}\u6A21\u5F0F\uFF09\u8FD8\u5728\u8FDB\u884C\uFF08${working}\uFF09\u3002\u5148\u7ED3\u675F\u4F60\u7684\u56DE\u5408\u7B49\u5B83\u5B8C\u6210\uFF08\u63D2\u4EF6\u4F1A\u901A\u77E5\u4F60\uFF09\uFF0C\u6216\u7528 ${LEAD_TOOLS.send} \u8C03\u6574\u3002` : `Run ${active.id} (${active.mode} mode) is still working (${working}). End your turn until it finishes (the plugin tells you), or use ${LEAD_TOOLS.send} to adjust it.`;
   }
   await store.mutate(active.id, (run) => ({ ...run, status: "closed", claims: [], updatedAt: now() }));
   return null;
@@ -9235,6 +9262,16 @@ async function moveAlong(runId, depth) {
       action = { kind: "round", run: started };
       return started;
     }
+    if (step.kind === "tell-lead") {
+      const attention = step.attention.map((agentId) => {
+        const member = memberOf(current, agentId);
+        return { agentId, told: member.dispatchedAt, previous: member.attentionTold };
+      });
+      action = { kind: "tell", mail: step.mail, previousMail: current.leadMailNotified, attention };
+      let next = step.mail ? { ...current, leadMailNotified: Math.max(current.leadMailNotified, step.mail) } : current;
+      for (const entry of attention) next = updateMember(next, entry.agentId, { attentionTold: entry.told }, now());
+      return next;
+    }
     if (step.kind === "notify-lead") {
       action = { kind: "notify", round: current.round, previous: current.notifiedRound };
       return { ...current, notifiedRound: current.round };
@@ -9286,6 +9323,23 @@ async function moveAlong(runId, depth) {
     else {
       const seen = /* @__PURE__ */ new Set();
       await store.log(runId, plans.flatMap((task) => seen.has(task.id) ? [] : [{ component: "plans", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: (seen.add(task.id), task.id), note: excerpt(task.plan?.text, 140) }]));
+    }
+    return;
+  }
+  if (taken.kind === "tell") {
+    const run2 = store.get(runId);
+    const mail = leadInbox(run2).filter((post) => post.seq > Math.max(taken.previousMail, run2.leadInboxSeq) && post.seq <= taken.mail);
+    const attention = taken.attention.map((entry) => memberOf(run2, entry.agentId)).filter((member) => !!member);
+    const sent2 = mail.length || attention.length ? await sendWhenIdle(run2.leadAgentId, promptsFor(run2.language).leadAttentionPrompt(run2, mail, attention), 4).catch(() => false) : true;
+    if (sent2) {
+      await store.mutate(runId, (current) => mail.length ? markInbox(current, "lead", mail.at(-1).seq, now()) : current);
+      if (mail.length || attention.length) await store.log(runId, [{ component: run2.mode === "team" ? "board" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: mail.length ? `#${mail.at(-1).seq}` : "attention", note: excerpt([...mail.map((post) => post.text), ...attention.map((member) => `${member.title}: needs the user`)].join(" \xB7 "), 140) }]);
+    } else {
+      await store.mutate(runId, (current) => {
+        let back = current.leadMailNotified === taken.mail ? { ...current, leadMailNotified: taken.previousMail } : current;
+        for (const entry of taken.attention) if (memberOf(back, entry.agentId)?.attentionTold === entry.told) back = updateMember(back, entry.agentId, { attentionTold: entry.previous }, now());
+        return back;
+      });
     }
     return;
   }
@@ -9398,7 +9452,10 @@ async function onAgentStatus(payload) {
   const run = store.memberRun(terminalId);
   const member = run ? memberOf(run, terminalId) : void 0;
   if (run && member) {
-    if (payload.state === "blocked" && member.state === "working") await store.mutate(run.id, (current) => updateMember(current, terminalId, { state: "attention" }, now()));
+    if (payload.state === "blocked" && member.state === "working") {
+      await store.mutate(run.id, (current) => updateMember(current, terminalId, { state: "attention" }, now()));
+      void advance(run.id).catch((error2) => console.error(`[ensemble] attention in ${run.id}`, error2));
+    }
     if (payload.state === "working" && member.state === "attention") await store.mutate(run.id, (current) => updateMember(current, terminalId, { state: "working" }, now()));
     if (payload.state === "done" && (member.state === "working" || member.state === "attention")) {
       const session = store.member(terminalId);
@@ -9533,10 +9590,6 @@ function contextEvent(agentId, spec, continued, note = "") {
 function leadTeamRun(leadId) {
   const run = store.leadRun(leadId, false);
   return run?.mode === "team" ? run : void 0;
-}
-function nextStepPending(run) {
-  const step = nextStep(run);
-  return step.kind === "dispatch" || step.kind === "verdicts" || step.kind === "next-round";
 }
 async function memberTeamRun(agentId) {
   const found = store.memberRun(agentId);
@@ -9737,7 +9790,7 @@ function buildTools(lang) {
       const busy2 = active?.members.some((member) => !member.retired && key(member.role) === key(roleName) && (member.state === "working" || member.state === "attention"));
       if (remove) {
         if (!existing) return fail(tr(`There is no role "${roleName}" you formed.`, `\u4F60\u6CA1\u6709\u5EFA\u8FC7\u89D2\u8272\u300C${roleName}\u300D\u3002`));
-        if (busy2) return fail(tr(`A member of ${roleName} is still working. Run ${L.wait} first.`, `${roleName} \u7684\u6210\u5458\u8FD8\u5728\u5DE5\u4F5C\uFF0C\u8BF7\u5148\u8FD0\u884C ${L.wait}\u3002`));
+        if (busy2) return fail(tr(`A member of ${roleName} is still working: end your turn, and change the role once the plugin tells you it reported.`, `${roleName} \u7684\u6210\u5458\u8FD8\u5728\u5DE5\u4F5C\uFF1A\u5148\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF0C\u63D2\u4EF6\u544A\u8BC9\u4F60\u5B83\u5DF2\u6C47\u62A5\u540E\u518D\u4FEE\u6539\u8FD9\u4E2A\u89D2\u8272\u3002`));
         await store.setSessionRoles(agent.id, ctx.sessionRoles.filter((role2) => role2 !== existing));
         if (active) await store.mutate(active.id, (current) => retireRole(current, roleName, now()));
         return leadMail(agent.id, ok(tr(`Removed ${roleName}.`, `\u5DF2\u5220\u9664 ${roleName}\u3002`)));
@@ -9746,7 +9799,7 @@ function buildTools(lang) {
       const list = ctx.team.candidates.map((entry) => `${entry.name} (${runtimeLabel(entry)})`).join(", ");
       if (!pick2) return fail(candidate ? tr(`There is no candidate "${candidate}". Candidates: ${list}.`, `\u6CA1\u6709\u5019\u9009\u6210\u5458\u300C${candidate}\u300D\u3002\u5019\u9009\u6210\u5458\uFF1A${list}\u3002`) : tr(`Pick a candidate for the new role. Candidates: ${list}.`, `\u8BF7\u4E3A\u65B0\u89D2\u8272\u9009\u62E9\u4E00\u4E2A\u5019\u9009\u6210\u5458\u3002\u5019\u9009\u6210\u5458\uFF1A${list}\u3002`));
       const moved = existing !== void 0 && (existing.agent !== pick2.agent || existing.model !== pick2.model || existing.effort !== pick2.effort);
-      if (moved && busy2) return fail(tr(`A member of ${roleName} is still working on ${existing.candidate}. Run ${L.wait} first.`, `${roleName} \u7684\u6210\u5458\u8FD8\u5728 ${existing.candidate} \u4E0A\u5DE5\u4F5C\uFF0C\u8BF7\u5148\u8FD0\u884C ${L.wait}\u3002`));
+      if (moved && busy2) return fail(tr(`A member of ${roleName} is still working on ${existing.candidate}: end your turn, and change it once the plugin tells you it reported.`, `${roleName} \u7684\u6210\u5458\u8FD8\u5728 ${existing.candidate} \u4E0A\u5DE5\u4F5C\uFF1A\u5148\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF0C\u63D2\u4EF6\u544A\u8BC9\u4F60\u5B83\u5DF2\u6C47\u62A5\u540E\u518D\u4FEE\u6539\u3002`));
       const role = {
         name: existing?.name ?? roleName,
         candidate: pick2.name,
@@ -9773,8 +9826,8 @@ function buildTools(lang) {
     name: L.delegate,
     title: tr("Delegate tasks", "\u59D4\u6D3E\u4EFB\u52A1"),
     description: tr(
-      `Delegation mode (${MODE_SPECS.delegation.pattern}): give self-contained tasks to roles. Each member sees only its own task and reports back only to you. Returns at once; then run ${L.wait}.`,
-      `\u59D4\u6D3E\u6A21\u5F0F\uFF08${MODE_SPECS.delegation.pattern}\uFF09\uFF1A\u628A\u72EC\u7ACB\u5B8C\u6574\u7684\u4EFB\u52A1\u4EA4\u7ED9\u89D2\u8272\u3002\u6BCF\u4E2A\u6210\u5458\u53EA\u770B\u5230\u81EA\u5DF1\u7684\u4EFB\u52A1\uFF0C\u53EA\u5411\u4F60\u6C47\u62A5\u3002\u7ACB\u5373\u8FD4\u56DE\uFF0C\u4E4B\u540E\u8FD0\u884C ${L.wait}\u3002`
+      `Delegation mode (${MODE_SPECS.delegation.pattern}): give self-contained tasks to roles. Each member sees only its own task and reports back only to you. Returns at once; then end your turn: the plugin messages you when the members have reported.`,
+      `\u59D4\u6D3E\u6A21\u5F0F\uFF08${MODE_SPECS.delegation.pattern}\uFF09\uFF1A\u628A\u72EC\u7ACB\u5B8C\u6574\u7684\u4EFB\u52A1\u4EA4\u7ED9\u89D2\u8272\u3002\u6BCF\u4E2A\u6210\u5458\u53EA\u770B\u5230\u81EA\u5DF1\u7684\u4EFB\u52A1\uFF0C\u53EA\u5411\u4F60\u6C47\u62A5\u3002\u7ACB\u5373\u8FD4\u56DE\uFF0C\u4E4B\u540E\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF1A\u6210\u5458\u6C47\u62A5\u540E\u63D2\u4EF6\u4F1A\u7ED9\u4F60\u53D1\u6D88\u606F\u3002`
     ),
     input: object({
       tasks: array(object({
@@ -9805,7 +9858,7 @@ function buildTools(lang) {
       }
       if (run) {
         const busy2 = [...byRole.values()].filter((group) => run.members.some((member) => key(member.role) === key(group.spec.name) && (member.state === "working" || member.state === "attention")));
-        if (busy2.length) return fail(tr(`${busy2.map((group) => group.spec.name).join(", ")} still work on run ${run.id}. Run ${L.wait} first, or ${L.send} to change their task.`, `${busy2.map((group) => group.spec.name).join(", ")} \u8FD8\u5728\u8FD0\u884C ${run.id} \u4E2D\u5DE5\u4F5C\u3002\u8BF7\u5148\u8FD0\u884C ${L.wait}\uFF0C\u6216\u7528 ${L.send} \u4FEE\u6539\u5B83\u4EEC\u7684\u4EFB\u52A1\u3002`));
+        if (busy2.length) return fail(tr(`${busy2.map((group) => group.spec.name).join(", ")} still work on run ${run.id}: end your turn until they report (the plugin tells you), or use ${L.send} to change their task.`, `${busy2.map((group) => group.spec.name).join(", ")} \u8FD8\u5728\u8FD0\u884C ${run.id} \u4E2D\u5DE5\u4F5C\uFF1A\u5148\u7ED3\u675F\u4F60\u7684\u56DE\u5408\u7B49\u5B83\u4EEC\u6C47\u62A5\uFF08\u63D2\u4EF6\u4F1A\u901A\u77E5\u4F60\uFF09\uFF0C\u6216\u7528 ${L.send} \u4FEE\u6539\u5B83\u4EEC\u7684\u4EFB\u52A1\u3002`));
       }
       if (resolved.formed.length) await store.setSessionRoles(agent.id, resolved.ctx.sessionRoles);
       await lockIfAuto(ctx, agent.id, "delegation");
@@ -9842,7 +9895,7 @@ ${task}` : task), lang);
         ...lines,
         ...warnings.length ? ["", tr("Warnings:", "\u6CE8\u610F\uFF1A"), ...warnings.map((warning) => `- ${warning}`)] : [],
         "",
-        tr(`Run ${L.wait} to collect the results.`, `\u8FD0\u884C ${L.wait} \u6536\u96C6\u7ED3\u679C\u3002`)
+        tr("End your turn now: the plugin messages you when the members have reported, and when one writes to you or needs the user.", "\u73B0\u5728\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF1A\u6210\u5458\u6C47\u62A5\u3001\u6709\u6210\u5458\u7ED9\u4F60\u53D1\u6D88\u606F\u6216\u9700\u8981\u7528\u6237\u5904\u7406\u65F6\uFF0C\u63D2\u4EF6\u4F1A\u7ED9\u4F60\u53D1\u6D88\u606F\u3002")
       ].join("\n"), { runId: run.id, members: run.members.map(({ role, agentId, title: memberTitle2, state }) => ({ role, agentId, title: memberTitle2, state })) });
     }
   });
@@ -9912,8 +9965,8 @@ ${check.errors.map((error2) => `- ${error2}`).join("\n")}`);
     name: L.kickoff,
     title: tr("Start a team run", "\u542F\u52A8\u56E2\u961F\u8FD0\u884C"),
     description: tr(
-      `Team mode (${MODE_SPECS.team.pattern}): start the team on the brief and task plan recorded with ${L.brief}, once the user has confirmed them. Posts the brief, fills the task board and starts the roles together. Returns at once; then run ${L.wait}.`,
-      `\u56E2\u961F\u6A21\u5F0F\uFF08${MODE_SPECS.team.pattern}\uFF09\uFF1A\u7528\u6237\u786E\u8BA4\u540E\uFF0C\u6309 ${L.brief} \u8BB0\u5F55\u7684\u7B80\u62A5\u548C\u4EFB\u52A1\u8BA1\u5212\u542F\u52A8\u56E2\u961F\u3002\u4F1A\u53D1\u5E03\u7B80\u62A5\u3001\u586B\u597D\u4EFB\u52A1\u677F\u5E76\u540C\u65F6\u542F\u52A8\u5404\u89D2\u8272\u3002\u7ACB\u5373\u8FD4\u56DE\uFF0C\u4E4B\u540E\u8FD0\u884C ${L.wait}\u3002`
+      `Team mode (${MODE_SPECS.team.pattern}): start the team on the brief and task plan recorded with ${L.brief}, once the user has confirmed them. Posts the brief, fills the task board and starts the roles together. Returns at once; then end your turn: the plugin messages you when the run needs you.`,
+      `\u56E2\u961F\u6A21\u5F0F\uFF08${MODE_SPECS.team.pattern}\uFF09\uFF1A\u7528\u6237\u786E\u8BA4\u540E\uFF0C\u6309 ${L.brief} \u8BB0\u5F55\u7684\u7B80\u62A5\u548C\u4EFB\u52A1\u8BA1\u5212\u542F\u52A8\u56E2\u961F\u3002\u4F1A\u53D1\u5E03\u7B80\u62A5\u3001\u586B\u597D\u4EFB\u52A1\u677F\u5E76\u540C\u65F6\u542F\u52A8\u5404\u89D2\u8272\u3002\u7ACB\u5373\u8FD4\u56DE\uFF0C\u4E4B\u540E\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF1A\u8FD0\u884C\u9700\u8981\u4F60\u65F6\u63D2\u4EF6\u4F1A\u7ED9\u4F60\u53D1\u6D88\u606F\u3002`
     ),
     input: object({
       userConfirmation: string2().min(1).describe(tr("The user's words confirming the brief, quoted exactly from the message they sent after you showed it", "\u7528\u6237\u786E\u8BA4\u7B80\u62A5\u7684\u539F\u8BDD\uFF0C\u5FC5\u987B\u539F\u6837\u5F15\u7528\u4F60\u5C55\u793A\u7B80\u62A5\u4E4B\u540E\u7528\u6237\u53D1\u7684\u6D88\u606F"))
@@ -9970,7 +10023,7 @@ ${check.errors.map((error2) => `- ${error2}`).join("\n")}`);
         "",
         taskBoardText(run, lang),
         "",
-        tr(`Run ${L.wait}. The plugin hands open tasks to idle members, starts members for roles with work, and runs the review round by itself.`, `\u8FD0\u884C ${L.wait}\u3002\u63D2\u4EF6\u4F1A\u628A\u5F85\u529E\u4EFB\u52A1\u6D3E\u7ED9\u7A7A\u95F2\u6210\u5458\u3001\u4E3A\u6709\u4EFB\u52A1\u4F46\u6CA1\u6709\u6210\u5458\u7684\u89D2\u8272\u542F\u52A8\u6210\u5458\uFF0C\u5E76\u81EA\u52A8\u8FDB\u884C\u4E92\u8BC4\u8F6E\u3002`)
+        tr("End your turn now. The plugin hands open tasks to idle members, starts members for roles with work, runs the review round by itself, and messages you when a plan waits for you, a member writes to you or needs the user, and when the run has finished.", "\u73B0\u5728\u7ED3\u675F\u4F60\u7684\u56DE\u5408\u3002\u63D2\u4EF6\u4F1A\u628A\u5F85\u529E\u4EFB\u52A1\u6D3E\u7ED9\u7A7A\u95F2\u6210\u5458\u3001\u4E3A\u6709\u4EFB\u52A1\u4F46\u6CA1\u6709\u6210\u5458\u7684\u89D2\u8272\u542F\u52A8\u6210\u5458\u3001\u81EA\u52A8\u8FDB\u884C\u4E92\u8BC4\u8F6E\uFF1B\u6709\u8BA1\u5212\u7B49\u4F60\u5BA1\u6279\u3001\u6709\u6210\u5458\u7ED9\u4F60\u53D1\u6D88\u606F\u6216\u9700\u8981\u7528\u6237\u5904\u7406\u3001\u8FD0\u884C\u7ED3\u675F\u65F6\uFF0C\u63D2\u4EF6\u4F1A\u7ED9\u4F60\u53D1\u6D88\u606F\u3002")
       ].join("\n"), { runId: run.id, members: run.members.map(({ role, agentId, title }) => ({ role, agentId, title })) });
     }
   });
@@ -10059,7 +10112,7 @@ ${errors.map((error2) => `- ${error2}`).join("\n")}
 ` : tr("Done.", "\u5DF2\u5B8C\u6210\u3002"),
         taskBoardText(latest, lang),
         "",
-        tr(`Run ${L.wait} for the members.`, `\u8FD0\u884C ${L.wait} \u7B49\u5F85\u6210\u5458\u3002`)
+        tr("End your turn; the plugin messages you when the members have reported.", "\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF1B\u6210\u5458\u6C47\u62A5\u540E\u63D2\u4EF6\u4F1A\u7ED9\u4F60\u53D1\u6D88\u606F\u3002")
       ].join("\n")));
     }
   });
@@ -10100,7 +10153,7 @@ ${errors.map((error2) => `- ${error2}`).join("\n")}
         tr(`Posted on the board of run ${run.id} (round ${next.round} of ${next.rounds}).`, `\u5DF2\u53D1\u5230\u8FD0\u884C ${run.id} \u7684\u9ED1\u677F\uFF08\u7B2C ${next.round}/${next.rounds} \u8F6E\uFF09\u3002`),
         idle.length ? tr(`Sent to: ${idle.map((member) => member.title).join(", ")}.`, `\u5DF2\u53D1\u7ED9\uFF1A${idle.map((member) => member.title).join(", ")}\u3002`) : "",
         running.length ? tr(`Still working, it reaches them with their next tool result: ${running.map((member) => member.title).join(", ")}.`, `\u4ECD\u5728\u5DE5\u4F5C\u7684\u6210\u5458\u4F1A\u5728\u4E0B\u4E00\u6B21\u5DE5\u5177\u8FD4\u56DE\u4E2D\u6536\u5230\uFF1A${running.map((member) => member.title).join(", ")}\u3002`) : "",
-        tr(`Run ${L.wait} for their answers.`, `\u8FD0\u884C ${L.wait} \u7B49\u5F85\u4ED6\u4EEC\u7684\u56DE\u590D\u3002`)
+        tr("End your turn; the plugin messages you when they answer or report.", "\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF1B\u4ED6\u4EEC\u56DE\u590D\u6216\u6C47\u62A5\u540E\u63D2\u4EF6\u4F1A\u7ED9\u4F60\u53D1\u6D88\u606F\u3002")
       ].filter(Boolean).join("\n")));
     }
   });
@@ -10122,7 +10175,7 @@ ${errors.map((error2) => `- ${error2}`).join("\n")}
       if (!run) return fail(tr(`There is no run yet. Use ${L.delegate} or ${L.kickoff}.`, `\u8FD8\u6CA1\u6709\u8FD0\u884C\u3002\u8BF7\u7528 ${L.delegate} \u6216 ${L.kickoff}\u3002`));
       const member = agentId ? memberOf(run, agentId) : [...run.members].reverse().find((entry) => role !== void 0 && key(entry.role) === key(role) && !entry.retired);
       if (!member) return fail(tr(`No member of run ${run.id} matches ${agentId ?? role ?? "(no role or agentId given)"}. Members: ${run.members.map((entry) => memberName(entry)).join(", ")}.`, `\u8FD0\u884C ${run.id} \u4E2D\u6CA1\u6709\u6210\u5458\u5339\u914D ${agentId ?? role ?? "\uFF08\u672A\u7ED9\u51FA role \u6216 agentId\uFF09"}\u3002\u6210\u5458\uFF1A${run.members.map((entry) => memberName(entry, true)).join(", ")}\u3002`));
-      if (!await isIdleAgent(member.agentId, ctx.lead.workspaceId)) return fail(tr(`${member.title} is still working. Run ${L.wait} first, so the message doesn't interrupt it.`, `${member.title} \u8FD8\u5728\u5DE5\u4F5C\u3002\u8BF7\u5148\u8FD0\u884C ${L.wait}\uFF0C\u4EE5\u514D\u6253\u65AD\u5B83\u3002`));
+      if (!await isIdleAgent(member.agentId, ctx.lead.workspaceId)) return fail(tr(`${member.title} is still working: end your turn and send it once it has reported (the plugin tells you), so the message doesn't interrupt it. In team mode, a board post reaches it in its next command output.`, `${member.title} \u8FD8\u5728\u5DE5\u4F5C\uFF1A\u5148\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF0C\u7B49\u5B83\u6C47\u62A5\u540E\u518D\u53D1\uFF08\u63D2\u4EF6\u4F1A\u901A\u77E5\u4F60\uFF09\uFF0C\u4EE5\u514D\u6253\u65AD\u5B83\u3002\u56E2\u961F\u6A21\u5F0F\u4E0B\uFF0C\u9ED1\u677F\u5E16\u5B50\u4F1A\u5728\u5B83\u4E0B\u4E00\u6B21\u547D\u4EE4\u8F93\u51FA\u4E2D\u9001\u8FBE\u3002`));
       const spec = roleSpec(ctx, member.role);
       const header = spec ? headerFor(spec, run.language) : "";
       const MP = promptsFor(run.language);
@@ -10141,7 +10194,7 @@ ${errors.map((error2) => `- ${error2}`).join("\n")}
         const sent = await sendIfIdle(member.agentId, MP.delegationTaskPrompt(run, header ? `${header}
 
 ${message}` : message)).catch(() => false);
-        if (!sent) return leadMail(agent.id, fail(tr(`${member.title} just started working. Run ${L.wait} first.`, `${member.title} \u521A\u5F00\u59CB\u5DE5\u4F5C\uFF0C\u8BF7\u5148\u8FD0\u884C ${L.wait}\u3002`)));
+        if (!sent) return leadMail(agent.id, fail(tr(`${member.title} just started working: end your turn and send it once it has reported.`, `${member.title} \u521A\u5F00\u59CB\u5DE5\u4F5C\uFF1A\u5148\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF0C\u7B49\u5B83\u6C47\u62A5\u540E\u518D\u53D1\u3002`)));
         await store.mutate(run.id, (current) => {
           const batch = startBatch({ ...current, status: "active" }, now());
           const opened = addBatch(batch, { title: excerpt(message.split("\n").find((line) => line.trim()) ?? message, 60), reason: "", warnings: [], followUp: true }, now());
@@ -10149,47 +10202,30 @@ ${message}` : message)).catch(() => false);
         });
         if (spec) await store.log(run.id, [contextEvent(member.agentId, spec, true, member.title)]);
       }
-      return leadMail(agent.id, ok(tr(`Sent to ${member.title}. Run ${L.wait} for the result.`, `\u5DF2\u53D1\u7ED9 ${member.title}\u3002\u8FD0\u884C ${L.wait} \u7B49\u5F85\u7ED3\u679C\u3002`)));
+      return leadMail(agent.id, ok(tr(`Sent to ${member.title}. End your turn; the plugin messages you when it reports.`, `\u5DF2\u53D1\u7ED9 ${member.title}\u3002\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF1B\u5B83\u6C47\u62A5\u540E\u63D2\u4EF6\u4F1A\u7ED9\u4F60\u53D1\u6D88\u606F\u3002`)));
     }
   });
   const waitTool = defineTool({
     name: L.wait,
-    title: tr("Wait for the team", "\u7B49\u5F85\u56E2\u961F"),
+    title: tr("Collect the team's results", "\u6536\u53D6\u56E2\u961F\u7ED3\u679C"),
     description: tr(
-      `Wait until the current run's members finish (a team run: its last round, with no open task left for an idle member), a member needs attention, a plan waits for your approval, a member writes to you, or the timeout passes; then return their results or the new board posts. At most ${MAX_WAIT_SECONDS} seconds per call; call again while members still work.`,
-      `\u7B49\u5F85\u5F53\u524D\u8FD0\u884C\u7684\u6210\u5458\u5B8C\u6210\uFF08\u56E2\u961F\u8FD0\u884C\uFF1A\u6700\u540E\u4E00\u8F6E\uFF0C\u4E14\u6CA1\u6709\u53EF\u6D3E\u7ED9\u7A7A\u95F2\u6210\u5458\u7684\u5F85\u529E\u4EFB\u52A1\uFF09\uFF0C\u6216\u6709\u6210\u5458\u9700\u8981\u5904\u7406\u3001\u6709\u8BA1\u5212\u7B49\u4F60\u5BA1\u6279\u3001\u6709\u6210\u5458\u7ED9\u4F60\u53D1\u6D88\u606F\u3001\u6216\u8D85\u65F6\uFF1B\u7136\u540E\u8FD4\u56DE\u7ED3\u679C\u6216\u9ED1\u677F\u4E0A\u7684\u65B0\u5E16\u5B50\u3002\u6BCF\u6B21\u6700\u591A ${MAX_WAIT_SECONDS} \u79D2\uFF1B\u6210\u5458\u8FD8\u5728\u5DE5\u4F5C\u65F6\u8BF7\u518D\u6B21\u8C03\u7528\u3002`
+      "Returns at once with what has come in: members' results, messages to you, plans waiting for your approval, members that need the user. Never wait for members in a command: after you act, end your turn, and the plugin messages you when every member has finished, a plan waits, a member writes to you or needs the user.",
+      "\u7ACB\u5373\u8FD4\u56DE\u5DF2\u7ECF\u6536\u5230\u7684\u5185\u5BB9\uFF1A\u6210\u5458\u7684\u7ED3\u679C\u3001\u53D1\u7ED9\u4F60\u7684\u6D88\u606F\u3001\u7B49\u4F60\u5BA1\u6279\u7684\u8BA1\u5212\u3001\u9700\u8981\u7528\u6237\u5904\u7406\u7684\u6210\u5458\u3002\u4E0D\u8981\u5728\u547D\u4EE4\u91CC\u7B49\u6210\u5458\uFF1A\u5904\u7406\u5B8C\u540E\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF0C\u6240\u6709\u6210\u5458\u5B8C\u6210\u3001\u6709\u8BA1\u5212\u5F85\u5BA1\u6279\u3001\u6709\u6210\u5458\u7ED9\u4F60\u53D1\u6D88\u606F\u6216\u9700\u8981\u7528\u6237\u5904\u7406\u65F6\uFF0C\u63D2\u4EF6\u4F1A\u7ED9\u4F60\u53D1\u6D88\u606F\u3002"
     ),
-    input: object({ timeoutSeconds: number2().int().min(5).max(MAX_WAIT_SECONDS).optional().describe(tr(`Default 300, at most ${MAX_WAIT_SECONDS}`, `\u9ED8\u8BA4 300\uFF0C\u6700\u591A ${MAX_WAIT_SECONDS}`)) }),
-    async execute({ timeoutSeconds }, { agent, signal }) {
+    // Older leads may still pass a timeout; it is ignored.
+    input: object({ timeoutSeconds: number2().optional().describe(tr("Ignored: this command returns at once", "\u5DF2\u5FFD\u7565\uFF1A\u672C\u547D\u4EE4\u7ACB\u5373\u8FD4\u56DE")) }),
+    async execute(_input, { agent }) {
       const ctx = await leadContext(agent);
       const first = store.leadRun(agent.id, false);
       if (!first) return fail(tr(`There is no run yet. Use ${L.delegate} or ${L.kickoff}.`, `\u8FD8\u6CA1\u6709\u8FD0\u884C\u3002\u8BF7\u7528 ${L.delegate} \u6216 ${L.kickoff}\u3002`));
-      const deadline = Date.now() + (timeoutSeconds ?? 300) * 1e3;
-      const known = new Set(first.members.filter((member) => member.state === "attention").map((member) => member.agentId));
-      const knownPlans = new Set(pendingPlans(first).map((task) => task.id));
-      const mailFrom = first.posts.at(-1)?.seq ?? 0;
-      let lastCheck = 0;
+      if (first.members.some((member) => member.state === "working" || member.state === "attention")) await reconcile(first.id).catch((error2) => console.error(`[ensemble] reconcile ${first.id} failed`, error2));
       const finished = (run2) => runFinished(run2) && !isStaffing(run2.id) && (run2.mode !== "team" || !staffableRoles(ctx, run2).length);
-      for (; ; ) {
-        const run2 = store.get(first.id);
-        const final2 = finished(run2);
-        const attention = run2.members.some((member) => member.state === "attention" && !known.has(member.agentId));
-        const plans = pendingPlans(run2).some((task) => !knownPlans.has(task.id));
-        const mail = leadInbox(run2).some((post) => post.seq > mailFrom);
-        const stalled = run2.members.length === 0 || !run2.members.some((member) => member.state === "working") && !nextStepPending(run2) && !isStaffing(run2.id);
-        if (final2 || attention || plans || mail || stalled || Date.now() >= deadline || signal.aborted) break;
-        if (Date.now() - lastCheck > 1e4) {
-          lastCheck = Date.now();
-          await reconcile(run2.id).catch((error2) => console.error(`[ensemble] reconcile ${run2.id} failed`, error2));
-          continue;
-        }
-        await sleep(2e3, signal);
-      }
       const run = store.get(first.id);
       const final = finished(run);
       const { text: text2, readSeq } = resultsText(run);
       await store.mutate(run.id, (current) => ({ ...markCollected(current, now(), readSeq), notifiedRound: final ? Math.max(current.notifiedRound, current.round) : current.notifiedRound }));
-      const head = final ? run.mode === "team" ? tr("The team run has finished. Check the done tasks against the brief's acceptance criteria, send back what misses them, and report to the user.", "\u56E2\u961F\u8FD0\u884C\u5DF2\u7ED3\u675F\u3002\u8BF7\u5BF9\u7167\u7B80\u62A5\u7684\u9A8C\u6536\u6807\u51C6\u68C0\u67E5\u5DF2\u5B8C\u6210\u7684\u4EFB\u52A1\uFF0C\u628A\u4E0D\u8FBE\u6807\u7684\u6253\u56DE\uFF0C\u7136\u540E\u5411\u7528\u6237\u6C47\u62A5\u3002") : tr("Every member has finished.", "\u6240\u6709\u6210\u5458\u90FD\u5DF2\u5B8C\u6210\u3002") : pendingPlans(run).length ? tr(`Plans wait for your approval: review them with ${L.tasks}.`, `\u6709\u8BA1\u5212\u7B49\u4F60\u5BA1\u6279\uFF1A\u7528 ${L.tasks} \u5BA1\u6279\u3002`) : run.members.some((member) => member.state === "attention") ? tr("A member needs attention (a permission prompt or an error): tell the user which one. Others may still work.", "\u6709\u6210\u5458\u9700\u8981\u5904\u7406\uFF08\u6743\u9650\u8BF7\u6C42\u6216\u51FA\u9519\uFF09\uFF1A\u544A\u8BC9\u7528\u6237\u662F\u54EA\u4E00\u4E2A\u3002\u5176\u4ED6\u6210\u5458\u53EF\u80FD\u8FD8\u5728\u5DE5\u4F5C\u3002") : tr(`Members are still working. Run ${L.wait} again, or answer the user meanwhile; the plugin tells you when the run has finished.`, `\u6210\u5458\u8FD8\u5728\u5DE5\u4F5C\u3002\u8BF7\u518D\u6B21\u8FD0\u884C ${L.wait}\uFF0C\u6216\u5148\u56DE\u590D\u7528\u6237\uFF1B\u8FD0\u884C\u7ED3\u675F\u65F6\u63D2\u4EF6\u4F1A\u901A\u77E5\u4F60\u3002`);
+      const endTurn = tr("End your turn now; the plugin messages you when the run needs you.", "\u73B0\u5728\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF1B\u8FD0\u884C\u9700\u8981\u4F60\u65F6\u63D2\u4EF6\u4F1A\u7ED9\u4F60\u53D1\u6D88\u606F\u3002");
+      const head = final ? run.mode === "team" ? tr("The team run has finished. Check the done tasks against the brief's acceptance criteria, send back what misses them, and report to the user.", "\u56E2\u961F\u8FD0\u884C\u5DF2\u7ED3\u675F\u3002\u8BF7\u5BF9\u7167\u7B80\u62A5\u7684\u9A8C\u6536\u6807\u51C6\u68C0\u67E5\u5DF2\u5B8C\u6210\u7684\u4EFB\u52A1\uFF0C\u628A\u4E0D\u8FBE\u6807\u7684\u6253\u56DE\uFF0C\u7136\u540E\u5411\u7528\u6237\u6C47\u62A5\u3002") : tr("Every member has finished.", "\u6240\u6709\u6210\u5458\u90FD\u5DF2\u5B8C\u6210\u3002") : pendingPlans(run).length ? tr(`Plans wait for your approval: review them with ${L.tasks}, then end your turn.`, `\u6709\u8BA1\u5212\u7B49\u4F60\u5BA1\u6279\uFF1A\u7528 ${L.tasks} \u5BA1\u6279\uFF0C\u7136\u540E\u7ED3\u675F\u4F60\u7684\u56DE\u5408\u3002`) : run.members.some((member) => member.state === "attention") ? tr(`A member needs the user (a permission prompt or an error): tell the user which one. ${endTurn}`, `\u6709\u6210\u5458\u9700\u8981\u7528\u6237\u5904\u7406\uFF08\u6743\u9650\u8BF7\u6C42\u6216\u51FA\u9519\uFF09\uFF1A\u544A\u8BC9\u7528\u6237\u662F\u54EA\u4E00\u4E2A\u3002${endTurn}`) : tr(`Members are still working. ${endTurn}`, `\u6210\u5458\u8FD8\u5728\u5DE5\u4F5C\u3002${endTurn}`);
       return leadMail(agent.id, ok(`${head}
 
 ${text2}`, { runId: run.id, final, members: run.members.map(({ role, title, state }) => ({ role, title, state })) }));
@@ -10229,7 +10265,7 @@ ${page.text}`));
       const run = store.leadRun(agent.id, true);
       if (!run) return ok(tr("No run is in progress.", "\u6CA1\u6709\u8FDB\u884C\u4E2D\u7684\u8FD0\u884C\u3002"));
       const working = workingMembers(run);
-      if (working.length) return fail(tr(`${working.map((member) => member.title).join(", ")} still work. Run ${L.wait} first.`, `${working.map((member) => member.title).join(", ")} \u8FD8\u5728\u5DE5\u4F5C\uFF0C\u8BF7\u5148\u8FD0\u884C ${L.wait}\u3002`));
+      if (working.length) return fail(tr(`${working.map((member) => member.title).join(", ")} still work: end your turn until they report (the plugin tells you).`, `${working.map((member) => member.title).join(", ")} \u8FD8\u5728\u5DE5\u4F5C\uFF1A\u5148\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF0C\u7B49\u5B83\u4EEC\u6C47\u62A5\uFF08\u63D2\u4EF6\u4F1A\u901A\u77E5\u4F60\uFF09\u3002`));
       await store.mutate(run.id, (current) => {
         const noted = note?.trim() && current.mode === "team" ? addPost(current, { author: "lead", agentId: agent.id, kind: "note", text: note.trim(), to: [], files: [] }, now()).run : current;
         return { ...noted, status: "closed", claims: [], updatedAt: now() };
@@ -10310,16 +10346,9 @@ ${tr("Claimed paths", "\u5DF2\u8BA4\u9886\u7684\u8DEF\u5F84")}: ${run.claims.map
       const notes = [];
       const everyone = recipients.some((name2) => key(name2) === TO_ALL);
       if (recipients.some((name2) => key(name2) === "lead")) {
-        const message = zh ? `${PLUGIN_MESSAGE_PREFIX} ${memberName(member, true)}\u5728\u56E2\u961F\u8FD0\u884C ${run.id} \u7684\u9ED1\u677F\u4E0A\u7ED9\u4F60\u7559\u8A00\uFF08#${posted}\uFF0C${kind}\uFF09\uFF1A
-${text2}
-
-\u7528 ${L.broadcast} \u6216 ${L.send} \u56DE\u590D\uFF1B\u5982\u679C\u6D89\u53CA\u9700\u6C42\u53D8\u66F4\uFF0C\u5148\u95EE\u7528\u6237\u3002\u8BF7\u7528\u4E2D\u6587\u56DE\u590D\u3002` : `${PLUGIN_MESSAGE_PREFIX} ${memberName(member)} wrote to you on the board of team run ${run.id} (#${posted}, ${kind}):
-${text2}
-
-Answer with ${L.broadcast} or ${L.send}; ask the user first when it changes the requirement.`;
-        const sent = await sendIfIdle(run.leadAgentId, message).catch(() => false);
-        if (sent) await store.mutate(run.id, (current) => markInbox(current, "lead", posted, now()));
-        notes.push(sent ? tr("The lead was told.", "\u5DF2\u901A\u77E5\u534F\u8C03\u5668\u3002") : tr("The lead gets it with its next tool result.", "\u534F\u8C03\u5668\u4F1A\u5728\u4E0B\u4E00\u6B21\u5DE5\u5177\u8FD4\u56DE\u4E2D\u6536\u5230\u3002"));
+        await advance(run.id).catch((error2) => console.error(`[ensemble] telling the lead of ${run.id}`, error2));
+        const told = (store.get(run.id)?.leadInboxSeq ?? 0) >= posted;
+        notes.push(told ? tr("The lead was told.", "\u5DF2\u901A\u77E5\u534F\u8C03\u5668\u3002") : tr("The lead gets it as soon as it is free.", "\u534F\u8C03\u5668\u7A7A\u95F2\u65F6\u4F1A\u6536\u5230\u3002"));
       }
       const targets = run.members.filter((entry) => entry.agentId !== agent.id && !entry.retired && entry.state !== "failed" && (everyone || recipients.some((name2) => key(name2) === key(entry.role) || key(name2) === key(entry.title))));
       for (const name2 of recipients) {
@@ -11383,21 +11412,30 @@ async function handleClient(request, deps) {
       const view = await api.session({ terminalId });
       if (!view) return fail2(`The session ${terminalId} is gone.`);
       const state = deps.state(terminalId) ?? view.state;
-      if (state === "working") {
+      const leadWorking = state === "working";
+      const detail = !leadWorking && view.run?.status === "active" ? await api.runDetail({ runId: view.run.id }).catch(() => null) : null;
+      const members2 = (detail?.members ?? []).filter((member) => !member.retired);
+      const membersWorking = members2.filter((member) => member.state === "working").length;
+      const membersBlocked = members2.filter((member) => member.state === "attention");
+      const uncollected = members2.filter((member) => !member.collected && member.state !== "working" && member.state !== "attention").length;
+      const working = leadWorking || membersWorking > 0;
+      if (working) {
         sawWork = true;
         idleSince = null;
       } else if (idleSince === null) idleSince = now2();
       const briefWaits = !!view.pendingBrief && !view.pendingBrief.confirmed;
       const idleFor = idleSince === null ? 0 : now2() - idleSince;
-      const outcome = view.ended ? "ended" : state === "blocked" ? "blocked" : briefWaits && state !== "working" ? "brief" : state !== "working" && (sawWork && idleFor >= 4e3 || !sawWork && now2() - started >= 3e4 && idleFor >= 4e3) ? "replied" : now2() >= deadline ? "timeout" : null;
+      const settle2 = uncollected > 0 ? 9e4 : 4e3;
+      const outcome = view.ended ? "ended" : state === "blocked" ? "blocked" : membersBlocked.length ? "member" : briefWaits && !working ? "brief" : !working && (sawWork && idleFor >= settle2 || !sawWork && now2() - started >= 3e4 && idleFor >= settle2) ? "replied" : now2() >= deadline ? "timeout" : null;
       if (outcome) {
         const reply = await deps.lastReply(terminalId).catch(() => null);
         const head = {
           ended: "The session has ended.",
           blocked: "The lead is waiting for a permission in Orca: allow or deny it there, then wait again.",
+          member: `A member waits for a person in Orca (a permission prompt in its terminal or chat): ${membersBlocked.map((member) => member.title).join(", ")}. Answer it there, then wait again.`,
           brief: "The lead recorded a brief and waits for confirmation: `confirm` it, or `say` what to change.",
           replied: "The lead finished its turn.",
-          timeout: `Still working after ${seconds} s: wait again.`
+          timeout: `Still working after ${seconds} s (the lead or its members): wait again.`
         }[outcome];
         return ok2([head, "", ...statusLines(view, reply)], { outcome, session: view, lastReply: reply });
       }

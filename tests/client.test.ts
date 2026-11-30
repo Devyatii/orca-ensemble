@@ -31,12 +31,13 @@ const lead = (over: Partial<LeadView> = {}): LeadView => ({
 
 const project: ProjectView = { id: "p1", name: "app", path: "/code/app", kind: "git", hostId: "local", teams: [{ file: ".agents/teams/web.team.json", title: "web", errors: [], mode: "auto" }, { file: ".agents/teams/docs.team.json", title: "docs", errors: [], mode: "delegation" }] };
 
-function harness(options: { leads?: LeadView[]; projects?: ProjectView[]; states?: string[]; session?: (calls: number) => LeadView | null } = {}) {
+function harness(options: { leads?: LeadView[]; projects?: ProjectView[]; states?: string[]; session?: (calls: number) => LeadView | null; members?: { state: string; collected: boolean }[][] } = {}) {
   const started: StartInput[] = [];
   const sent: [string, string][] = [];
   let clock = 0;
   let stateCalls = 0;
   let sessionCalls = 0;
+  let detailCalls = 0;
   const states = options.states ?? [];
   const api = {
     state: async () => ({ leads: options.leads ?? [], projects: options.projects ?? [project], presets: [
@@ -51,7 +52,7 @@ function harness(options: { leads?: LeadView[]; projects?: ProjectView[]; states
     session: async () => (options.session ? options.session(sessionCalls++) : (options.leads ?? [])[0] ?? null),
     confirmBrief: async () => ({ ok: true, notified: true }),
     setMode: async () => ({ ok: true }),
-    runDetail: async () => null,
+    runDetail: async () => (options.members ? { members: options.members[Math.min(detailCalls++, options.members.length - 1)]!.map((member, index) => ({ ...member, title: `m${index}`, retired: false })) } : null),
     openReport: async () => ({ ok: true }),
     endSession: async () => ({ ok: true }),
   } as unknown as Api;
@@ -166,6 +167,31 @@ describe("waiting for the lead", () => {
     const idle = harness({ leads: [lead({ state: "done" })], states: ["done"] });
     const answer = await idle.run("wait", "term_abc123");
     expect((answer.data as { outcome: string }).outcome).toBe("replied");
+  });
+});
+
+describe("waiting while the lead is idle and its members work", () => {
+  const active = { id: "R1", status: "active" } as LeadView["run"];
+  it("keeps waiting until the members reported and the lead took their results", async () => {
+    const { run } = harness({
+      leads: [lead({ run: active })],
+      states: ["working", "done", "done", "done", "working", "done"],
+      members: [[{ state: "working", collected: false }], [{ state: "working", collected: false }], [{ state: "done", collected: false }], [{ state: "done", collected: true }]],
+    });
+    const answer = await run("wait", "term_abc123");
+    expect((answer.data as { outcome: string }).outcome).toBe("replied");
+  });
+
+  it("stops for a member that waits for a person in Orca", async () => {
+    const { run } = harness({ leads: [lead({ run: active })], states: ["done"], members: [[{ state: "attention", collected: false }]] });
+    const answer = await run("wait", "term_abc123");
+    expect((answer.data as { outcome: string }).outcome).toBe("member");
+    expect(answer.text).toContain("A member waits for a person in Orca");
+  });
+
+  it("times out rather than calling a session with uncollected results done at once", async () => {
+    const { run } = harness({ leads: [lead({ run: active })], states: ["working", "done"], members: [[{ state: "done", collected: false }]] });
+    expect(((await run("wait", "term_abc123", "--timeout", "60")).data as { outcome: string }).outcome).toBe("timeout");
   });
 });
 

@@ -322,3 +322,31 @@ describe("member names", () => {
     expect(memberName({ title: "tester 2", role: "tester" }, true)).toBe("tester 2（tester）");
   });
 });
+
+describe("waking the lead instead of making it wait", () => {
+  const delegation = () => upsertMember(createRun({ id: "R9", leadAgentId: "lead", workspaceId: "w", mode: "delegation", title: "Docs", now: T }), { role: "docs", agentId: "d1", title: "docs", task: "write" }, T);
+
+  it("tells the lead once about posts addressed to it, unless it already read them", () => {
+    let run = delegation();
+    run = addPost(run, { author: "docs", agentId: "d1", kind: "question", text: "Which tone?", to: ["lead"], files: [] }, T).run;
+    expect(nextStep(run)).toEqual({ kind: "tell-lead", mail: 1, attention: [] });
+    expect(nextStep({ ...run, leadMailNotified: 1 })).toEqual({ kind: "none" });
+    expect(nextStep(markInbox(run, "lead", 1, T))).toEqual({ kind: "none" });
+  });
+
+  it("tells the lead once per piece of work that a member waits for a person", () => {
+    let run = updateMember(delegation(), "d1", { state: "attention" }, T);
+    expect(nextStep(run)).toEqual({ kind: "tell-lead", mail: 0, attention: ["d1"] });
+    run = updateMember(run, "d1", { attentionTold: run.members[0]!.dispatchedAt }, T);
+    expect(nextStep(run)).toEqual({ kind: "none" });
+  });
+
+  it("comes before the task board's quiet periods in team runs, and old run files read as told about nothing", () => {
+    const run = addPost(team(), { author: "api", agentId: "a", kind: "question", text: "Auth?", to: ["lead"], files: [] }, T).run;
+    // Nothing to dispatch (both members busy): the lead still hears about the question.
+    const busy = assignTasks(run, [{ taskId: "T1", agentId: "a" }, { taskId: "T4", agentId: "u" }], T);
+    expect(nextStep(busy)).toEqual({ kind: "tell-lead", mail: 1, attention: [] });
+    const old = normalizeRun({ ...run, leadMailNotified: undefined, members: run.members.map(({ attentionTold: _told, ...member }) => member) } as unknown as Run);
+    expect([old.leadMailNotified, old.members[0]!.attentionTold]).toEqual([0, ""]);
+  });
+});
