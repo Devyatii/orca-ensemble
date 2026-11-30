@@ -8,7 +8,7 @@ import { LAUNCH_MARKER, onAgentLaunch, parseDirective, shellQuote, shellWords, t
 import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
 import { Store, type LeadSession } from "../src/worker/store";
 import { lastReplyFromScreen, typedAfter } from "../src/worker/transcripts";
-import { createRun, finishMember, upsertMember, type Run } from "../src/shared/collab";
+import { addTasks, claimTask, createRun, finishMember, updateMember, upsertMember, type Run } from "../src/shared/collab";
 import { checkTeam, type Team } from "../src/shared/team";
 
 const worker: OrcaWorker = {
@@ -43,11 +43,18 @@ class FakeOrca extends OrcaAdapter {
     this.noteWorking(terminalId);
     return true;
   }
+  /** Terminals that were closed: no agent row, not alive. */
+  gone = new Set<string>();
   override async listAgents() {
-    return [...this.agents.values()];
+    return [...this.agents.values()].filter((row) => !this.gone.has(row.terminalId ?? ""));
   }
-  override async terminalAlive() {
-    return true;
+  override async terminalAlive(terminalId?: string) {
+    return !this.gone.has(terminalId ?? "");
+  }
+  /** The agent is busy in a turn of its own (a background command woke it). */
+  busy(terminalId: string) {
+    const row = this.agents.get(terminalId)!;
+    this.agents.set(terminalId, { ...row, state: "working", at: Date.now() });
   }
   override async readTerminal() {
     return [] as string[];
@@ -324,6 +331,16 @@ describe("work for candidates", () => {
   });
 });
 
+describe("agent-team help", () => {
+  it("lists the fields of a command's tasks with what they take", async () => {
+    await store.setLead(lead("team"));
+    const help = (await shim("lead1", "help", { command: "brief" })).text;
+    expect(help).toContain("  tasks?: object[]");
+    expect(help).toMatch(/\n      after\?: \(integer \| string\)\[\]  Earlier tasks in this list it waits for: by position \(1 is the first task\) or by id \(the first task becomes T1\)/);
+    expect((await shim("lead1", "help", { command: "tasks" })).text).toContain("a bare 2 is T2");
+  });
+});
+
 describe("team mode through agent-team", () => {
   it("needs a brief and the user's confirmation, then fills the board and starts the roles", async () => {
     await store.setLead(lead("team"));
@@ -353,6 +370,12 @@ describe("team mode through agent-team", () => {
     // The lead hears it in its next command.
     expect((await shim("lead1", "board")).text).toContain("Which format?");
     expect(store.get(run.id)!.tasks.find((task) => task.id === "T1")!.state).toBe("done");
+    // One task in full, for the lead and for members.
+    expect((await shim("lead1", "board", { task: "t1" })).text).toMatch(/^T1 \[done\] Write the list\n.*\nResult:\n  wrote three lines/);
+    expect((await shim(writer, "read", { task: "T1" })).text).toContain("Result:\n  wrote three lines");
+    expect((await shim(writer, "task", { action: "show", id: "T1" })).text).toContain("Result:\n  wrote three lines");
+    expect((await shim(writer, "task", { action: "show" })).isError).toBe(true);
+    expect((await shim("lead1", "board", { task: "T9" })).text).toContain("There is no task T9. Tasks: T1, T2.");
   });
 });
 
@@ -693,5 +716,70 @@ describe("reading screens", () => {
     const after = [...before, "❯ Confirmed, go ahead with", "  exactly that brief.", "⏺ Starting the team."];
     expect(typedAfter(after, before).map((message) => message.text)).toEqual(["Confirmed, go ahead with exactly that brief."]);
     expect(typedAfter(before, before)).toEqual([]);
+  });
+});
+
+describe("team members whose turn ends before their work does", () => {
+  const minuteAgo = () => new Date(Date.now() - 60_000).toISOString();
+  /** A team run of two codex members, both at work for a minute; `tasks` go on its board. */
+  const teamRun = async (rounds: number, tasks: { title: string; role: string }[] = []): Promise<{ runId: string; writer: string; checker: string }> => {
+    await store.setLead(lead("team"));
+    const at = minuteAgo();
+    let run = createRun({ id: "run_turns", leadAgentId: "lead1", workspaceId: "w", mode: "team", title: "t", rounds, language: "en", now: at });
+    for (const [role, terminalId] of [["writer", "term_w"], ["checker", "term_c"]] as const) {
+      await store.setMember({ terminalId, leadTerminalId: "lead1", role, agent: "codex", surface: "terminal", title: role, createdAt: at });
+      fake.agents.set(terminalId, { terminalId, title: null, agent: "codex", state: "working", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
+      run = upsertMember(run, { role, agentId: terminalId, title: role, task: "" }, at);
+    }
+    run = addTasks(run, tasks, "lead", at).run;
+    await store.create(run);
+    return { runId: run.id, writer: "term_w", checker: "term_c" };
+  };
+  /** The member worked, and its turn ended a moment ago. */
+  const turnEnds = async (terminalId: string) => {
+    await onAgentStatus({ terminalId, state: "working" });
+    fake.idle(terminalId);
+    await onAgentStatus({ terminalId, state: "done" });
+  };
+  /** Backdates a member's current work, so its next turn end counts (a codex turn needs 15 s). */
+  const backdate = (runId: string, terminalId: string) => store.mutate(runId, (current) => updateMember(current, terminalId, { dispatchedAt: minuteAgo() }, new Date().toISOString()));
+  const member = (runId: string, terminalId: string) => store.get(runId)!.members.find((entry) => entry.agentId === terminalId)!;
+
+  it("reminds a member of the task it still holds, and keeps the task with it", async () => {
+    const { runId, writer } = await teamRun(1, [{ title: "Write the list", role: "writer" }]);
+    await store.mutate(runId, (current) => claimTask(current, writer, "T1", minuteAgo()).run);
+    await turnEnds(writer);
+    const run = store.get(runId)!;
+    expect(run.tasks[0]).toMatchObject({ state: "doing", owner: writer });
+    expect(run.posts.filter((post) => post.kind === "done")).toEqual([]);
+    expect(fake.sent.at(-1)).toMatchObject({ terminalId: writer });
+    expect(fake.sent.at(-1)!.text).toContain('your turn ended while you still hold T1 "Write the list"');
+    expect(member(runId, writer)).toMatchObject({ state: "working", reminders: 1 });
+  });
+
+  it("gives a busy member the round's prompt once its own turn ends, instead of failing it", { timeout: 30_000 }, async () => {
+    const { runId, writer, checker } = await teamRun(2);
+    await turnEnds(checker);
+    // A background command woke the checker again before round 2 could reach it.
+    fake.busy(checker);
+    await turnEnds(writer);
+    expect(store.get(runId)!.round).toBe(2);
+    expect(member(runId, checker)).toMatchObject({ state: "working", roundOwed: 2 });
+    expect(fake.sent.filter((entry) => entry.terminalId === checker)).toEqual([]);
+    await backdate(runId, checker);
+    await turnEnds(checker);
+    expect(fake.sent.filter((entry) => entry.terminalId === checker).map((entry) => entry.text.split("\n")[0])).toEqual(["[ensemble] Team run run_turns, round 2 of 2: review."]);
+    expect(member(runId, checker)).toMatchObject({ state: "working", roundOwed: 0 });
+    expect(store.get(runId)!.posts.some((post) => /could not start round/.test(post.text))).toBe(false);
+  });
+
+  it("fails a member whose agent is gone when its work can't reach it", { timeout: 30_000 }, async () => {
+    const { runId, writer, checker } = await teamRun(2);
+    await turnEnds(checker);
+    fake.gone.add(checker);
+    fake.agents.delete(checker);
+    await turnEnds(writer);
+    expect(member(runId, checker).state).toBe("failed");
+    expect(member(runId, writer).state).toBe("working");
   });
 });

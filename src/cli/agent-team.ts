@@ -5,6 +5,7 @@ import { realpathSync } from "node:fs";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { callerHandle } from "../shared/agents";
+import { jsonInputProblem } from "../shared/json";
 import { socketPath } from "../shared/paths";
 import { runOrca } from "./orca-cli";
 
@@ -40,18 +41,25 @@ async function main(): Promise<number> {
   const command = args[0] ?? "help";
   const rest = args.slice(1);
   let input: unknown = {};
+  let problem: string | null = null;
   const parse = (text: string): unknown => {
     const trimmed = text.trim();
     if (!trimmed) return {};
     try {
       return JSON.parse(trimmed);
-    } catch {
+    } catch (error) {
+      // Meant as JSON but broken (often by the shell): say what and where, rather than passing it on as text.
+      if (command !== "help" && /^[[{]/.test(trimmed)) problem = jsonInputProblem(trimmed, error);
       // Plain words: a help topic, or text for the command.
       return command === "help" ? { command: trimmed } : { text: trimmed, message: trimmed, result: trimmed };
     }
   };
   if (rest.length && rest[0] !== "-") input = parse(rest.join(" "));
   else input = parse(await readStdin(rest[0] === "-" ? 30_000 : 400));
+  if (problem) {
+    process.stderr.write(`agent-team ${command}: ${problem}\n`);
+    return 1;
+  }
   const request = {
     command,
     input,

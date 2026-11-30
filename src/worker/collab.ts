@@ -4,9 +4,9 @@
 import * as z from "zod";
 import {
   addBatch, addPost, addTasks, assignTasks, attachPacket, batchToSummarize, briefText, claimPaths, claimTask, completeTask, confirmsBrief, createRun,
-  DEFAULT_TEAM_ROUNDS, excerpt, finishMember, inboxOf, inboxText, leadInbox, markCollected, markInbox, markPlansNotified, markVerdictsDelivered, MAX_NUDGES,
+  DEFAULT_TEAM_ROUNDS, excerpt, finishMember, heldTasks, inboxOf, inboxText, leadInbox, markCollected, markInbox, markPlansNotified, markVerdictsDelivered, MAX_NUDGES,
   MAX_ROUNDS, MAX_TEAM_SIZE, MEMBER_POST_KINDS, memberName, memberOf, memberTitle, nextStep, pathsOverlap, pendingPlans, rejectTask, releaseClaims, releaseTask,
-  retireMember, retireRole, reviewPlan, roundComplete, runFinished, runSummary, startBatch, startRound, submitPlan, summarizeBatch, taskBoardText, taskOf,
+  retireMember, retireRole, reviewPlan, roundComplete, runFinished, runSummary, startBatch, startRound, submitPlan, summarizeBatch, taskBoardText, taskDetail, taskOf,
   taskReady, TO_ALL, touchMember, undeliveredVerdicts, unstaffedRoles, updateMember, updateTasks, upsertMember, wakeMembers, workingMembers, mayTake,
   boardPage, type BoardTask, type Brief, type NewTask, type PendingBrief, type Run, type RunMember, type TaskChange,
 } from "../shared/collab";
@@ -413,7 +413,7 @@ function amendReport(run: Run, agentId: string, result: string): Run {
     ...run,
     updatedAt: now(),
     members: run.members.map((member) => (member.agentId === agentId ? { ...member, result: text, collected: false } : member)),
-    tasks: run.tasks.map((task) => (task.owner === agentId && task.state === "done" && task === [...run.tasks].reverse().find((entry) => entry.owner === agentId && entry.state === "done") ? { ...task, result: excerpt(result, 300) } : task)),
+    tasks: run.tasks.map((task) => (task.owner === agentId && task.state === "done" && task === [...run.tasks].reverse().find((entry) => entry.owner === agentId && entry.state === "done") ? { ...task, result: text } : task)),
     events: index < 0 ? run.events : run.events.map((event, at) => (at === index ? { ...event, note: excerpt(result.replace(/\s+/g, " "), 160) } : event)),
   };
 }
@@ -491,6 +491,7 @@ type Action =
   | { kind: "verdicts"; run: Run; owners: { agentId: string; taskIds: string[]; dispatchedAt: string }[] }
   | { kind: "plans"; taskIds: string[] }
   | { kind: "round"; run: Run }
+  | { kind: "remind"; run: Run; owed: { agentId: string; round: boolean; taskIds: string[]; dispatchedAt: string }[] }
   | { kind: "tell"; mail: number; previousMail: number; attention: { agentId: string; told: string; previous: string }[] }
   | { kind: "notify"; round: number; previous: number };
 
@@ -531,6 +532,20 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
       action = { kind: "plans", taskIds: step.taskIds };
       return markPlansNotified(current, step.taskIds, true, now());
     }
+    if (step.kind === "remind") {
+      // Idle members that still owe work go back to it: the round's prompt that missed them, or a reminder of their task.
+      const stamp = now();
+      let next = current;
+      const owed: { agentId: string; round: boolean; taskIds: string[]; dispatchedAt: string }[] = [];
+      for (const agentId of step.agentIds) {
+        const member = memberOf(current, agentId)!;
+        const round = member.roundOwed === current.round;
+        owed.push({ agentId, round, taskIds: heldTasks(current, agentId).map((task) => task.id), dispatchedAt: stamp });
+        next = updateMember(next, agentId, { state: "working", collected: false, dispatchedAt: stamp, roundOwed: 0, reminders: round ? member.reminders : member.reminders + 1 }, stamp);
+      }
+      action = { kind: "remind", run: next, owed };
+      return next;
+    }
     if (step.kind === "next-round") {
       const started = startRound(current, now());
       action = { kind: "round", run: started };
@@ -565,12 +580,9 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
       const spec = ctx ? roleSpec(ctx, member.role) : null;
       const sent = await sendWhenIdle(agentId, promptsFor(taken.run.language).assignmentPrompt(taken.run, task, spec ? headerFor(spec, taken.run.language) : "")).catch(() => false);
       if (sent) continue;
-      // The member couldn't take it (busy in another turn, or gone): the task goes back on the board.
-      await store.mutate(runId, (current) => {
-        const back = releaseTask(current, agentId, task.id, now()).run;
-        const latest = memberOf(back, agentId);
-        return latest?.dispatchedAt === member.dispatchedAt && latest.state === "working" ? updateMember(back, agentId, { state: "done" }, now()) : back;
-      });
+      // The member couldn't take it: the task goes back on the board, and the member is busy (or gone).
+      await store.mutate(runId, (current) => releaseTask(current, agentId, task.id, now()).run);
+      await notReached(runId, agentId, member.dispatchedAt, { round: false, reminded: false });
     }
     await advance(runId, depth + 1);
     return;
@@ -583,12 +595,9 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
         await store.log(runId, tasks.map((task) => ({ component: "plans", action: "verdict", direction: "out", from: "plugin", to: [owner.agentId], subject: task.id, note: task.plan?.status ?? "" })));
         continue;
       }
-      // Not delivered: keep the verdicts for the owner's next tool result or the next try.
-      await store.mutate(runId, (current) => {
-        const back = markVerdictsDelivered(current, owner.taskIds, false, now());
-        const latest = memberOf(back, owner.agentId);
-        return latest?.dispatchedAt === owner.dispatchedAt && latest.state === "working" ? updateMember(back, owner.agentId, { state: "done" }, now()) : back;
-      });
+      // Not delivered: keep the verdicts for the owner's next tool result, or for when its turn ends.
+      await store.mutate(runId, (current) => markVerdictsDelivered(current, owner.taskIds, false, now()));
+      await notReached(runId, owner.agentId, owner.dispatchedAt, { round: false, reminded: false });
     }
     await advance(runId, depth + 1);
     return;
@@ -627,8 +636,25 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
     for (const member of taken.run.members.filter((entry) => entry.state === "working")) {
       const sent = await sendWhenIdle(member.agentId, promptsFor(taken.run.language).teamRoundPrompt(taken.run, member.readSeq)).catch(() => false);
       if (sent) continue;
-      console.error(`[ensemble] run ${runId}: could not start round ${taken.run.round} for ${member.title}`);
-      await store.mutate(runId, (current) => finishMember(current, member.agentId, "failed", `(could not start round ${current.round}: the agent was not idle or is gone)`, now()));
+      // Busy in a turn of its own: it gets the round's prompt once that turn ends. Gone: it fails.
+      await notReached(runId, member.agentId, member.dispatchedAt, { round: true, reminded: false });
+    }
+    await advance(runId, depth + 1);
+    return;
+  }
+  if (taken.kind === "remind") {
+    const prompts = promptsFor(taken.run.language);
+    for (const entry of taken.owed) {
+      const member = memberOf(taken.run, entry.agentId);
+      const tasks = entry.taskIds.map((id) => taskOf(taken.run, id)).filter((task): task is BoardTask => !!task);
+      if (!member || (!entry.round && !tasks.length)) continue;
+      const text = entry.round ? prompts.teamRoundPrompt(taken.run, member.readSeq) : prompts.taskReminderPrompt(taken.run, tasks);
+      const sent = await sendWhenIdle(entry.agentId, text).catch(() => false);
+      if (sent) {
+        await store.log(runId, entry.round ? [] : tasks.map((task) => ({ component: "tasks" as const, action: "notify" as const, direction: "out" as const, from: "plugin" as const, to: [entry.agentId], subject: task.id, note: "" })));
+        continue;
+      }
+      await notReached(runId, entry.agentId, entry.dispatchedAt, { round: entry.round, reminded: !entry.round });
     }
     await advance(runId, depth + 1);
     return;
@@ -638,6 +664,27 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
   // Not sent (the lead is busy): give the notice back, so the lead's turn end or the sweep sends it.
   if (!sent) await store.mutate(runId, (current) => (current.notifiedRound === taken.round ? { ...current, notifiedRound: taken.previous } : current));
   else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : `batch ${taken.round}`, note: "" }]);
+}
+
+/**
+ * A prompt the plugin had for a member didn't go in. A member whose agent is alive is busy in a turn of its own (a
+ * background command woke it, or it went on by itself): it stays at work, and the end of that turn brings it back. It
+ * then still gets the round's prompt (`round`), and a reminder that didn't reach it isn't counted (`reminded`). A member
+ * whose agent is gone fails, and its tasks go back on the board.
+ */
+async function notReached(runId: string, agentId: string, dispatchedAt: string, missed: { round: boolean; reminded: boolean }): Promise<void> {
+  const run = store.get(runId);
+  const alive = await agentAlive(agentId, run ? (store.lead(run.leadAgentId)?.workspaceId ?? null) : null).catch(() => false);
+  if (!alive) console.error(`[ensemble] run ${runId}: ${agentId} is gone; its work goes back to the board`);
+  await store.mutate(runId, (current) => {
+    const member = memberOf(current, agentId);
+    if (!member || member.dispatchedAt !== dispatchedAt || member.state !== "working") return current;
+    if (!alive) return finishMember(current, agentId, "failed", "(the member's agent stopped or its terminal was closed)", now());
+    const patch: Partial<RunMember> = {};
+    if (missed.round) patch.roundOwed = current.round;
+    if (missed.reminded) patch.reminders = Math.max(0, member.reminders - 1);
+    return Object.keys(patch).length ? updateMember(current, agentId, patch, now()) : current;
+  });
 }
 
 /**
@@ -1099,11 +1146,19 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
     tasks.map((task, index) => `${index + 1}. ${task.title} (${task.role ?? tr("anyone", "任何人")})${task.after?.length ? ` · ${tr("after", "等待")} ${task.after.join(", ")}` : ""}${task.files?.length ? ` · ${tr("files", "文件")}: ${task.files.join(", ")}` : ""}${task.detail ? `\n   ${task.detail}` : ""}`);
 
   /** What agent-team wait shows the lead, and the last board post it includes. */
+  // How the lead and members read one task in full; boards that shorten a task say so with these.
+  const leadReadsOne = `${L.board} '{"task":"T1"}'`;
+  const memberReadsOne = `${MEMBER_TOOLS.read} '{"task":"T1"}'`;
+  const oneTask = (run: Run, id: string) => {
+    const task = taskOf(run, id);
+    return task ? ok(taskDetail(run, task, lang)) : fail(tr(`There is no task ${id}. Tasks: ${run.tasks.map((entry) => entry.id).join(", ") || "none"}.`, `没有任务 ${id}。现有任务：${run.tasks.map((entry) => entry.id).join(", ") || "无"}。`));
+  };
+
   const resultsText = (run: Run): { text: string; readSeq: number } => {
     if (run.mode === "team") {
       const unread = run.posts.filter((post) => post.seq > run.leadReadSeq).length;
       const page = boardPage(run, run.leadReadSeq, BOARD_LIMIT);
-      return { text: [runSummary(run), "", tr(`Board since your last read (${unread} posts):`, `你上次读取后的黑板（${unread} 条）：`), page.text, page.more ? tr(`Read the rest with ${L.board}.`, `其余内容用 ${L.board} 读取。`) : ""].filter(Boolean).join("\n"), readSeq: page.lastSeq };
+      return { text: [runSummary(run, leadReadsOne), "", tr(`Board since your last read (${unread} posts):`, `你上次读取后的黑板（${unread} 条）：`), page.text, page.more ? tr(`Read the rest with ${L.board}.`, `其余内容用 ${L.board} 读取。`) : ""].filter(Boolean).join("\n"), readSeq: page.lastSeq };
     }
     const state = (member: RunMember) => (zh ? ({ working: "进行中", done: "已完成", attention: "需处理", failed: "失败" } as const)[member.state] : member.state);
     const members = run.members.map((member) => [`## ${memberName(member, zh)}: ${state(member)}`, member.state === "working" || member.state === "attention" ? tr("(no result yet)", "（还没有结果）") : member.result ?? tr("(finished without a final reply)", "（结束时没有最终回复）")].join("\n"));
@@ -1292,7 +1347,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
     detail: z.string().optional().describe(tr("What done means for this task", "这个任务怎样算完成")),
     role: z.string().optional().describe(tr("The role that should do it: a fixed or formed role, or a new job name such as tester (with candidate); omit for anyone", "应该由哪个角色做：固定角色、你建的角色，或新的岗位名（例如 tester，同时填 candidate）；不填表示任何人")),
     candidate: z.string().optional().describe(tr("For a new job name in role: the candidate that does it; the role is formed on it for this session", "role 是新岗位名时填：由哪个候选成员来做；会在它上面为本会话建好这个角色")),
-    after: z.array(z.number().int().min(1)).optional().describe(tr("Positions (1-based) of earlier tasks in this list it waits for", "它要等待的、本列表中排在前面的任务序号（从 1 开始）")),
+    after: z.array(z.union([z.number().int().min(1), z.string().min(1)])).optional().describe(tr("Earlier tasks in this list it waits for: by position (1 is the first task) or by id (the first task becomes T1)", "它要等待的、本列表中排在前面的任务：写序号（1 表示第一个任务）或任务编号（第一个任务会成为 T1）")),
     files: z.array(z.string()).optional().describe(tr("Paths it will change; claimed for its owner while it works", "它会改动的路径；负责人工作期间会被认领")),
   });
 
@@ -1405,7 +1460,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         tr(`Team run ${run.id} "${run.title}" started, ${run.rounds} round${run.rounds === 1 ? "" : "s"}${run.planApproval ? ", plans need your approval" : ""}. The brief is post #1 on the board.`, `团队运行 ${run.id}「${run.title}」已启动，共 ${run.rounds} 轮${run.planApproval ? "，计划需要你审批" : ""}。简报是黑板上的第 1 条帖子。`),
         ...lines,
         "",
-        taskBoardText(run, lang),
+        taskBoardText(run, lang, leadReadsOne),
         "",
         tr("End your turn now. The plugin hands open tasks to idle members, starts members for roles with work, runs the review round by itself, and messages you when a plan waits for you, a member writes to you or needs the user, and when the run has finished.", "现在结束你的回合。插件会把待办任务派给空闲成员、为有任务但没有成员的角色启动成员、自动进行互评轮；有计划等你审批、有成员给你发消息或需要用户处理、运行结束时，插件会给你发消息。"),
       ].join("\n"), { runId: run.id, members: run.members.map(({ role, agentId, title }) => ({ role, agentId, title })) });
@@ -1425,7 +1480,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         detail: z.string().optional(),
         role: z.string().optional().describe(tr("The role that should do it: a fixed or formed role, or a new job name such as tester (with candidate); omit for anyone", "应该由哪个角色做：固定角色、你建的角色，或新的岗位名（例如 tester，同时填 candidate）；不填表示任何人")),
         candidate: z.string().optional().describe(tr("For a new job name in role: the candidate that does it; the role is formed on it for this session", "role 是新岗位名时填：由哪个候选成员来做；会在它上面为本会话建好这个角色")),
-        after: z.array(z.string()).optional().describe(tr("Ids of tasks it waits for, such as T2", "它要等待的任务编号，例如 T2")),
+        after: z.array(z.union([z.number().int().min(1), z.string().min(1)])).optional().describe(tr("Tasks it waits for: ids such as T2 (a bare 2 is T2), or the position of an earlier task in this add list, counted from 1", "它要等待的任务：任务编号，例如 T2（只写 2 也表示 T2），或本次 add 列表中排在它前面的任务的序号（从 1 开始）")),
         files: z.array(z.string()).optional(),
       })).optional(),
       update: z.array(z.object({
@@ -1435,7 +1490,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         role: z.string().nullable().optional().describe(tr("Reassign to a role, or null for anyone", "改派给某个角色，null 表示任何人")),
         candidate: z.string().optional().describe(tr("For a new job name in role: the candidate that does it; the role is formed on it for this session", "role 是新岗位名时填：由哪个候选成员来做；会在它上面为本会话建好这个角色")),
         state: z.enum(["todo", "dropped"]).optional().describe(tr("todo reopens (a done task needs feedback); dropped cancels", "todo 重新打开（已完成的任务需要 feedback）；dropped 取消")),
-        after: z.array(z.string()).optional(),
+        after: z.array(z.union([z.number().int().min(1), z.string().min(1)])).optional().describe(tr("Ids of earlier tasks it waits for, such as T2 (2 means T2)", "它要等待的、排在它前面的任务编号，例如 T2（写 2 也表示 T2）")),
         feedback: z.string().optional().describe(tr("Why it is reopened or reassigned; the next owner reads it", "为什么重新打开或改派；下一个负责人会看到")),
       })).optional(),
       review: z.array(z.object({
@@ -1499,7 +1554,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const latest = store.get(run.id)!;
       return leadMail(agent.id, ok([
         errors.length ? `${tr("Some changes were not made:", "部分修改没有完成：")}\n${errors.map((error) => `- ${error}`).join("\n")}\n` : tr("Done.", "已完成。"),
-        taskBoardText(latest, lang),
+        taskBoardText(latest, lang, leadReadsOne),
         "",
         tr("End your turn; the plugin messages you when the members have reported.", "结束你的回合；成员汇报后插件会给你发消息。"),
       ].join("\n")));
@@ -1621,9 +1676,10 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const { text, readSeq } = resultsText(run);
       await store.mutate(run.id, (current) => ({ ...markCollected(current, now(), readSeq), notifiedRound: final ? Math.max(current.notifiedRound, current.round) : current.notifiedRound }));
       const endTurn = tr("End your turn now; the plugin messages you when the run needs you.", "现在结束你的回合；运行需要你时插件会给你发消息。");
+      const stalled = promptsFor(lang).stalledLine(run);
       const head = final
         ? run.mode === "team"
-          ? tr("The team run has finished. Check the done tasks against the brief's acceptance criteria, send back what misses them, and report to the user.", "团队运行已结束。请对照简报的验收标准检查已完成的任务，把不达标的打回，然后向用户汇报。")
+          ? tr("The team run has finished. Check the done tasks against the brief's acceptance criteria, send back what misses them, and report to the user.", "团队运行已结束。请对照简报的验收标准检查已完成的任务，把不达标的打回，然后向用户汇报。") + (stalled ? `\n${stalled}` : "")
           : tr("Every member has finished.", "所有成员都已完成。")
         : pendingPlans(run).length
           ? tr(`Plans wait for your approval: review them with ${L.tasks}, then end your turn.`, `有计划等你审批：用 ${L.tasks} 审批，然后结束你的回合。`)
@@ -1637,15 +1693,19 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
   const boardTool = defineTool({
     name: L.board,
     title: tr("Read the team board", "读取团队黑板"),
-    description: tr("Team mode: read the shared board of the current team run: the task board, the brief and every member's posts.", "团队模式：读取当前团队运行的共享黑板：任务板、需求简报和每个成员的帖子。"),
-    input: z.object({ since: z.number().int().min(0).optional().describe(tr("Only posts after this number", "只读取这个编号之后的帖子")) }),
-    async execute({ since }, { agent }) {
+    description: tr("Team mode: read the shared board of the current team run: the task board, the brief and every member's posts. With task, one task in full: its detail, whole result, plan and feedback.", "团队模式：读取当前团队运行的共享黑板：任务板、需求简报和每个成员的帖子。给出 task 时读取单个任务的全文：说明、完整结果、计划和打回意见。"),
+    input: z.object({
+      since: z.number().int().min(0).optional().describe(tr("Only posts after this number", "只读取这个编号之后的帖子")),
+      task: z.string().min(1).optional().describe(tr("A task id such as T1: show that task in full instead of the board", "任务编号，例如 T1：只显示这个任务的全文，不显示黑板")),
+    }),
+    async execute({ since, task }, { agent }) {
       await leadContext(agent);
       const run = leadTeamRun(agent.id);
       if (!run) return fail(tr("There is no team run.", "没有团队运行。"));
+      if (task) return leadMail(agent.id, oneTask(run, task));
       const page = boardPage(run, since ?? 0, BOARD_LIMIT);
       await store.mutate(run.id, (current) => ({ ...current, leadReadSeq: Math.max(current.leadReadSeq, page.lastSeq) }));
-      return leadMail(agent.id, ok(`${runSummary(run)}\n\n${page.text}`));
+      return leadMail(agent.id, ok(`${runSummary(run, leadReadsOne)}\n\n${page.text}`));
     },
   });
 
@@ -1703,13 +1763,17 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
   const readTool = defineTool({
     name: MEMBER_TOOLS.read,
     title: tr("Read the team board", "读取团队黑板"),
-    description: tr("Read your team run's shared board: the brief the user agreed, the task board, claimed files and every member's posts.", "读取你所在团队运行的共享黑板：用户确认的需求简报、任务板、已认领的文件和每个成员的帖子。"),
-    input: z.object({ since: z.number().int().min(0).optional().describe(tr("Only posts after this number; all posts and the brief when omitted", "只读取这个编号之后的帖子；不填则读取全部帖子和简报")) }),
-    async execute({ since }, { agent }) {
+    description: tr("Read your team run's shared board: the brief the user agreed, the task board, claimed files and every member's posts. With task, one task in full: its detail, whole result, plan and feedback.", "读取你所在团队运行的共享黑板：用户确认的需求简报、任务板、已认领的文件和每个成员的帖子。给出 task 时读取单个任务的全文：说明、完整结果、计划和打回意见。"),
+    input: z.object({
+      since: z.number().int().min(0).optional().describe(tr("Only posts after this number; all posts and the brief when omitted", "只读取这个编号之后的帖子；不填则读取全部帖子和简报")),
+      task: z.string().min(1).optional().describe(tr("A task id such as T1: show that task in full instead of the board", "任务编号，例如 T1：只显示这个任务的全文，不显示黑板")),
+    }),
+    async execute({ since, task }, { agent }) {
       await store.load();
       const found = await memberTeamRun(agent.id);
       if (!found) return fail(notInTeam);
       const { run, member } = found;
+      if (task) return withMail(run.id, agent.id, oneTask(run, task));
       const claims = run.claims.length ? `\n\n${tr("Claimed paths", "已认领的路径")}: ${run.claims.map((claim) => `${claim.path || "."} (${claim.role})`).join(", ")}` : "";
       const page = boardPage(run, since ?? 0, BOARD_LIMIT);
       const ready = run.tasks.filter((task) => taskReady(run, task) && mayTake(member, task)).map((task) => task.id);
@@ -1717,7 +1781,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       return withMail(run.id, agent.id, ok([
         tr(`Team run ${run.id}, round ${run.round} of ${run.rounds}. You are ${key(member.title) === key(member.role) ? `the ${member.role} member` : memberName(member)}.`, `团队运行 ${run.id}，第 ${run.round}/${run.rounds} 轮。你是${key(member.title) === key(member.role) ? ` ${member.role} 角色的成员` : ` ${memberName(member, true)}`}。`) + (member.retired ? tr(" You were replaced in this run: take no more tasks.", "你在这次运行中已被替换：不要再领取任务。") : ""),
         "",
-        taskBoardText(run, lang),
+        taskBoardText(run, lang, memberReadsOne),
         ready.length ? tr(`Ready for you: ${ready.join(", ")}.`, `你可以领取：${ready.join(", ")}。`) : tr("No task is ready for you.", "现在没有你可以领取的任务。"),
         "",
         page.text + claims,
@@ -1817,11 +1881,11 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
     name: MEMBER_TOOLS.task,
     title: tr("Work with the task board", "操作任务板"),
     description: tr(
-      'Your team run\'s task board. action "claim": take a ready task (the given id, or the next ready one for you); "done": finish your task with a result (what you changed and how you checked it); "release": put your task back; "add": add a task for work you found (title, detail, role, after, files); "plan": submit your plan for a task when the run needs plan approval; "reject": send another member\'s done task back to its role with a reason (review).',
-      '你所在团队运行的任务板。action "claim"：领取一个可做的任务（指定 id，或领取下一个适合你的）；"done"：带 result 完成你的任务（改了什么、怎么验证的）；"release"：把任务放回任务板；"add"：为你发现的工作新增任务（title、detail、role、after、files）；"plan"：需要计划审批时提交任务计划；"reject"：带理由把别的成员已完成的任务打回给原角色（评审）。',
+      'Your team run\'s task board. action "claim": take a ready task (the given id, or the next ready one for you); "done": finish your task with a result (what you changed and how you checked it); "release": put your task back; "add": add a task for work you found (title, detail, role, after, files); "plan": submit your plan for a task when the run needs plan approval; "reject": send another member\'s done task back to its role with a reason (review); "show": one task in full (id), with its whole result.',
+      '你所在团队运行的任务板。action "claim"：领取一个可做的任务（指定 id，或领取下一个适合你的）；"done"：带 result 完成你的任务（改了什么、怎么验证的）；"release"：把任务放回任务板；"add"：为你发现的工作新增任务（title、detail、role、after、files）；"plan"：需要计划审批时提交任务计划；"reject"：带理由把别的成员已完成的任务打回给原角色（评审）；"show"：查看单个任务的全文（id），包括完整结果。',
     ),
     input: z.object({
-      action: z.enum(["claim", "done", "release", "add", "plan", "reject"]),
+      action: z.enum(["claim", "done", "release", "add", "plan", "reject", "show"]),
       id: z.string().optional().describe(tr("The task, such as T3", "任务编号，例如 T3")),
       result: z.string().optional().describe(tr('For "done": what you changed and how you checked it', '"done" 用：改了什么、怎么验证的')),
       text: z.string().optional().describe(tr('For "plan": what you will change and how you will check it', '"plan" 用：准备改什么、怎么验证')),
@@ -1829,7 +1893,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       title: z.string().optional().describe(tr('For "add"', '"add" 用')),
       detail: z.string().optional().describe(tr('For "add": what done means', '"add" 用：怎样算完成')),
       role: z.string().optional().describe(tr('For "add": the role that should do it; omit for anyone', '"add" 用：应由哪个角色做；不填表示任何人')),
-      after: z.array(z.string()).optional().describe(tr('For "add": ids of tasks it waits for', '"add" 用：它要等待的任务编号')),
+      after: z.array(z.union([z.number().int().min(1), z.string().min(1)])).optional().describe(tr('For "add": ids of tasks it waits for, such as T2', '"add" 用：它要等待的任务编号，例如 T2')),
       files: z.array(z.string()).optional().describe(tr('For "add": paths it will change', '"add" 用：它会改动的路径')),
     }),
     async execute(input, { agent }) {
@@ -1841,6 +1905,10 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const need = (value: string | undefined, what: string) => (value?.trim() ? null : tr(`Give ${what}.`, `请提供${what}。`));
       let error: string | undefined;
       let reply = "";
+      if (input.action === "show") {
+        const missing = need(input.id, tr("the task's id", "任务编号"));
+        return withMail(runId, agent.id, missing ? fail(missing) : oneTask(found.run, input.id!));
+      }
       if (input.action === "claim") {
         if (member.retired) return withMail(runId, agent.id, fail(tr("You were replaced in this run; take no more tasks. End your turn.", "你在这次运行中已被替换，不要再领取任务。请结束本轮。")));
         let task: BoardTask | undefined;
@@ -1970,14 +2038,32 @@ export function toolsFor(language: string | null | undefined): { lead: ToolDef[]
 // The `agent-team` command
 
 /** The fields of a command, one per line, for `agent-team help <command>`. */
+/** A field's type as help shows it: `string`, `number | string`, `object[]`, `"a" | "b"`. */
+function typeOf(spec: any): string {
+  if (!spec) return "any";
+  if (Array.isArray(spec.anyOf)) return spec.anyOf.map(typeOf).join(" | ");
+  if (spec.enum) return spec.enum.map((value: unknown) => JSON.stringify(value)).join(" | ");
+  if (spec.type === "array") {
+    const item = typeOf(spec.items);
+    return item.includes(" | ") ? `(${item})[]` : `${item}[]`;
+  }
+  return spec.type ?? "any";
+}
+
+/**
+ * A command's fields for `agent-team help`: each with its type and description; an object (or a list of objects) also
+ * lists its own fields below it, so what a task's `after` takes is in the help too.
+ */
 function fieldsOf(schema: z.ZodTypeAny): string[] {
+  const lines = (properties: Record<string, any>, required: readonly string[], indent: string): string[] =>
+    Object.entries(properties).flatMap(([field, spec]) => {
+      const object = spec.type === "array" && spec.items?.properties ? spec.items : spec.type === "object" && spec.properties ? spec : null;
+      const head = `${indent}${field}${required.includes(field) ? "" : "?"}: ${typeOf(spec)}${spec.description ? `  ${spec.description}` : ""}`;
+      return [head, ...(object ? lines(object.properties, object.required ?? [], `${indent}    `) : [])];
+    });
   try {
     const json = z.toJSONSchema(schema, { unrepresentable: "any", io: "input" }) as { properties?: Record<string, any>; required?: string[] };
-    return Object.entries(json.properties ?? {}).map(([field, spec]) => {
-      const type = spec.type === "array" ? `${spec.items?.type === "object" ? "object" : spec.items?.type ?? "any"}[]` : spec.enum ? spec.enum.map((value: unknown) => JSON.stringify(value)).join(" | ") : spec.type ?? "any";
-      const items = spec.type === "array" && spec.items?.properties ? ` of { ${Object.keys(spec.items.properties).join(", ")} }` : spec.type === "object" && spec.properties ? ` { ${Object.keys(spec.properties).join(", ")} }` : "";
-      return `  ${field}${json.required?.includes(field) ? "" : "?"}: ${type}${items}${spec.description ? `  ${spec.description}` : ""}`;
-    });
+    return lines(json.properties ?? {}, json.required ?? [], "  ");
   } catch {
     return [];
   }

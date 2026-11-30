@@ -63,6 +63,8 @@ function cases(): Array<[string, string, string]> {
   const rejected = withPlan(task, "rejected", "Split the migration");
   const unnamed = { ...withPlan(task, "rejected", ""), ownerTitle: null };
   const post: BoardPost = addPost(plain, { author: "fast", agentId: "f1", kind: "question", text: "Which field holds the email?", to: ["api"], files: ["src/api/schema.ts"] }, NOW).post;
+  // api (a1) holds T1 and stopped without finishing it, after its reminders.
+  const stalled: Run = { ...plain, tasks: plain.tasks.map((entry, at) => (at === 0 ? { ...entry, state: "doing" as const, owner: "a1", ownerTitle: "api" } : entry)), members: plain.members.map((member) => (member.agentId === "a1" ? { ...member, state: "done" as const, reminders: 2 } : member)) };
   const both = <A extends unknown[]>(label: string, pick: (m: typeof en) => (...args: A) => string, ...args: A): [string, string, string] => [label, pick(en)(...args), pick(zh as unknown as typeof en)(...args)];
   return [
     both("orchestratorPrompt", (m) => m.orchestratorPrompt, team, ".agents/teams/web.team.json"),
@@ -82,6 +84,9 @@ function cases(): Array<[string, string, string]> {
     both("verdictLine (rejected)", (m) => m.verdictLine, rejected),
     both("planReviewedPrompt", (m) => m.planReviewedPrompt, gated, [approved, rejected]),
     both("teamRoundPrompt", (m) => m.teamRoundPrompt, plain, 7),
+    both("taskReminderPrompt", (m) => m.taskReminderPrompt, plain, [task]),
+    both("stalledLine", (m) => m.stalledLine, stalled),
+    both("leadNoticePrompt (stalled task)", (m) => m.leadNoticePrompt, stalled),
     both("mentionPrompt", (m) => m.mentionPrompt, plain, [post]),
     both("broadcastPrompt (lead)", (m) => m.broadcastPrompt, plain, "Use the new schema."),
     both("broadcastPrompt (role)", (m) => m.broadcastPrompt, plain, "Use the new schema.", "api"),

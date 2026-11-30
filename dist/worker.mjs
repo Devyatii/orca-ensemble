@@ -667,6 +667,7 @@ import { join as join8 } from "node:path";
 var MEMBER_POST_KINDS = ["update", "finding", "question", "answer", "done"];
 var TASK_STATES = ["todo", "doing", "done", "dropped"];
 var MAX_NUDGES = 3;
+var MAX_REMINDERS = 2;
 var MAX_DISPATCHES = 6;
 var MAX_TEAM_SIZE = 8;
 var TO_ALL = "all";
@@ -732,7 +733,7 @@ function normalizeRun(run) {
     batches: Array.isArray(run.batches) ? run.batches : [],
     eventSeq: run.eventSeq ?? (Array.isArray(run.events) ? run.events.at(-1)?.seq ?? 0 : 0),
     tasks: (Array.isArray(run.tasks) ? run.tasks : []).map((task) => ({ ...task, plan: task.plan ? { ...task.plan, delivered: task.plan.delivered ?? true } : null, feedback: task.feedback ?? "", returnedBy: task.returnedBy ?? null })),
-    members: run.members.map((member) => ({ ...member, dispatches: member.dispatches ?? 0, inboxSeq: member.inboxSeq ?? 0, retired: member.retired ?? false, attentionTold: member.attentionTold ?? "" }))
+    members: run.members.map((member) => ({ ...member, dispatches: member.dispatches ?? 0, inboxSeq: member.inboxSeq ?? 0, retired: member.retired ?? false, attentionTold: member.attentionTold ?? "", reminders: member.reminders ?? 0, roundOwed: member.roundOwed ?? 0 }))
   };
 }
 function memberOf(run, agentId) {
@@ -742,7 +743,7 @@ function updateMember(run, agentId, patch, now2) {
   return { ...run, updatedAt: now2, members: run.members.map((member) => member.agentId === agentId ? { ...member, ...patch } : member) };
 }
 function upsertMember(run, member, now2) {
-  const fresh = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now2, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false, attentionTold: "" };
+  const fresh = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now2, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false, attentionTold: "", reminders: 0, roundOwed: 0 };
   const exists = memberOf(run, member.agentId) !== void 0;
   return { ...run, updatedAt: now2, members: exists ? run.members.map((entry) => entry.agentId === member.agentId ? fresh : entry) : [...run.members, fresh] };
 }
@@ -790,10 +791,25 @@ function roundComplete(run) {
   return run.members.length > 0 && !run.members.some(busy);
 }
 function runFinished(run) {
-  return roundComplete(run) && (run.mode === "delegation" || run.round >= run.rounds && !dispatchPlan(run).length && !pendingPlans(run).length && !undeliveredVerdicts(run).length);
+  return roundComplete(run) && (run.mode === "delegation" || run.round >= run.rounds && !dispatchPlan(run).length && !pendingPlans(run).length && !undeliveredVerdicts(run).length && !owingMembers(run).length);
 }
 function workingMembers(run) {
   return run.members.filter(busy);
+}
+function openTasks(run) {
+  return run.tasks.filter((task) => task.state === "todo" || task.state === "doing");
+}
+var waitsForVerdict = (task) => task.plan !== null && (task.plan.status === "pending" || !task.plan.delivered);
+function heldTasks(run, agentId) {
+  return run.tasks.filter((task) => task.owner === agentId && task.state === "doing" && !waitsForVerdict(task));
+}
+function owingMembers(run) {
+  if (run.mode !== "team" || run.status !== "active") return [];
+  return run.members.filter((member) => member.state === "done" && !member.retired && (member.roundOwed === run.round || heldTasks(run, member.agentId).length > 0 && member.reminders < MAX_REMINDERS)).map((member) => member.agentId);
+}
+function stalledTasks(run) {
+  if (run.mode !== "team") return [];
+  return run.tasks.filter((task) => task.state === "doing" && !waitsForVerdict(task) && memberOf(run, task.owner ?? "")?.state === "done");
 }
 function untoldForLead(run) {
   const seen = Math.max(run.leadMailNotified ?? 0, run.leadInboxSeq);
@@ -814,12 +830,14 @@ function nextStep(run) {
     const plans = pendingPlans(run);
     const unnoticed = plans.filter((task) => !task.plan.notified).map((task) => task.id);
     if (unnoticed.length) return { kind: "plans", taskIds: unnoticed };
+    const remind = owingMembers(run);
+    if (remind.length) return { kind: "remind", agentIds: remind };
     if (tell) return tell;
     if (plans.length || verdicts.length) return { kind: "none" };
   }
   if (tell) return tell;
   if (!roundComplete(run)) return { kind: "none" };
-  if (run.mode === "team" && run.round < run.rounds && run.members.some((member) => member.state === "done")) return { kind: "next-round", round: run.round + 1 };
+  if (run.mode === "team" && run.round < run.rounds && run.members.some((member) => member.state === "done") && !openTasks(run).length) return { kind: "next-round", round: run.round + 1 };
   if (run.notifiedRound >= run.round) return { kind: "none" };
   if (!run.members.some((member) => !member.collected)) return { kind: "none" };
   return { kind: "notify-lead" };
@@ -830,7 +848,7 @@ function startRound(run, now2) {
     updatedAt: now2,
     round: run.round + 1,
     rounds: Math.max(run.rounds, run.round + 1),
-    members: run.members.map((member) => member.state === "failed" || member.retired ? member : { ...member, state: "working", collected: false, nudges: 0, dispatches: 0, dispatchedAt: now2 })
+    members: run.members.map((member) => member.state === "failed" || member.retired ? member : { ...member, state: "working", collected: false, nudges: 0, dispatches: 0, reminders: 0, roundOwed: 0, dispatchedAt: now2 })
   };
 }
 function wakeMembers(run, agentIds, now2) {
@@ -842,7 +860,7 @@ function wakeMembers(run, agentIds, now2) {
     updatedAt: now2,
     round,
     rounds: Math.max(run.rounds, round),
-    members: run.members.map((member) => ids.has(member.agentId) && member.state !== "working" ? { ...member, state: "working", collected: false, nudges: complete ? 0 : member.nudges, dispatches: complete ? 0 : member.dispatches, dispatchedAt: now2 } : member)
+    members: run.members.map((member) => ids.has(member.agentId) && member.state !== "working" ? { ...member, state: "working", collected: false, nudges: complete ? 0 : member.nudges, dispatches: complete ? 0 : member.dispatches, reminders: 0, dispatchedAt: now2 } : member)
   };
 }
 function startBatch(run, now2) {
@@ -873,23 +891,27 @@ function markCollected(run, now2, readSeq) {
 function finishMember(run, agentId, outcome, lastMessage2, now2) {
   const member = memberOf(run, agentId);
   if (!member) return run;
-  let next = updateMember(run, agentId, { state: outcome === "failed" ? "failed" : "done", result: excerpt(lastMessage2, 4e3) || null, collected: false }, now2);
+  const zh = run.language === "zh";
+  const result = excerpt(lastMessage2, 4e3) || null;
+  if (run.mode === "team" && outcome === "completed" && !member.retired && (member.roundOwed === run.round || heldTasks(run, agentId).length > 0)) {
+    return updateMember(run, agentId, { state: "done", result, collected: false }, now2);
+  }
+  let next = updateMember(run, agentId, { state: outcome === "failed" ? "failed" : "done", result, collected: false, roundOwed: 0 }, now2);
   if (run.mode === "team" && member.doneRound !== run.round) {
-    const zh = run.language === "zh";
     const text2 = outcome === "failed" ? `${zh ? "\uFF08\u51FA\u9519\u505C\u6B62\uFF09" : "(stopped with an error)"} ${excerpt(lastMessage2, 600)}`.trim() : excerpt(lastMessage2, 1500) || (zh ? "\uFF08\u7ED3\u675F\u65F6\u6CA1\u6709\u6700\u7EC8\u56DE\u590D\uFF09" : "(finished without a final reply)");
-    next = addPost(next, { author: member.role, agentId, kind: "done", text: text2, to: [], files: [] }, now2).run;
+    const pending = outcome === "completed" && run.tasks.some((task) => task.state === "todo" && task.role !== null && sameRole(task.role, member.role));
+    next = addPost(next, { author: member.role, agentId, kind: pending ? "update" : "done", text: text2, to: [], files: [] }, now2).run;
   }
   if (run.mode === "delegation") {
     const finished = outcome === "completed";
-    next = { ...next, tasks: next.tasks.map((task) => task.owner === agentId && task.state === "doing" ? { ...task, state: finished ? "done" : "dropped", result: finished ? excerpt(lastMessage2, 300) : `${outcome}: ${excerpt(lastMessage2, 300)}`, updatedAt: now2 } : task) };
+    next = { ...next, tasks: next.tasks.map((task) => task.owner === agentId && task.state === "doing" ? { ...task, state: finished ? "done" : "dropped", result: finished ? excerpt(lastMessage2, 4e3) : `${outcome}: ${excerpt(lastMessage2, 600)}`, updatedAt: now2 } : task) };
     return releaseClaims(next, agentId);
   }
-  const keep = (task) => task.plan !== null && (task.plan.status === "pending" || !task.plan.delivered);
-  const held = next.tasks.filter((task) => task.owner === agentId && task.state === "doing" && !keep(task));
+  const held = heldTasks(next, agentId);
   if (held.length) {
     next = { ...next, tasks: next.tasks.map((task) => held.includes(task) ? { ...task, state: "todo", owner: null, ownerTitle: null, plan: null, returnedBy: agentId, updatedAt: now2 } : task) };
     const ids = held.map((task) => task.id).join(", ");
-    next = addPost(next, { author: "lead", agentId: run.leadAgentId, kind: "note", text: run.language === "zh" ? `${member.title} \u672C\u8F6E\u7ED3\u675F\u65F6\u6CA1\u6709\u5B8C\u6210 ${ids}\uFF0C\u5DF2\u653E\u56DE\u4EFB\u52A1\u677F\u3002` : `${member.title} ended its turn without finishing ${ids}; back on the board.`, to: [], files: [] }, now2).run;
+    next = addPost(next, { author: "lead", agentId: run.leadAgentId, kind: "note", text: zh ? `${member.title} \u672C\u8F6E\u7ED3\u675F\u65F6\u6CA1\u6709\u5B8C\u6210 ${ids}\uFF0C\u5DF2\u653E\u56DE\u4EFB\u52A1\u677F\u3002` : `${member.title} ended its turn without finishing ${ids}; back on the board.`, to: [], files: [] }, now2).run;
   }
   const kept = new Set(next.tasks.filter((task) => task.owner === agentId && task.state === "doing").flatMap((task) => task.files));
   return { ...next, claims: next.claims.filter((claim2) => claim2.agentId !== agentId || kept.has(claim2.path)) };
@@ -921,8 +943,9 @@ function addTasks(run, tasks, createdBy, now2) {
       const trimmed = String(ref).trim();
       const position = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
       const byPosition = Number.isInteger(position) && position >= 1 && position <= index ? added[position - 1] : void 0;
-      const target = byPosition ?? taskOf({ ...run, tasks: [...run.tasks, ...added] }, trimmed);
-      if (!target) errors.push(say(run, `task ${index + 1} ("${input.title}"): "${trimmed}" is not an earlier task`, `\u4EFB\u52A1 ${index + 1}\uFF08\u300C${input.title}\u300D\uFF09\uFF1A\u300C${trimmed}\u300D\u4E0D\u662F\u6392\u5728\u5B83\u524D\u9762\u7684\u4EFB\u52A1`));
+      const known = { ...run, tasks: [...run.tasks, ...added] };
+      const target = byPosition ?? taskOf(known, Number.isInteger(position) ? `T${position}` : trimmed);
+      if (!target) errors.push(say(run, `task ${index + 1} ("${input.title}"): "${trimmed}" is not an earlier task (use a task id such as T2, or the position of an earlier task in this list, counted from 1)`, `\u4EFB\u52A1 ${index + 1}\uFF08\u300C${input.title}\u300D\uFF09\uFF1A\u300C${trimmed}\u300D\u4E0D\u662F\u6392\u5728\u5B83\u524D\u9762\u7684\u4EFB\u52A1\uFF08\u8BF7\u5199\u4EFB\u52A1\u7F16\u53F7\uFF0C\u4F8B\u5982 T2\uFF0C\u6216\u672C\u5217\u8868\u4E2D\u6392\u5728\u5B83\u524D\u9762\u7684\u4EFB\u52A1\u7684\u5E8F\u53F7\uFF0C\u4ECE 1 \u5F00\u59CB\uFF09`));
       else if (!deps.includes(target.id)) deps.push(target.id);
     }
     number3 += 1;
@@ -997,12 +1020,16 @@ function updateTasks(run, changes, now2) {
     if (change.after) {
       const position = next.tasks.indexOf(task);
       const earlier = new Set(next.tasks.slice(0, position).map((entry) => entry.id.toLowerCase()));
-      const bad = change.after.filter((dep) => !earlier.has(dep.trim().toLowerCase()));
+      const refs = change.after.map((dep) => {
+        const value = String(dep).trim();
+        return /^\d+$/.test(value) ? `T${Number(value)}` : value;
+      });
+      const bad = refs.filter((dep) => !earlier.has(dep.toLowerCase()));
       if (bad.length) {
         errors.push(say(run, `${task.id} can only wait for earlier tasks, not ${bad.join(", ")}.`, `${task.id} \u53EA\u80FD\u7B49\u5F85\u6392\u5728\u5B83\u524D\u9762\u7684\u4EFB\u52A1\uFF0C\u4E0D\u80FD\u7B49\u5F85 ${bad.join(", ")}\u3002`));
         continue;
       }
-      deps = change.after.map((dep) => taskOf(next, dep).id);
+      deps = refs.map((dep) => taskOf(next, dep).id);
     }
     const reassigned = change.role !== void 0 && !sameRole(change.role, task.role);
     const reopen = change.state === "todo" || reassigned && task.state === "doing";
@@ -1019,7 +1046,9 @@ function updateTasks(run, changes, now2) {
       ownerTitle: owner ? task.ownerTitle : null,
       plan: owner ? task.plan : null,
       feedback: change.feedback !== void 0 ? change.feedback.trim() : task.feedback,
-      returnedBy: reopen || reassigned ? null : task.returnedBy,
+      // Taken off a member that was doing it: not handed straight back to that member (another one of the role, or the
+      // lead's next say). Reassigned to another role: anyone of it.
+      returnedBy: reopen && task.state === "doing" && task.owner && !reassigned ? task.owner : reopen || reassigned ? null : task.returnedBy,
       updatedAt: now2
     };
     next = { ...next, updatedAt: now2, tasks: next.tasks.map((entry) => entry.id === task.id ? updated : entry) };
@@ -1052,7 +1081,7 @@ function assignTasks(run, assignments, now2) {
     if (!member || !task || !taskReady(next, task) || member.state === "working") continue;
     const taken = claimTask(next, agentId, task.id, now2);
     if (!taken.task) continue;
-    next = updateMember(taken.run, agentId, { state: "working", collected: false, dispatchedAt: now2, dispatches: (reopen ? 0 : member.dispatches) + 1 }, now2);
+    next = updateMember(taken.run, agentId, { state: "working", collected: false, dispatchedAt: now2, dispatches: (reopen ? 0 : member.dispatches) + 1, reminders: 0 }, now2);
   }
   return { ...next, updatedAt: now2 };
 }
@@ -1171,7 +1200,9 @@ var WORDS = {
     mode: { team: "team", delegation: "delegation" },
     colon: ": ",
     comma: ", ",
-    paren: (text2) => ` (${text2})`
+    paren: (text2) => ` (${text2})`,
+    shortened: (readOne) => `(Results and plans are shortened here. Read one task in full: ${readOne}.)`,
+    detail: { role: "Role", owner: "Owner", after: "After", addedBy: "Added by", updated: "Updated", detail: "Detail", result: "Result", plan: "Plan", leadSaid: "The lead", sentBack: "Sent back", waiting: "waiting for" }
   },
   zh: {
     taskState: { todo: "\u5F85\u529E", doing: "\u8FDB\u884C\u4E2D", done: "\u5DF2\u5B8C\u6210", dropped: "\u5DF2\u53D6\u6D88" },
@@ -1206,27 +1237,52 @@ var WORDS = {
     mode: { team: "\u56E2\u961F", delegation: "\u59D4\u6D3E" },
     colon: "\uFF1A",
     comma: "\uFF0C",
-    paren: (text2) => `\uFF08${text2}\uFF09`
+    paren: (text2) => `\uFF08${text2}\uFF09`,
+    shortened: (readOne) => `\uFF08\u4EE5\u4E0A\u7ED3\u679C\u548C\u8BA1\u5212\u6709\u5220\u8282\u3002\u8BFB\u53D6\u5355\u4E2A\u4EFB\u52A1\u5168\u6587\uFF1A${readOne}\u3002\uFF09`,
+    detail: { role: "\u89D2\u8272", owner: "\u8D1F\u8D23\u4EBA", after: "\u4F9D\u8D56", addedBy: "\u521B\u5EFA\u8005", updated: "\u66F4\u65B0\u4E8E", detail: "\u8BF4\u660E", result: "\u7ED3\u679C", plan: "\u8BA1\u5212", leadSaid: "\u534F\u8C03\u5668", sentBack: "\u88AB\u6253\u56DE", waiting: "\u7B49\u5F85\u4E2D" }
   }
 };
+var LINE_CUT = 200;
+var FEEDBACK_CUT = 160;
+function lineShortens(task) {
+  const long = (text2, max) => (text2 ?? "").trim().length > max;
+  return long(task.result, LINE_CUT) || long(task.plan?.text, LINE_CUT) || long(task.plan?.feedback, FEEDBACK_CUT) || long(task.feedback, LINE_CUT);
+}
 function taskLine(run, task, lang = run.language ?? "en") {
   const w = WORDS[lang];
   const waiting = task.state === "todo" ? waitingOn(run, task) : [];
   const state = waiting.length ? `${w.taskState.todo}${w.comma}${w.waitsFor} ${waiting.join(", ")}` : w.taskState[task.state];
   const who = task.ownerTitle ? ` \u2014 ${task.ownerTitle}` : "";
   const result = task.result && (task.state === "done" || task.state === "todo") ? `
-    ${w.result}${w.colon}${excerpt(task.result, 200)}` : "";
+    ${w.result}${w.colon}${excerpt(task.result, LINE_CUT)}` : "";
   const plan = task.plan ? `
-    ${w.plan}${w.paren(w.planStatus[task.plan.status]).trimStart()}${w.colon}${excerpt(task.plan.text, 200)}${task.plan.feedback ? ` \xB7 ${w.lead}${w.colon}${excerpt(task.plan.feedback, 160)}` : ""}` : "";
+    ${w.plan}${w.paren(w.planStatus[task.plan.status]).trimStart()}${w.colon}${excerpt(task.plan.text, LINE_CUT)}${task.plan.feedback ? ` \xB7 ${w.lead}${w.colon}${excerpt(task.plan.feedback, FEEDBACK_CUT)}` : ""}` : "";
   const feedback = task.feedback && task.state !== "done" ? `
-    ${w.sentBack}${w.colon}${excerpt(task.feedback, 200)}` : "";
+    ${w.sentBack}${w.colon}${excerpt(task.feedback, LINE_CUT)}` : "";
   return `- ${task.id} [${state}] (${task.role ?? w.anyone}) ${task.title}${who}${task.files.length ? ` \xB7 ${w.files}${w.colon}${task.files.join(", ")}` : ""}${result}${plan}${feedback}`;
 }
-function taskBoardText(run, lang = run.language ?? "en") {
+function taskBoardText(run, lang = run.language ?? "en", readOne) {
   const w = WORDS[lang];
   if (!run.tasks.length) return w.noTasks;
   const counts = TASK_STATES.map((state) => `${run.tasks.filter((task) => task.state === state).length} ${w.taskState[state]}`).join(w.comma);
-  return [`${w.tasks}${w.paren(counts)}${w.colon.trimEnd()}`, ...run.tasks.map((task) => taskLine(run, task, lang))].join("\n");
+  const note = readOne && run.tasks.some(lineShortens) ? [w.shortened(readOne)] : [];
+  return [`${w.tasks}${w.paren(counts)}${w.colon.trimEnd()}`, ...run.tasks.map((task) => taskLine(run, task, lang)), ...note].join("\n");
+}
+function taskDetail(run, task, lang = run.language ?? "en") {
+  const w = WORDS[lang];
+  const d = w.detail;
+  const waiting = task.state === "todo" ? waitingOn(run, task) : [];
+  const facts = [
+    `${d.role}${w.colon}${task.role ?? w.anyone}`,
+    task.ownerTitle ? `${d.owner}${w.colon}${task.ownerTitle}` : "",
+    task.deps.length ? `${d.after}${w.colon}${task.deps.join(", ")}${waiting.length ? w.paren(`${d.waiting} ${waiting.join(", ")}`) : ""}` : "",
+    task.files.length ? `${w.files}${w.colon}${task.files.join(", ")}` : "",
+    `${d.addedBy}${w.colon}${task.createdBy}`,
+    `${d.updated}${w.colon}${task.updatedAt}`
+  ].filter(Boolean);
+  const block = (label, text2) => (text2 ?? "").trim() ? [`${label}${w.colon.trimEnd()}`, ...(text2 ?? "").trim().split("\n").map((line) => `  ${line}`)] : [];
+  const plan = task.plan ? [...block(`${d.plan}${w.paren(w.planStatus[task.plan.status])}`, task.plan.text), ...block(`  ${d.leadSaid}`, task.plan.feedback)] : [];
+  return [`${task.id} [${w.taskState[task.state]}] ${task.title}`, facts.join(" \xB7 "), ...block(d.detail, task.detail), ...block(d.result, task.result), ...plan, ...block(d.sentBack, task.feedback)].join("\n");
 }
 function postLine(post, lang = "en") {
   const w = WORDS[lang];
@@ -1268,14 +1324,14 @@ function briefText(brief, lang = "en") {
     ...list(w.outOfScope, brief.outOfScope)
   ].join("\n");
 }
-function runSummary(run) {
+function runSummary(run, readOne) {
   const lang = run.language ?? "en";
   const w = WORDS[lang];
   const state = run.status === "closed" ? w.runState.closed : runFinished(run) ? w.runState.finished : w.runState.progress;
   const head = `${w.run(run.id, w.mode[run.mode], MODE_SPECS[run.mode].pattern, run.title)} \xB7 ${state} \xB7 ${run.mode === "team" ? w.roundOf(run.round, run.rounds) : w.batch(run.round)}`;
   const members2 = run.members.map((member) => `- ${memberName(member, lang === "zh")}: ${w.memberState[member.state]}${member.task ? ` \xB7 ${w.task}: ${excerpt(member.task, 120)}` : ""}`);
   const claims = run.claims.length ? [`${w.claims}:`, ...run.claims.map((claim2) => `- ${claim2.role}: ${claim2.path || "."}`)] : [];
-  return [head, ...members2.length ? members2 : [`- ${w.noMembers}`], ...claims, run.tasks.length ? taskBoardText(run) : "", run.mode === "team" ? w.board(run.posts.length, run.posts.filter((post) => post.seq > run.leadReadSeq).length) : ""].filter(Boolean).join("\n");
+  return [head, ...members2.length ? members2 : [`- ${w.noMembers}`], ...claims, run.tasks.length ? taskBoardText(run, lang, readOne) : "", run.mode === "team" ? w.board(run.posts.length, run.posts.filter((post) => post.seq > run.leadReadSeq).length) : ""].filter(Boolean).join("\n");
 }
 var squash = (text2) => text2.toLowerCase().replace(/\s+/g, " ").replace(/^["'“”「」『』]+|["'“”「」『』]+$/g, "").trim();
 function confirmsBrief(conversation, after, quote) {
@@ -1308,6 +1364,8 @@ __export(prompt_exports, {
   planReviewedPrompt: () => planReviewedPrompt,
   planWaitingPrompt: () => planWaitingPrompt,
   roleHeader: () => roleHeader,
+  stalledLine: () => stalledLine,
+  taskReminderPrompt: () => taskReminderPrompt,
   teamChangedMessage: () => teamChangedMessage,
   teamKickoffPrompt: () => teamKickoffPrompt,
   teamRoundPrompt: () => teamRoundPrompt,
@@ -7919,6 +7977,21 @@ function planReviewedPrompt(run, tasks) {
     `When that is done, take the next ready task, or post "done" and end your turn.`
   ].join("\n");
 }
+function taskReminderPrompt(run, tasks) {
+  const ids = tasks.map((task) => `${task.id} "${task.title}"`).join(", ");
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} Team run ${run.id}: your turn ended while you still hold ${ids}.`,
+    `- Finished it: mark it done (\`${M.task}\`, action "done", id, result: what you changed and how you checked it).`,
+    `- Can't finish it: put it back (\`${M.task}\`, action "release", id) and say why on the board (\`${M.post}\`).`,
+    `- Still on it, or waiting for something (an answer, a background command): say what in one line and end your turn. The task stays yours.`
+  ].join("\n");
+}
+function stalledLine(run) {
+  const stalled = stalledTasks(run);
+  if (!stalled.length) return "";
+  const list = stalled.map((task) => `${task.id} (${task.ownerTitle ?? "?"})`).join(", ");
+  return stalled.length === 1 ? `${list} is still held by its owner, which stopped without finishing it: wake the owner with \`${T.send}\`, or take the task off it (\`${T.tasks}\`, state "todo", with role to give it to another role).` : `${list} are still held by owners that stopped without finishing them: wake the owners with \`${T.send}\`, or take the tasks off them (\`${T.tasks}\`, state "todo", with role to give them to another role).`;
+}
 function teamRoundPrompt(run, since) {
   return [
     `${PLUGIN_MESSAGE_PREFIX} Team run ${run.id}, round ${run.round} of ${run.rounds}: review.`,
@@ -7946,7 +8019,8 @@ function broadcastPrompt(run, message, author = "lead") {
 function leadNoticePrompt(run) {
   if (run.mode === "team") {
     const open2 = run.tasks.filter((task) => task.state === "todo" || task.state === "doing").length;
-    return `${PLUGIN_MESSAGE_PREFIX} Team run ${run.id} "${run.title}" finished round ${run.round} of ${run.rounds}${open2 ? ` with ${open2} task${open2 === 1 ? "" : "s"} still open` : ""}. Run \`${T.wait}\` (it returns at once) and \`${T.board}\` to read the board, check the done tasks against the brief's acceptance criteria, send back what misses them (\`${T.tasks}\`), and report to the user.`;
+    const stalled = stalledLine(run);
+    return `${PLUGIN_MESSAGE_PREFIX} Team run ${run.id} "${run.title}" finished round ${run.round} of ${run.rounds}${open2 ? ` with ${open2} task${open2 === 1 ? "" : "s"} still open` : ""}.${stalled ? ` ${stalled}` : ""} Run \`${T.wait}\` (it returns at once) and \`${T.board}\` to read the board, check the done tasks against the brief's acceptance criteria, send back what misses them (\`${T.tasks}\`), and report to the user.`;
   }
   return `${PLUGIN_MESSAGE_PREFIX} Delegation run ${run.id} "${run.title}": every member has finished. Run \`${T.wait}\` (it returns at once) to collect their results, then report to the user.`;
 }
@@ -7998,6 +8072,8 @@ __export(prompt_zh_exports, {
   planReviewedPrompt: () => planReviewedPrompt2,
   planWaitingPrompt: () => planWaitingPrompt2,
   roleHeader: () => roleHeader2,
+  stalledLine: () => stalledLine2,
+  taskReminderPrompt: () => taskReminderPrompt2,
   teamChangedMessage: () => teamChangedMessage2,
   teamKickoffPrompt: () => teamKickoffPrompt2,
   teamRoundPrompt: () => teamRoundPrompt2,
@@ -8222,6 +8298,20 @@ function planReviewedPrompt2(run, tasks) {
     `\u505A\u5B8C\u8FD9\u4E9B\u540E\uFF0C\u63A5\u4E0B\u4E00\u4E2A\u5C31\u7EEA\u4EFB\u52A1\uFF1B\u5982\u679C\u6CA1\u6709\u4E86\uFF0C\u5C31\u53D1\u4E00\u6761 "done" \u5E16\u5B50\u5E76\u7ED3\u675F\u4F60\u7684\u56DE\u5408\u3002`
   ].join("\n");
 }
+function taskReminderPrompt2(run, tasks) {
+  const ids = tasks.map((task) => `${task.id}\u300C${task.title}\u300D`).join("\u3001");
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} \u56E2\u961F\u8FD0\u884C ${run.id}\uFF1A\u4F60\u7684\u56DE\u5408\u7ED3\u675F\u4E86\uFF0C\u4F46\u4F60\u624B\u4E0A\u8FD8\u6709 ${ids}\u3002`,
+    `- \u5DF2\u7ECF\u505A\u5B8C\uFF1A\u6807\u8BB0\u5B8C\u6210\uFF08\`${M2.task}\`\uFF0Caction "done"\uFF0Cid\uFF0Cresult \u5199\u6E05\u6539\u4E86\u4EC0\u4E48\u3001\u600E\u4E48\u9A8C\u8BC1\u7684\uFF09\u3002`,
+    `- \u505A\u4E0D\u5B8C\uFF1A\u653E\u56DE\u4EFB\u52A1\u677F\uFF08\`${M2.task}\`\uFF0Caction "release"\uFF0Cid\uFF09\uFF0C\u5E76\u5728\u9ED1\u677F\u4E0A\u8BF4\u660E\u539F\u56E0\uFF08\`${M2.post}\`\uFF09\u3002`,
+    `- \u8FD8\u5728\u505A\uFF0C\u6216\u5728\u7B49\u4EC0\u4E48\uFF08\u522B\u4EBA\u7684\u7B54\u590D\u3001\u540E\u53F0\u547D\u4EE4\uFF09\uFF1A\u7528\u4E00\u53E5\u8BDD\u8BF4\u660E\u5728\u7B49\u4EC0\u4E48\uFF0C\u7136\u540E\u7ED3\u675F\u56DE\u5408\u3002\u4EFB\u52A1\u4ECD\u5F52\u4F60\u3002`
+  ].join("\n");
+}
+function stalledLine2(run) {
+  const stalled = stalledTasks(run);
+  if (!stalled.length) return "";
+  return `${stalled.map((task) => `${task.id}\uFF08${task.ownerTitle ?? "?"}\uFF09`).join("\u3001")}\u7684\u8D1F\u8D23\u4EBA\u505C\u4E0B\u65F6\u6CA1\u6709\u5B8C\u6210\u4EFB\u52A1\uFF1A\u7528 \`${T2.send}\` \u53EB\u9192\u8D1F\u8D23\u4EBA\uFF0C\u6216\u628A\u4EFB\u52A1\u6536\u56DE\uFF08\`${T2.tasks}\`\uFF0Cstate "todo"\uFF0C\u518D\u7528 role \u6539\u6D3E\u7ED9\u522B\u7684\u89D2\u8272\uFF09\u3002`;
+}
 function teamRoundPrompt2(run, since) {
   return [
     `${PLUGIN_MESSAGE_PREFIX} \u56E2\u961F\u8FD0\u884C ${run.id}\uFF0C\u7B2C ${run.round}/${run.rounds} \u8F6E\uFF1A\u8BC4\u5BA1\u3002`,
@@ -8250,7 +8340,8 @@ function broadcastPrompt2(run, message, author = "lead") {
 function leadNoticePrompt2(run) {
   if (run.mode === "team") {
     const open2 = run.tasks.filter((task) => task.state === "todo" || task.state === "doing").length;
-    return `${PLUGIN_MESSAGE_PREFIX} \u56E2\u961F\u8FD0\u884C ${run.id}\u300C${run.title}\u300D\u7684\u7B2C ${run.round}/${run.rounds} \u8F6E\u5DF2\u7ED3\u675F${open2 ? `\uFF0C\u8FD8\u6709 ${open2} \u4E2A\u4EFB\u52A1\u672A\u5B8C\u6210` : ""}\u3002\u8FD0\u884C \`${T2.wait}\`\uFF08\u4F1A\u7ACB\u5373\u8FD4\u56DE\uFF09\u548C \`${T2.board}\` \u9605\u8BFB\u9ED1\u677F\uFF0C\u5BF9\u7167\u9700\u6C42\u7B80\u62A5\u7684\u9A8C\u6536\u6807\u51C6\u68C0\u67E5\u5DF2\u5B8C\u6210\u7684\u4EFB\u52A1\uFF0C\u628A\u672A\u8FBE\u6807\u7684\u6253\u56DE\uFF08\`${T2.tasks}\`\uFF09\uFF0C\u7136\u540E\u7528\u7B80\u4F53\u4E2D\u6587\u5411\u7528\u6237\u6C47\u62A5\u3002`;
+    const stalled = stalledLine2(run);
+    return `${PLUGIN_MESSAGE_PREFIX} \u56E2\u961F\u8FD0\u884C ${run.id}\u300C${run.title}\u300D\u7684\u7B2C ${run.round}/${run.rounds} \u8F6E\u5DF2\u7ED3\u675F${open2 ? `\uFF0C\u8FD8\u6709 ${open2} \u4E2A\u4EFB\u52A1\u672A\u5B8C\u6210` : ""}\u3002${stalled}\u8FD0\u884C \`${T2.wait}\`\uFF08\u4F1A\u7ACB\u5373\u8FD4\u56DE\uFF09\u548C \`${T2.board}\` \u9605\u8BFB\u9ED1\u677F\uFF0C\u5BF9\u7167\u9700\u6C42\u7B80\u62A5\u7684\u9A8C\u6536\u6807\u51C6\u68C0\u67E5\u5DF2\u5B8C\u6210\u7684\u4EFB\u52A1\uFF0C\u628A\u672A\u8FBE\u6807\u7684\u6253\u56DE\uFF08\`${T2.tasks}\`\uFF09\uFF0C\u7136\u540E\u7528\u7B80\u4F53\u4E2D\u6587\u5411\u7528\u6237\u6C47\u62A5\u3002`;
   }
   return `${PLUGIN_MESSAGE_PREFIX} \u59D4\u6D3E\u8FD0\u884C ${run.id}\u300C${run.title}\u300D\uFF1A\u6240\u6709\u6210\u5458\u90FD\u5DF2\u5B8C\u6210\u3002\u8FD0\u884C \`${T2.wait}\`\uFF08\u4F1A\u7ACB\u5373\u8FD4\u56DE\uFF09\u6536\u96C6\u4ED6\u4EEC\u7684\u7ED3\u679C\uFF0C\u7136\u540E\u7528\u7B80\u4F53\u4E2D\u6587\u5411\u7528\u6237\u6C47\u62A5\u3002`;
 }
@@ -9245,7 +9336,7 @@ function amendReport(run, agentId, result) {
     ...run,
     updatedAt: now(),
     members: run.members.map((member) => member.agentId === agentId ? { ...member, result: text2, collected: false } : member),
-    tasks: run.tasks.map((task) => task.owner === agentId && task.state === "done" && task === [...run.tasks].reverse().find((entry) => entry.owner === agentId && entry.state === "done") ? { ...task, result: excerpt(result, 300) } : task),
+    tasks: run.tasks.map((task) => task.owner === agentId && task.state === "done" && task === [...run.tasks].reverse().find((entry) => entry.owner === agentId && entry.state === "done") ? { ...task, result: text2 } : task),
     events: index < 0 ? run.events : run.events.map((event, at) => at === index ? { ...event, note: excerpt(result.replace(/\s+/g, " "), 160) } : event)
   };
 }
@@ -9334,6 +9425,19 @@ async function moveAlong(runId, depth) {
       action = { kind: "plans", taskIds: step.taskIds };
       return markPlansNotified(current, step.taskIds, true, now());
     }
+    if (step.kind === "remind") {
+      const stamp = now();
+      let next = current;
+      const owed = [];
+      for (const agentId of step.agentIds) {
+        const member = memberOf(current, agentId);
+        const round = member.roundOwed === current.round;
+        owed.push({ agentId, round, taskIds: heldTasks(current, agentId).map((task) => task.id), dispatchedAt: stamp });
+        next = updateMember(next, agentId, { state: "working", collected: false, dispatchedAt: stamp, roundOwed: 0, reminders: round ? member.reminders : member.reminders + 1 }, stamp);
+      }
+      action = { kind: "remind", run: next, owed };
+      return next;
+    }
     if (step.kind === "next-round") {
       const started = startRound(current, now());
       action = { kind: "round", run: started };
@@ -9366,11 +9470,8 @@ async function moveAlong(runId, depth) {
       const spec = ctx ? roleSpec(ctx, member.role) : null;
       const sent2 = await sendWhenIdle(agentId, promptsFor(taken.run.language).assignmentPrompt(taken.run, task, spec ? headerFor(spec, taken.run.language) : "")).catch(() => false);
       if (sent2) continue;
-      await store.mutate(runId, (current) => {
-        const back = releaseTask(current, agentId, task.id, now()).run;
-        const latest = memberOf(back, agentId);
-        return latest?.dispatchedAt === member.dispatchedAt && latest.state === "working" ? updateMember(back, agentId, { state: "done" }, now()) : back;
-      });
+      await store.mutate(runId, (current) => releaseTask(current, agentId, task.id, now()).run);
+      await notReached(runId, agentId, member.dispatchedAt, { round: false, reminded: false });
     }
     await advance(runId, depth + 1);
     return;
@@ -9383,11 +9484,8 @@ async function moveAlong(runId, depth) {
         await store.log(runId, tasks.map((task) => ({ component: "plans", action: "verdict", direction: "out", from: "plugin", to: [owner.agentId], subject: task.id, note: task.plan?.status ?? "" })));
         continue;
       }
-      await store.mutate(runId, (current) => {
-        const back = markVerdictsDelivered(current, owner.taskIds, false, now());
-        const latest = memberOf(back, owner.agentId);
-        return latest?.dispatchedAt === owner.dispatchedAt && latest.state === "working" ? updateMember(back, owner.agentId, { state: "done" }, now()) : back;
-      });
+      await store.mutate(runId, (current) => markVerdictsDelivered(current, owner.taskIds, false, now()));
+      await notReached(runId, owner.agentId, owner.dispatchedAt, { round: false, reminded: false });
     }
     await advance(runId, depth + 1);
     return;
@@ -9424,8 +9522,24 @@ async function moveAlong(runId, depth) {
     for (const member of taken.run.members.filter((entry) => entry.state === "working")) {
       const sent2 = await sendWhenIdle(member.agentId, promptsFor(taken.run.language).teamRoundPrompt(taken.run, member.readSeq)).catch(() => false);
       if (sent2) continue;
-      console.error(`[ensemble] run ${runId}: could not start round ${taken.run.round} for ${member.title}`);
-      await store.mutate(runId, (current) => finishMember(current, member.agentId, "failed", `(could not start round ${current.round}: the agent was not idle or is gone)`, now()));
+      await notReached(runId, member.agentId, member.dispatchedAt, { round: true, reminded: false });
+    }
+    await advance(runId, depth + 1);
+    return;
+  }
+  if (taken.kind === "remind") {
+    const prompts = promptsFor(taken.run.language);
+    for (const entry of taken.owed) {
+      const member = memberOf(taken.run, entry.agentId);
+      const tasks = entry.taskIds.map((id) => taskOf(taken.run, id)).filter((task) => !!task);
+      if (!member || !entry.round && !tasks.length) continue;
+      const text2 = entry.round ? prompts.teamRoundPrompt(taken.run, member.readSeq) : prompts.taskReminderPrompt(taken.run, tasks);
+      const sent2 = await sendWhenIdle(entry.agentId, text2).catch(() => false);
+      if (sent2) {
+        await store.log(runId, entry.round ? [] : tasks.map((task) => ({ component: "tasks", action: "notify", direction: "out", from: "plugin", to: [entry.agentId], subject: task.id, note: "" })));
+        continue;
+      }
+      await notReached(runId, entry.agentId, entry.dispatchedAt, { round: entry.round, reminded: !entry.round });
     }
     await advance(runId, depth + 1);
     return;
@@ -9434,6 +9548,20 @@ async function moveAlong(runId, depth) {
   const sent = await sendWhenIdle(run.leadAgentId, promptsFor(run.language).leadNoticePrompt(run), 4).catch(() => false);
   if (!sent) await store.mutate(runId, (current) => current.notifiedRound === taken.round ? { ...current, notifiedRound: taken.previous } : current);
   else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : `batch ${taken.round}`, note: "" }]);
+}
+async function notReached(runId, agentId, dispatchedAt, missed) {
+  const run = store.get(runId);
+  const alive = await agentAlive(agentId, run ? store.lead(run.leadAgentId)?.workspaceId ?? null : null).catch(() => false);
+  if (!alive) console.error(`[ensemble] run ${runId}: ${agentId} is gone; its work goes back to the board`);
+  await store.mutate(runId, (current) => {
+    const member = memberOf(current, agentId);
+    if (!member || member.dispatchedAt !== dispatchedAt || member.state !== "working") return current;
+    if (!alive) return finishMember(current, agentId, "failed", "(the member's agent stopped or its terminal was closed)", now());
+    const patch = {};
+    if (missed.round) patch.roundOwed = current.round;
+    if (missed.reminded) patch.reminders = Math.max(0, member.reminders - 1);
+    return Object.keys(patch).length ? updateMember(current, agentId, patch, now()) : current;
+  });
 }
 var DISPATCH_MARGIN_MS = 3e3;
 async function finishIfCurrent(runId, seen, endedAt, outcome, message) {
@@ -9807,11 +9935,17 @@ function buildTools(lang) {
   };
   const planText = (tasks) => tasks.map((task, index) => `${index + 1}. ${task.title} (${task.role ?? tr("anyone", "\u4EFB\u4F55\u4EBA")})${task.after?.length ? ` \xB7 ${tr("after", "\u7B49\u5F85")} ${task.after.join(", ")}` : ""}${task.files?.length ? ` \xB7 ${tr("files", "\u6587\u4EF6")}: ${task.files.join(", ")}` : ""}${task.detail ? `
    ${task.detail}` : ""}`);
+  const leadReadsOne = `${L.board} '{"task":"T1"}'`;
+  const memberReadsOne = `${MEMBER_TOOLS.read} '{"task":"T1"}'`;
+  const oneTask = (run, id) => {
+    const task = taskOf(run, id);
+    return task ? ok(taskDetail(run, task, lang)) : fail(tr(`There is no task ${id}. Tasks: ${run.tasks.map((entry) => entry.id).join(", ") || "none"}.`, `\u6CA1\u6709\u4EFB\u52A1 ${id}\u3002\u73B0\u6709\u4EFB\u52A1\uFF1A${run.tasks.map((entry) => entry.id).join(", ") || "\u65E0"}\u3002`));
+  };
   const resultsText = (run) => {
     if (run.mode === "team") {
       const unread = run.posts.filter((post) => post.seq > run.leadReadSeq).length;
       const page = boardPage(run, run.leadReadSeq, BOARD_LIMIT);
-      return { text: [runSummary(run), "", tr(`Board since your last read (${unread} posts):`, `\u4F60\u4E0A\u6B21\u8BFB\u53D6\u540E\u7684\u9ED1\u677F\uFF08${unread} \u6761\uFF09\uFF1A`), page.text, page.more ? tr(`Read the rest with ${L.board}.`, `\u5176\u4F59\u5185\u5BB9\u7528 ${L.board} \u8BFB\u53D6\u3002`) : ""].filter(Boolean).join("\n"), readSeq: page.lastSeq };
+      return { text: [runSummary(run, leadReadsOne), "", tr(`Board since your last read (${unread} posts):`, `\u4F60\u4E0A\u6B21\u8BFB\u53D6\u540E\u7684\u9ED1\u677F\uFF08${unread} \u6761\uFF09\uFF1A`), page.text, page.more ? tr(`Read the rest with ${L.board}.`, `\u5176\u4F59\u5185\u5BB9\u7528 ${L.board} \u8BFB\u53D6\u3002`) : ""].filter(Boolean).join("\n"), readSeq: page.lastSeq };
     }
     const state = (member) => zh ? { working: "\u8FDB\u884C\u4E2D", done: "\u5DF2\u5B8C\u6210", attention: "\u9700\u5904\u7406", failed: "\u5931\u8D25" }[member.state] : member.state;
     const members2 = run.members.map((member) => [`## ${memberName(member, zh)}: ${state(member)}`, member.state === "working" || member.state === "attention" ? tr("(no result yet)", "\uFF08\u8FD8\u6CA1\u6709\u7ED3\u679C\uFF09") : member.result ?? tr("(finished without a final reply)", "\uFF08\u7ED3\u675F\u65F6\u6CA1\u6709\u6700\u7EC8\u56DE\u590D\uFF09")].join("\n"));
@@ -9989,7 +10123,7 @@ ${task}` : task), lang);
     detail: string2().optional().describe(tr("What done means for this task", "\u8FD9\u4E2A\u4EFB\u52A1\u600E\u6837\u7B97\u5B8C\u6210")),
     role: string2().optional().describe(tr("The role that should do it: a fixed or formed role, or a new job name such as tester (with candidate); omit for anyone", "\u5E94\u8BE5\u7531\u54EA\u4E2A\u89D2\u8272\u505A\uFF1A\u56FA\u5B9A\u89D2\u8272\u3001\u4F60\u5EFA\u7684\u89D2\u8272\uFF0C\u6216\u65B0\u7684\u5C97\u4F4D\u540D\uFF08\u4F8B\u5982 tester\uFF0C\u540C\u65F6\u586B candidate\uFF09\uFF1B\u4E0D\u586B\u8868\u793A\u4EFB\u4F55\u4EBA")),
     candidate: string2().optional().describe(tr("For a new job name in role: the candidate that does it; the role is formed on it for this session", "role \u662F\u65B0\u5C97\u4F4D\u540D\u65F6\u586B\uFF1A\u7531\u54EA\u4E2A\u5019\u9009\u6210\u5458\u6765\u505A\uFF1B\u4F1A\u5728\u5B83\u4E0A\u9762\u4E3A\u672C\u4F1A\u8BDD\u5EFA\u597D\u8FD9\u4E2A\u89D2\u8272")),
-    after: array(number2().int().min(1)).optional().describe(tr("Positions (1-based) of earlier tasks in this list it waits for", "\u5B83\u8981\u7B49\u5F85\u7684\u3001\u672C\u5217\u8868\u4E2D\u6392\u5728\u524D\u9762\u7684\u4EFB\u52A1\u5E8F\u53F7\uFF08\u4ECE 1 \u5F00\u59CB\uFF09")),
+    after: array(union([number2().int().min(1), string2().min(1)])).optional().describe(tr("Earlier tasks in this list it waits for: by position (1 is the first task) or by id (the first task becomes T1)", "\u5B83\u8981\u7B49\u5F85\u7684\u3001\u672C\u5217\u8868\u4E2D\u6392\u5728\u524D\u9762\u7684\u4EFB\u52A1\uFF1A\u5199\u5E8F\u53F7\uFF081 \u8868\u793A\u7B2C\u4E00\u4E2A\u4EFB\u52A1\uFF09\u6216\u4EFB\u52A1\u7F16\u53F7\uFF08\u7B2C\u4E00\u4E2A\u4EFB\u52A1\u4F1A\u6210\u4E3A T1\uFF09")),
     files: array(string2()).optional().describe(tr("Paths it will change; claimed for its owner while it works", "\u5B83\u4F1A\u6539\u52A8\u7684\u8DEF\u5F84\uFF1B\u8D1F\u8D23\u4EBA\u5DE5\u4F5C\u671F\u95F4\u4F1A\u88AB\u8BA4\u9886"))
   });
   const briefTool = defineTool({
@@ -10098,7 +10232,7 @@ ${check.errors.map((error2) => `- ${error2}`).join("\n")}`);
         tr(`Team run ${run.id} "${run.title}" started, ${run.rounds} round${run.rounds === 1 ? "" : "s"}${run.planApproval ? ", plans need your approval" : ""}. The brief is post #1 on the board.`, `\u56E2\u961F\u8FD0\u884C ${run.id}\u300C${run.title}\u300D\u5DF2\u542F\u52A8\uFF0C\u5171 ${run.rounds} \u8F6E${run.planApproval ? "\uFF0C\u8BA1\u5212\u9700\u8981\u4F60\u5BA1\u6279" : ""}\u3002\u7B80\u62A5\u662F\u9ED1\u677F\u4E0A\u7684\u7B2C 1 \u6761\u5E16\u5B50\u3002`),
         ...lines,
         "",
-        taskBoardText(run, lang),
+        taskBoardText(run, lang, leadReadsOne),
         "",
         tr("End your turn now. The plugin hands open tasks to idle members, starts members for roles with work, runs the review round by itself, and messages you when a plan waits for you, a member writes to you or needs the user, and when the run has finished.", "\u73B0\u5728\u7ED3\u675F\u4F60\u7684\u56DE\u5408\u3002\u63D2\u4EF6\u4F1A\u628A\u5F85\u529E\u4EFB\u52A1\u6D3E\u7ED9\u7A7A\u95F2\u6210\u5458\u3001\u4E3A\u6709\u4EFB\u52A1\u4F46\u6CA1\u6709\u6210\u5458\u7684\u89D2\u8272\u542F\u52A8\u6210\u5458\u3001\u81EA\u52A8\u8FDB\u884C\u4E92\u8BC4\u8F6E\uFF1B\u6709\u8BA1\u5212\u7B49\u4F60\u5BA1\u6279\u3001\u6709\u6210\u5458\u7ED9\u4F60\u53D1\u6D88\u606F\u6216\u9700\u8981\u7528\u6237\u5904\u7406\u3001\u8FD0\u884C\u7ED3\u675F\u65F6\uFF0C\u63D2\u4EF6\u4F1A\u7ED9\u4F60\u53D1\u6D88\u606F\u3002")
       ].join("\n"), { runId: run.id, members: run.members.map(({ role, agentId, title }) => ({ role, agentId, title })) });
@@ -10117,7 +10251,7 @@ ${check.errors.map((error2) => `- ${error2}`).join("\n")}`);
         detail: string2().optional(),
         role: string2().optional().describe(tr("The role that should do it: a fixed or formed role, or a new job name such as tester (with candidate); omit for anyone", "\u5E94\u8BE5\u7531\u54EA\u4E2A\u89D2\u8272\u505A\uFF1A\u56FA\u5B9A\u89D2\u8272\u3001\u4F60\u5EFA\u7684\u89D2\u8272\uFF0C\u6216\u65B0\u7684\u5C97\u4F4D\u540D\uFF08\u4F8B\u5982 tester\uFF0C\u540C\u65F6\u586B candidate\uFF09\uFF1B\u4E0D\u586B\u8868\u793A\u4EFB\u4F55\u4EBA")),
         candidate: string2().optional().describe(tr("For a new job name in role: the candidate that does it; the role is formed on it for this session", "role \u662F\u65B0\u5C97\u4F4D\u540D\u65F6\u586B\uFF1A\u7531\u54EA\u4E2A\u5019\u9009\u6210\u5458\u6765\u505A\uFF1B\u4F1A\u5728\u5B83\u4E0A\u9762\u4E3A\u672C\u4F1A\u8BDD\u5EFA\u597D\u8FD9\u4E2A\u89D2\u8272")),
-        after: array(string2()).optional().describe(tr("Ids of tasks it waits for, such as T2", "\u5B83\u8981\u7B49\u5F85\u7684\u4EFB\u52A1\u7F16\u53F7\uFF0C\u4F8B\u5982 T2")),
+        after: array(union([number2().int().min(1), string2().min(1)])).optional().describe(tr("Tasks it waits for: ids such as T2 (a bare 2 is T2), or the position of an earlier task in this add list, counted from 1", "\u5B83\u8981\u7B49\u5F85\u7684\u4EFB\u52A1\uFF1A\u4EFB\u52A1\u7F16\u53F7\uFF0C\u4F8B\u5982 T2\uFF08\u53EA\u5199 2 \u4E5F\u8868\u793A T2\uFF09\uFF0C\u6216\u672C\u6B21 add \u5217\u8868\u4E2D\u6392\u5728\u5B83\u524D\u9762\u7684\u4EFB\u52A1\u7684\u5E8F\u53F7\uFF08\u4ECE 1 \u5F00\u59CB\uFF09")),
         files: array(string2()).optional()
       })).optional(),
       update: array(object({
@@ -10127,7 +10261,7 @@ ${check.errors.map((error2) => `- ${error2}`).join("\n")}`);
         role: string2().nullable().optional().describe(tr("Reassign to a role, or null for anyone", "\u6539\u6D3E\u7ED9\u67D0\u4E2A\u89D2\u8272\uFF0Cnull \u8868\u793A\u4EFB\u4F55\u4EBA")),
         candidate: string2().optional().describe(tr("For a new job name in role: the candidate that does it; the role is formed on it for this session", "role \u662F\u65B0\u5C97\u4F4D\u540D\u65F6\u586B\uFF1A\u7531\u54EA\u4E2A\u5019\u9009\u6210\u5458\u6765\u505A\uFF1B\u4F1A\u5728\u5B83\u4E0A\u9762\u4E3A\u672C\u4F1A\u8BDD\u5EFA\u597D\u8FD9\u4E2A\u89D2\u8272")),
         state: _enum(["todo", "dropped"]).optional().describe(tr("todo reopens (a done task needs feedback); dropped cancels", "todo \u91CD\u65B0\u6253\u5F00\uFF08\u5DF2\u5B8C\u6210\u7684\u4EFB\u52A1\u9700\u8981 feedback\uFF09\uFF1Bdropped \u53D6\u6D88")),
-        after: array(string2()).optional(),
+        after: array(union([number2().int().min(1), string2().min(1)])).optional().describe(tr("Ids of earlier tasks it waits for, such as T2 (2 means T2)", "\u5B83\u8981\u7B49\u5F85\u7684\u3001\u6392\u5728\u5B83\u524D\u9762\u7684\u4EFB\u52A1\u7F16\u53F7\uFF0C\u4F8B\u5982 T2\uFF08\u5199 2 \u4E5F\u8868\u793A T2\uFF09")),
         feedback: string2().optional().describe(tr("Why it is reopened or reassigned; the next owner reads it", "\u4E3A\u4EC0\u4E48\u91CD\u65B0\u6253\u5F00\u6216\u6539\u6D3E\uFF1B\u4E0B\u4E00\u4E2A\u8D1F\u8D23\u4EBA\u4F1A\u770B\u5230"))
       })).optional(),
       review: array(object({
@@ -10187,7 +10321,7 @@ ${check.errors.map((error2) => `- ${error2}`).join("\n")}`);
         errors.length ? `${tr("Some changes were not made:", "\u90E8\u5206\u4FEE\u6539\u6CA1\u6709\u5B8C\u6210\uFF1A")}
 ${errors.map((error2) => `- ${error2}`).join("\n")}
 ` : tr("Done.", "\u5DF2\u5B8C\u6210\u3002"),
-        taskBoardText(latest, lang),
+        taskBoardText(latest, lang, leadReadsOne),
         "",
         tr("End your turn; the plugin messages you when the members have reported.", "\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF1B\u6210\u5458\u6C47\u62A5\u540E\u63D2\u4EF6\u4F1A\u7ED9\u4F60\u53D1\u6D88\u606F\u3002")
       ].join("\n")));
@@ -10302,7 +10436,9 @@ ${message}` : message)).catch(() => false);
       const { text: text2, readSeq } = resultsText(run);
       await store.mutate(run.id, (current) => ({ ...markCollected(current, now(), readSeq), notifiedRound: final ? Math.max(current.notifiedRound, current.round) : current.notifiedRound }));
       const endTurn = tr("End your turn now; the plugin messages you when the run needs you.", "\u73B0\u5728\u7ED3\u675F\u4F60\u7684\u56DE\u5408\uFF1B\u8FD0\u884C\u9700\u8981\u4F60\u65F6\u63D2\u4EF6\u4F1A\u7ED9\u4F60\u53D1\u6D88\u606F\u3002");
-      const head = final ? run.mode === "team" ? tr("The team run has finished. Check the done tasks against the brief's acceptance criteria, send back what misses them, and report to the user.", "\u56E2\u961F\u8FD0\u884C\u5DF2\u7ED3\u675F\u3002\u8BF7\u5BF9\u7167\u7B80\u62A5\u7684\u9A8C\u6536\u6807\u51C6\u68C0\u67E5\u5DF2\u5B8C\u6210\u7684\u4EFB\u52A1\uFF0C\u628A\u4E0D\u8FBE\u6807\u7684\u6253\u56DE\uFF0C\u7136\u540E\u5411\u7528\u6237\u6C47\u62A5\u3002") : tr("Every member has finished.", "\u6240\u6709\u6210\u5458\u90FD\u5DF2\u5B8C\u6210\u3002") : pendingPlans(run).length ? tr(`Plans wait for your approval: review them with ${L.tasks}, then end your turn.`, `\u6709\u8BA1\u5212\u7B49\u4F60\u5BA1\u6279\uFF1A\u7528 ${L.tasks} \u5BA1\u6279\uFF0C\u7136\u540E\u7ED3\u675F\u4F60\u7684\u56DE\u5408\u3002`) : run.members.some((member) => member.state === "attention") ? tr(`A member needs the user (a permission prompt or an error): tell the user which one. ${endTurn}`, `\u6709\u6210\u5458\u9700\u8981\u7528\u6237\u5904\u7406\uFF08\u6743\u9650\u8BF7\u6C42\u6216\u51FA\u9519\uFF09\uFF1A\u544A\u8BC9\u7528\u6237\u662F\u54EA\u4E00\u4E2A\u3002${endTurn}`) : tr(`Members are still working. ${endTurn}`, `\u6210\u5458\u8FD8\u5728\u5DE5\u4F5C\u3002${endTurn}`);
+      const stalled = promptsFor(lang).stalledLine(run);
+      const head = final ? run.mode === "team" ? tr("The team run has finished. Check the done tasks against the brief's acceptance criteria, send back what misses them, and report to the user.", "\u56E2\u961F\u8FD0\u884C\u5DF2\u7ED3\u675F\u3002\u8BF7\u5BF9\u7167\u7B80\u62A5\u7684\u9A8C\u6536\u6807\u51C6\u68C0\u67E5\u5DF2\u5B8C\u6210\u7684\u4EFB\u52A1\uFF0C\u628A\u4E0D\u8FBE\u6807\u7684\u6253\u56DE\uFF0C\u7136\u540E\u5411\u7528\u6237\u6C47\u62A5\u3002") + (stalled ? `
+${stalled}` : "") : tr("Every member has finished.", "\u6240\u6709\u6210\u5458\u90FD\u5DF2\u5B8C\u6210\u3002") : pendingPlans(run).length ? tr(`Plans wait for your approval: review them with ${L.tasks}, then end your turn.`, `\u6709\u8BA1\u5212\u7B49\u4F60\u5BA1\u6279\uFF1A\u7528 ${L.tasks} \u5BA1\u6279\uFF0C\u7136\u540E\u7ED3\u675F\u4F60\u7684\u56DE\u5408\u3002`) : run.members.some((member) => member.state === "attention") ? tr(`A member needs the user (a permission prompt or an error): tell the user which one. ${endTurn}`, `\u6709\u6210\u5458\u9700\u8981\u7528\u6237\u5904\u7406\uFF08\u6743\u9650\u8BF7\u6C42\u6216\u51FA\u9519\uFF09\uFF1A\u544A\u8BC9\u7528\u6237\u662F\u54EA\u4E00\u4E2A\u3002${endTurn}`) : tr(`Members are still working. ${endTurn}`, `\u6210\u5458\u8FD8\u5728\u5DE5\u4F5C\u3002${endTurn}`);
       return leadMail(agent.id, ok(`${head}
 
 ${text2}`, { runId: run.id, final, members: run.members.map(({ role, title, state }) => ({ role, title, state })) }));
@@ -10311,15 +10447,19 @@ ${text2}`, { runId: run.id, final, members: run.members.map(({ role, title, stat
   const boardTool = defineTool({
     name: L.board,
     title: tr("Read the team board", "\u8BFB\u53D6\u56E2\u961F\u9ED1\u677F"),
-    description: tr("Team mode: read the shared board of the current team run: the task board, the brief and every member's posts.", "\u56E2\u961F\u6A21\u5F0F\uFF1A\u8BFB\u53D6\u5F53\u524D\u56E2\u961F\u8FD0\u884C\u7684\u5171\u4EAB\u9ED1\u677F\uFF1A\u4EFB\u52A1\u677F\u3001\u9700\u6C42\u7B80\u62A5\u548C\u6BCF\u4E2A\u6210\u5458\u7684\u5E16\u5B50\u3002"),
-    input: object({ since: number2().int().min(0).optional().describe(tr("Only posts after this number", "\u53EA\u8BFB\u53D6\u8FD9\u4E2A\u7F16\u53F7\u4E4B\u540E\u7684\u5E16\u5B50")) }),
-    async execute({ since }, { agent }) {
+    description: tr("Team mode: read the shared board of the current team run: the task board, the brief and every member's posts. With task, one task in full: its detail, whole result, plan and feedback.", "\u56E2\u961F\u6A21\u5F0F\uFF1A\u8BFB\u53D6\u5F53\u524D\u56E2\u961F\u8FD0\u884C\u7684\u5171\u4EAB\u9ED1\u677F\uFF1A\u4EFB\u52A1\u677F\u3001\u9700\u6C42\u7B80\u62A5\u548C\u6BCF\u4E2A\u6210\u5458\u7684\u5E16\u5B50\u3002\u7ED9\u51FA task \u65F6\u8BFB\u53D6\u5355\u4E2A\u4EFB\u52A1\u7684\u5168\u6587\uFF1A\u8BF4\u660E\u3001\u5B8C\u6574\u7ED3\u679C\u3001\u8BA1\u5212\u548C\u6253\u56DE\u610F\u89C1\u3002"),
+    input: object({
+      since: number2().int().min(0).optional().describe(tr("Only posts after this number", "\u53EA\u8BFB\u53D6\u8FD9\u4E2A\u7F16\u53F7\u4E4B\u540E\u7684\u5E16\u5B50")),
+      task: string2().min(1).optional().describe(tr("A task id such as T1: show that task in full instead of the board", "\u4EFB\u52A1\u7F16\u53F7\uFF0C\u4F8B\u5982 T1\uFF1A\u53EA\u663E\u793A\u8FD9\u4E2A\u4EFB\u52A1\u7684\u5168\u6587\uFF0C\u4E0D\u663E\u793A\u9ED1\u677F"))
+    }),
+    async execute({ since, task }, { agent }) {
       await leadContext(agent);
       const run = leadTeamRun(agent.id);
       if (!run) return fail(tr("There is no team run.", "\u6CA1\u6709\u56E2\u961F\u8FD0\u884C\u3002"));
+      if (task) return leadMail(agent.id, oneTask(run, task));
       const page = boardPage(run, since ?? 0, BOARD_LIMIT);
       await store.mutate(run.id, (current) => ({ ...current, leadReadSeq: Math.max(current.leadReadSeq, page.lastSeq) }));
-      return leadMail(agent.id, ok(`${runSummary(run)}
+      return leadMail(agent.id, ok(`${runSummary(run, leadReadsOne)}
 
 ${page.text}`));
     }
@@ -10372,23 +10512,27 @@ ${page.text}`));
   const readTool = defineTool({
     name: MEMBER_TOOLS.read,
     title: tr("Read the team board", "\u8BFB\u53D6\u56E2\u961F\u9ED1\u677F"),
-    description: tr("Read your team run's shared board: the brief the user agreed, the task board, claimed files and every member's posts.", "\u8BFB\u53D6\u4F60\u6240\u5728\u56E2\u961F\u8FD0\u884C\u7684\u5171\u4EAB\u9ED1\u677F\uFF1A\u7528\u6237\u786E\u8BA4\u7684\u9700\u6C42\u7B80\u62A5\u3001\u4EFB\u52A1\u677F\u3001\u5DF2\u8BA4\u9886\u7684\u6587\u4EF6\u548C\u6BCF\u4E2A\u6210\u5458\u7684\u5E16\u5B50\u3002"),
-    input: object({ since: number2().int().min(0).optional().describe(tr("Only posts after this number; all posts and the brief when omitted", "\u53EA\u8BFB\u53D6\u8FD9\u4E2A\u7F16\u53F7\u4E4B\u540E\u7684\u5E16\u5B50\uFF1B\u4E0D\u586B\u5219\u8BFB\u53D6\u5168\u90E8\u5E16\u5B50\u548C\u7B80\u62A5")) }),
-    async execute({ since }, { agent }) {
+    description: tr("Read your team run's shared board: the brief the user agreed, the task board, claimed files and every member's posts. With task, one task in full: its detail, whole result, plan and feedback.", "\u8BFB\u53D6\u4F60\u6240\u5728\u56E2\u961F\u8FD0\u884C\u7684\u5171\u4EAB\u9ED1\u677F\uFF1A\u7528\u6237\u786E\u8BA4\u7684\u9700\u6C42\u7B80\u62A5\u3001\u4EFB\u52A1\u677F\u3001\u5DF2\u8BA4\u9886\u7684\u6587\u4EF6\u548C\u6BCF\u4E2A\u6210\u5458\u7684\u5E16\u5B50\u3002\u7ED9\u51FA task \u65F6\u8BFB\u53D6\u5355\u4E2A\u4EFB\u52A1\u7684\u5168\u6587\uFF1A\u8BF4\u660E\u3001\u5B8C\u6574\u7ED3\u679C\u3001\u8BA1\u5212\u548C\u6253\u56DE\u610F\u89C1\u3002"),
+    input: object({
+      since: number2().int().min(0).optional().describe(tr("Only posts after this number; all posts and the brief when omitted", "\u53EA\u8BFB\u53D6\u8FD9\u4E2A\u7F16\u53F7\u4E4B\u540E\u7684\u5E16\u5B50\uFF1B\u4E0D\u586B\u5219\u8BFB\u53D6\u5168\u90E8\u5E16\u5B50\u548C\u7B80\u62A5")),
+      task: string2().min(1).optional().describe(tr("A task id such as T1: show that task in full instead of the board", "\u4EFB\u52A1\u7F16\u53F7\uFF0C\u4F8B\u5982 T1\uFF1A\u53EA\u663E\u793A\u8FD9\u4E2A\u4EFB\u52A1\u7684\u5168\u6587\uFF0C\u4E0D\u663E\u793A\u9ED1\u677F"))
+    }),
+    async execute({ since, task }, { agent }) {
       await store.load();
       const found = await memberTeamRun(agent.id);
       if (!found) return fail(notInTeam);
       const { run, member } = found;
+      if (task) return withMail(run.id, agent.id, oneTask(run, task));
       const claims = run.claims.length ? `
 
 ${tr("Claimed paths", "\u5DF2\u8BA4\u9886\u7684\u8DEF\u5F84")}: ${run.claims.map((claim2) => `${claim2.path || "."} (${claim2.role})`).join(", ")}` : "";
       const page = boardPage(run, since ?? 0, BOARD_LIMIT);
-      const ready = run.tasks.filter((task) => taskReady(run, task) && mayTake(member, task)).map((task) => task.id);
+      const ready = run.tasks.filter((task2) => taskReady(run, task2) && mayTake(member, task2)).map((task2) => task2.id);
       await store.mutate(run.id, (current) => markInbox(updateMember(current, agent.id, { readSeq: Math.max(memberOf(current, agent.id)?.readSeq ?? 0, page.lastSeq) }, now()), agent.id, page.lastSeq, now()));
       return withMail(run.id, agent.id, ok([
         tr(`Team run ${run.id}, round ${run.round} of ${run.rounds}. You are ${key(member.title) === key(member.role) ? `the ${member.role} member` : memberName(member)}.`, `\u56E2\u961F\u8FD0\u884C ${run.id}\uFF0C\u7B2C ${run.round}/${run.rounds} \u8F6E\u3002\u4F60\u662F${key(member.title) === key(member.role) ? ` ${member.role} \u89D2\u8272\u7684\u6210\u5458` : ` ${memberName(member, true)}`}\u3002`) + (member.retired ? tr(" You were replaced in this run: take no more tasks.", "\u4F60\u5728\u8FD9\u6B21\u8FD0\u884C\u4E2D\u5DF2\u88AB\u66FF\u6362\uFF1A\u4E0D\u8981\u518D\u9886\u53D6\u4EFB\u52A1\u3002") : ""),
         "",
-        taskBoardText(run, lang),
+        taskBoardText(run, lang, memberReadsOne),
         ready.length ? tr(`Ready for you: ${ready.join(", ")}.`, `\u4F60\u53EF\u4EE5\u9886\u53D6\uFF1A${ready.join(", ")}\u3002`) : tr("No task is ready for you.", "\u73B0\u5728\u6CA1\u6709\u4F60\u53EF\u4EE5\u9886\u53D6\u7684\u4EFB\u52A1\u3002"),
         "",
         page.text + claims
@@ -10482,11 +10626,11 @@ ${tr("Claimed paths", "\u5DF2\u8BA4\u9886\u7684\u8DEF\u5F84")}: ${run.claims.map
     name: MEMBER_TOOLS.task,
     title: tr("Work with the task board", "\u64CD\u4F5C\u4EFB\u52A1\u677F"),
     description: tr(
-      `Your team run's task board. action "claim": take a ready task (the given id, or the next ready one for you); "done": finish your task with a result (what you changed and how you checked it); "release": put your task back; "add": add a task for work you found (title, detail, role, after, files); "plan": submit your plan for a task when the run needs plan approval; "reject": send another member's done task back to its role with a reason (review).`,
-      '\u4F60\u6240\u5728\u56E2\u961F\u8FD0\u884C\u7684\u4EFB\u52A1\u677F\u3002action "claim"\uFF1A\u9886\u53D6\u4E00\u4E2A\u53EF\u505A\u7684\u4EFB\u52A1\uFF08\u6307\u5B9A id\uFF0C\u6216\u9886\u53D6\u4E0B\u4E00\u4E2A\u9002\u5408\u4F60\u7684\uFF09\uFF1B"done"\uFF1A\u5E26 result \u5B8C\u6210\u4F60\u7684\u4EFB\u52A1\uFF08\u6539\u4E86\u4EC0\u4E48\u3001\u600E\u4E48\u9A8C\u8BC1\u7684\uFF09\uFF1B"release"\uFF1A\u628A\u4EFB\u52A1\u653E\u56DE\u4EFB\u52A1\u677F\uFF1B"add"\uFF1A\u4E3A\u4F60\u53D1\u73B0\u7684\u5DE5\u4F5C\u65B0\u589E\u4EFB\u52A1\uFF08title\u3001detail\u3001role\u3001after\u3001files\uFF09\uFF1B"plan"\uFF1A\u9700\u8981\u8BA1\u5212\u5BA1\u6279\u65F6\u63D0\u4EA4\u4EFB\u52A1\u8BA1\u5212\uFF1B"reject"\uFF1A\u5E26\u7406\u7531\u628A\u522B\u7684\u6210\u5458\u5DF2\u5B8C\u6210\u7684\u4EFB\u52A1\u6253\u56DE\u7ED9\u539F\u89D2\u8272\uFF08\u8BC4\u5BA1\uFF09\u3002'
+      `Your team run's task board. action "claim": take a ready task (the given id, or the next ready one for you); "done": finish your task with a result (what you changed and how you checked it); "release": put your task back; "add": add a task for work you found (title, detail, role, after, files); "plan": submit your plan for a task when the run needs plan approval; "reject": send another member's done task back to its role with a reason (review); "show": one task in full (id), with its whole result.`,
+      '\u4F60\u6240\u5728\u56E2\u961F\u8FD0\u884C\u7684\u4EFB\u52A1\u677F\u3002action "claim"\uFF1A\u9886\u53D6\u4E00\u4E2A\u53EF\u505A\u7684\u4EFB\u52A1\uFF08\u6307\u5B9A id\uFF0C\u6216\u9886\u53D6\u4E0B\u4E00\u4E2A\u9002\u5408\u4F60\u7684\uFF09\uFF1B"done"\uFF1A\u5E26 result \u5B8C\u6210\u4F60\u7684\u4EFB\u52A1\uFF08\u6539\u4E86\u4EC0\u4E48\u3001\u600E\u4E48\u9A8C\u8BC1\u7684\uFF09\uFF1B"release"\uFF1A\u628A\u4EFB\u52A1\u653E\u56DE\u4EFB\u52A1\u677F\uFF1B"add"\uFF1A\u4E3A\u4F60\u53D1\u73B0\u7684\u5DE5\u4F5C\u65B0\u589E\u4EFB\u52A1\uFF08title\u3001detail\u3001role\u3001after\u3001files\uFF09\uFF1B"plan"\uFF1A\u9700\u8981\u8BA1\u5212\u5BA1\u6279\u65F6\u63D0\u4EA4\u4EFB\u52A1\u8BA1\u5212\uFF1B"reject"\uFF1A\u5E26\u7406\u7531\u628A\u522B\u7684\u6210\u5458\u5DF2\u5B8C\u6210\u7684\u4EFB\u52A1\u6253\u56DE\u7ED9\u539F\u89D2\u8272\uFF08\u8BC4\u5BA1\uFF09\uFF1B"show"\uFF1A\u67E5\u770B\u5355\u4E2A\u4EFB\u52A1\u7684\u5168\u6587\uFF08id\uFF09\uFF0C\u5305\u62EC\u5B8C\u6574\u7ED3\u679C\u3002'
     ),
     input: object({
-      action: _enum(["claim", "done", "release", "add", "plan", "reject"]),
+      action: _enum(["claim", "done", "release", "add", "plan", "reject", "show"]),
       id: string2().optional().describe(tr("The task, such as T3", "\u4EFB\u52A1\u7F16\u53F7\uFF0C\u4F8B\u5982 T3")),
       result: string2().optional().describe(tr('For "done": what you changed and how you checked it', '"done" \u7528\uFF1A\u6539\u4E86\u4EC0\u4E48\u3001\u600E\u4E48\u9A8C\u8BC1\u7684')),
       text: string2().optional().describe(tr('For "plan": what you will change and how you will check it', '"plan" \u7528\uFF1A\u51C6\u5907\u6539\u4EC0\u4E48\u3001\u600E\u4E48\u9A8C\u8BC1')),
@@ -10494,7 +10638,7 @@ ${tr("Claimed paths", "\u5DF2\u8BA4\u9886\u7684\u8DEF\u5F84")}: ${run.claims.map
       title: string2().optional().describe(tr('For "add"', '"add" \u7528')),
       detail: string2().optional().describe(tr('For "add": what done means', '"add" \u7528\uFF1A\u600E\u6837\u7B97\u5B8C\u6210')),
       role: string2().optional().describe(tr('For "add": the role that should do it; omit for anyone', '"add" \u7528\uFF1A\u5E94\u7531\u54EA\u4E2A\u89D2\u8272\u505A\uFF1B\u4E0D\u586B\u8868\u793A\u4EFB\u4F55\u4EBA')),
-      after: array(string2()).optional().describe(tr('For "add": ids of tasks it waits for', '"add" \u7528\uFF1A\u5B83\u8981\u7B49\u5F85\u7684\u4EFB\u52A1\u7F16\u53F7')),
+      after: array(union([number2().int().min(1), string2().min(1)])).optional().describe(tr('For "add": ids of tasks it waits for, such as T2', '"add" \u7528\uFF1A\u5B83\u8981\u7B49\u5F85\u7684\u4EFB\u52A1\u7F16\u53F7\uFF0C\u4F8B\u5982 T2')),
       files: array(string2()).optional().describe(tr('For "add": paths it will change', '"add" \u7528\uFF1A\u5B83\u4F1A\u6539\u52A8\u7684\u8DEF\u5F84'))
     }),
     async execute(input, { agent }) {
@@ -10506,6 +10650,10 @@ ${tr("Claimed paths", "\u5DF2\u8BA4\u9886\u7684\u8DEF\u5F84")}: ${run.claims.map
       const need = (value, what) => value?.trim() ? null : tr(`Give ${what}.`, `\u8BF7\u63D0\u4F9B${what}\u3002`);
       let error2;
       let reply = "";
+      if (input.action === "show") {
+        const missing = need(input.id, tr("the task's id", "\u4EFB\u52A1\u7F16\u53F7"));
+        return withMail(runId, agent.id, missing ? fail(missing) : oneTask(found.run, input.id));
+      }
       if (input.action === "claim") {
         if (member.retired) return withMail(runId, agent.id, fail(tr("You were replaced in this run; take no more tasks. End your turn.", "\u4F60\u5728\u8FD9\u6B21\u8FD0\u884C\u4E2D\u5DF2\u88AB\u66FF\u6362\uFF0C\u4E0D\u8981\u518D\u9886\u53D6\u4EFB\u52A1\u3002\u8BF7\u7ED3\u675F\u672C\u8F6E\u3002")));
         let task;
@@ -10637,14 +10785,25 @@ ${tr("Claimed paths", "\u5DF2\u8BA4\u9886\u7684\u8DEF\u5F84")}: ${run.claims.map
   };
 }
 var TOOLSETS = { en: buildTools("en"), zh: buildTools("zh") };
+function typeOf(spec) {
+  if (!spec) return "any";
+  if (Array.isArray(spec.anyOf)) return spec.anyOf.map(typeOf).join(" | ");
+  if (spec.enum) return spec.enum.map((value) => JSON.stringify(value)).join(" | ");
+  if (spec.type === "array") {
+    const item = typeOf(spec.items);
+    return item.includes(" | ") ? `(${item})[]` : `${item}[]`;
+  }
+  return spec.type ?? "any";
+}
 function fieldsOf(schema) {
+  const lines = (properties, required2, indent) => Object.entries(properties).flatMap(([field, spec]) => {
+    const object2 = spec.type === "array" && spec.items?.properties ? spec.items : spec.type === "object" && spec.properties ? spec : null;
+    const head = `${indent}${field}${required2.includes(field) ? "" : "?"}: ${typeOf(spec)}${spec.description ? `  ${spec.description}` : ""}`;
+    return [head, ...object2 ? lines(object2.properties, object2.required ?? [], `${indent}    `) : []];
+  });
   try {
     const json = toJSONSchema(schema, { unrepresentable: "any", io: "input" });
-    return Object.entries(json.properties ?? {}).map(([field, spec]) => {
-      const type = spec.type === "array" ? `${spec.items?.type === "object" ? "object" : spec.items?.type ?? "any"}[]` : spec.enum ? spec.enum.map((value) => JSON.stringify(value)).join(" | ") : spec.type ?? "any";
-      const items = spec.type === "array" && spec.items?.properties ? ` of { ${Object.keys(spec.items.properties).join(", ")} }` : spec.type === "object" && spec.properties ? ` { ${Object.keys(spec.properties).join(", ")} }` : "";
-      return `  ${field}${json.required?.includes(field) ? "" : "?"}: ${type}${items}${spec.description ? `  ${spec.description}` : ""}`;
-    });
+    return lines(json.properties ?? {}, json.required ?? [], "  ");
   } catch {
     return [];
   }
@@ -10985,7 +11144,7 @@ function pendingView(lead) {
     roles: pending.roles,
     rounds: pending.rounds,
     planApproval: pending.planApproval,
-    tasks: (pending.tasks ?? []).map((task) => ({ title: task.title, detail: task.detail ?? "", role: task.role ?? null, after: task.after ?? [], files: task.files ?? [] })),
+    tasks: (pending.tasks ?? []).map((task) => ({ title: task.title, detail: task.detail ?? "", role: task.role ?? null, after: (task.after ?? []).map(String), files: task.files ?? [] })),
     at: pending.at,
     confirmed: pending.confirmedBy === "panel"
   };

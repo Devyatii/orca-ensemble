@@ -15,6 +15,26 @@ function callerHandle(env) {
   return null;
 }
 
+// src/shared/json.ts
+function jsonInputProblem(text, error) {
+  const message = (error instanceof Error ? error.message : String(error)).replace(/\.$/, "");
+  const at = /at position (\d+)/.exec(message);
+  const lines = [`The input is not valid JSON: ${message}`];
+  if (at) {
+    const position = Math.min(Number(at[1]), text.length);
+    const before = text.slice(0, position);
+    const line = before.split("\n").length;
+    const column = position - before.lastIndexOf("\n");
+    if (!/line \d+ column \d+/.test(message)) lines[0] += ` (line ${line} column ${column})`;
+    const source = text.split("\n")[line - 1] ?? "";
+    const start = Math.max(0, column - 41);
+    lines.push(`  ${source.slice(start, start + 80)}`, `  ${" ".repeat(column - 1 - start)}^`);
+  }
+  lines[0] += ".";
+  lines.push("Check how your shell passed it: inside '\u2026' a single quote ends the argument, and a backslash in a JSON string is written twice (\\\\). Long input is safest on stdin, in a quoted heredoc: <command> - <<'JSON' \u2026 JSON.");
+  return lines.join("\n");
+}
+
 // src/shared/paths.ts
 var import_node_crypto = require("node:crypto");
 function rootKey(pluginRoot2) {
@@ -96,17 +116,24 @@ async function main() {
   const command = args[0] ?? "help";
   const rest = args.slice(1);
   let input = {};
+  let problem = null;
   const parse = (text) => {
     const trimmed = text.trim();
     if (!trimmed) return {};
     try {
       return JSON.parse(trimmed);
-    } catch {
+    } catch (error) {
+      if (command !== "help" && /^[[{]/.test(trimmed)) problem = jsonInputProblem(trimmed, error);
       return command === "help" ? { command: trimmed } : { text: trimmed, message: trimmed, result: trimmed };
     }
   };
   if (rest.length && rest[0] !== "-") input = parse(rest.join(" "));
   else input = parse(await readStdin(rest[0] === "-" ? 3e4 : 400));
+  if (problem) {
+    process.stderr.write(`agent-team ${command}: ${problem}
+`);
+    return 1;
+  }
   const request = {
     command,
     input,

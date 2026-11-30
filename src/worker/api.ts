@@ -95,7 +95,7 @@ function pendingView(lead: LeadSession): PendingBriefView | null {
     roles: pending.roles,
     rounds: pending.rounds,
     planApproval: pending.planApproval,
-    tasks: (pending.tasks ?? []).map((task) => ({ title: task.title, detail: task.detail ?? "", role: task.role ?? null, after: task.after ?? [], files: task.files ?? [] })),
+    tasks: (pending.tasks ?? []).map((task) => ({ title: task.title, detail: task.detail ?? "", role: task.role ?? null, after: (task.after ?? []).map(String), files: task.files ?? [] })),
     at: pending.at,
     confirmed: pending.confirmedBy === "panel",
   };
