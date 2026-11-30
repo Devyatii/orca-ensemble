@@ -1,7 +1,7 @@
 // The plugin's worker: Orca starts it when the plugin is enabled (it has hooks and a status bar item, so it stays up).
-import { realpathSync } from "node:fs";
+import { chmodSync, realpathSync, unlinkSync } from "node:fs";
 import { createServer, type Server } from "node:net";
-import { unlinkSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { toJson } from "../shared/json";
@@ -12,7 +12,9 @@ import type { Caller } from "./caller";
 import type { AppState } from "../shared/views";
 import { OrcaAdapter, type OrcaWorker } from "./adapter";
 import { createApi } from "./api";
-import { handleShim, initCollaboration, noteAgentWorking, onAgentStatus, startSweep } from "./collab";
+import { CLIENT_BIN, handleClient } from "./client";
+import { installClientCommand, removeCurrent, writeCurrent } from "./client-install";
+import { handleShim, initCollaboration, lastMessage, noteAgentWorking, onAgentStatus, startSweep } from "./collab";
 import { onAgentLaunch, onAgentPrompt, type HookDeps } from "./hooks";
 import { Store } from "./store";
 import { teamOfLead } from "./teams";
@@ -137,6 +139,17 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     const result = await api.openReport({ runId: run.id });
     return result.ok ? undefined : result.error;
   });
+  orca.commands.register("ensemble.installCommand", async () => {
+    const zh = locale.startsWith("zh");
+    try {
+      const path = installClientCommand(homedir());
+      return zh
+        ? `已安装 ${path}。其他 agent 或终端可以运行 \`${CLIENT_BIN} help\` 来驱动团队（需要 ~/.local/bin 在 PATH 上，否则用完整路径）。`
+        : `Installed ${path}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`;
+    } catch (error) {
+      return zh ? `安装失败：${String(error)}` : `Could not install the command: ${String(error)}`;
+    }
+  });
   orca.commands.register("ensemble.startHere", async () => {
     await orca.host.call("commands.run", { action: "sidebar.right.toggle" }).catch(() => undefined);
     return locale.startsWith("zh") ? "在右侧「智能体团队」面板里选择团队并开始。也可以在新 agent 的第一条消息开头写 @team。" : "Pick a team in the Ensemble panel on the right and start. You can also begin a new agent's first prompt with @team.";
@@ -144,9 +157,16 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
 
   // ----- The agents' `agent-team` command
   const server = serveShim(socketPath(pluginRoot), (request, caller) => {
+    // `orca-ensemble`, from any shell: the panel's actions, for other agents and people.
+    if (request.client) return handleClient(request, { api, lastReply: lastMessage, send: (id, text) => adapter.send(id, text), state: (id) => adapter.stateOf(id), workspaces: () => adapter.listWorkspaces() });
     if (request.terminalId) noteAgentWorking(request.terminalId);
     return handleShim(request, caller);
   }, (message) => orca.log(message));
+  try {
+    writeCurrent(homedir(), { socket: socketPath(pluginRoot), pluginRoot, node: process.execPath, pid: process.pid });
+  } catch {
+    // `orca-ensemble` still finds this plugin by its own folder.
+  }
   const stopSweep = startSweep();
 
   // Leads whose terminal is gone end; checked now and then, not on every view.
@@ -167,21 +187,18 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     stopSweep();
     clearInterval(liveness);
     server.close();
+    removeCurrent(homedir(), process.pid);
   });
 }
 
 const deactivateHandlers: Array<() => void> = [];
-
-export function deactivate(): void {
-  for (const handler of deactivateHandlers.splice(0)) handler();
-}
 
 /**
  * Serves `agent-team` on a Unix socket. Protocol 1: one JSON request line in, one JSON response out. Protocol 2 (the
  * request says `protocol: 2`): while the request is handled, the worker may send `exec` lines, which the command runs
  * as `orca <args> --json` in its own shell and answers with `exec-result` lines; the reply line ends the connection.
  */
-function serveShim(path: string, handle: (request: ShimRequest, caller: Caller | null) => Promise<{ text: string; isError: boolean }>, log: (message: string) => void): Server {
+function serveShim(path: string, handle: (request: ShimRequest, caller: Caller | null) => Promise<{ text: string; isError: boolean; data?: unknown }>, log: (message: string) => void): Server {
   try {
     unlinkSync(path);
   } catch {
@@ -252,7 +269,7 @@ function serveShim(path: string, handle: (request: ShimRequest, caller: Caller |
                 }),
             }
           : null;
-        const finish = (response: { text: string; isError: boolean }) => {
+        const finish = (response: { text: string; isError: boolean; data?: unknown }) => {
           settleAll(new Error("The request finished."));
           if (!closed) socket.end(JSON.stringify(twoWay ? { kind: "reply", ...response } : response) + "\n");
         };
@@ -262,6 +279,13 @@ function serveShim(path: string, handle: (request: ShimRequest, caller: Caller |
     socket.on("error", () => undefined);
   });
   server.on("error", (error) => log(`agent-team socket: ${String(error)}`));
-  server.listen(path);
+  // Only this user may talk to the plugin: `orca-ensemble` can start agents.
+  server.listen(path, () => {
+    try {
+      chmodSync(path, 0o600);
+    } catch {
+      // The folder's own permissions still apply.
+    }
+  });
   return server;
 }

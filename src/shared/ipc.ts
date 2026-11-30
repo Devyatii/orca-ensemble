@@ -15,11 +15,15 @@ export interface ShimRequest {
    * messages go out as the calling agent. Absent: one request, one reply.
    */
   protocol?: number;
+  /** From `orca-ensemble`, the command other agents and people use from any shell (see worker/client.ts). */
+  client?: boolean;
 }
 
 export interface ShimResponse {
   text: string;
   isError: boolean;
+  /** The same answer as JSON, for `orca-ensemble --json`. */
+  data?: unknown;
 }
 
 /** Worker → command, protocol 2: run `orca <args> --json` in your shell and answer with a `ShimExecResult`. */

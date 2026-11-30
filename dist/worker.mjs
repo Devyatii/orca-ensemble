@@ -6,10 +6,10 @@ var __export = (target, all) => {
 };
 
 // src/worker/main.ts
-import { realpathSync } from "node:fs";
+import { chmodSync as chmodSync2, realpathSync as realpathSync2, unlinkSync as unlinkSync2 } from "node:fs";
 import { createServer } from "node:net";
-import { unlinkSync } from "node:fs";
-import { dirname as dirname3, join as join10 } from "node:path";
+import { homedir as homedir4 } from "node:os";
+import { dirname as dirname4, join as join11 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/shared/json.ts
@@ -425,20 +425,20 @@ var OrcaAdapter = class _OrcaAdapter {
     }
   }
   /** Types text into an agent and submits it, when it is idle; returns whether it went in. */
-  async sendIfIdle(terminalId, text) {
+  async sendIfIdle(terminalId, text2) {
     if (!this.isIdle(terminalId)) return false;
-    return this.send(terminalId, text);
+    return this.send(terminalId, text2);
   }
   /** Types text into an agent's terminal and submits it, wherever the terminal is; a chat gets it as Orca mail. */
-  async send(terminalId, text) {
-    if (isChatHandle(terminalId)) return this.mail(terminalId, text);
+  async send(terminalId, text2) {
+    if (isChatHandle(terminalId)) return this.mail(terminalId, text2);
     try {
-      const result = await this.runCli(["terminal", "send", "--terminal", terminalId, "--text", text, "--enter"], 3e4);
+      const result = await this.runCli(["terminal", "send", "--terminal", terminalId, "--text", text2, "--enter"], 3e4);
       if (result.send.accepted) this.noteWorking(terminalId);
       return result.send.accepted;
     } catch {
       try {
-        const result = await this.orca.host.call("terminal.sendText", { terminalId, text, enter: true });
+        const result = await this.orca.host.call("terminal.sendText", { terminalId, text: text2, enter: true });
         if (result.accepted) this.noteWorking(terminalId);
         return result.accepted;
       } catch {
@@ -516,29 +516,29 @@ var OrcaAdapter = class _OrcaAdapter {
    * Sends text to a chat as Orca mail: an idle chat gets it as its next message, a busy one when its turn ends. Mail
    * needs a terminal as its sender: the workspace's Ensemble terminal. A chat that is gone refuses it.
    */
-  async mail(handle, text) {
-    const home = this.chatHome(handle);
-    if (!home) return false;
-    const subject = (text.replace(/^\[[^\]]*\]\s*/, "").split("\n").find((line) => line.trim()) ?? "Ensemble").trim().slice(0, 80) || "Ensemble";
+  async mail(handle, text2) {
+    const home2 = this.chatHome(handle);
+    if (!home2) return false;
+    const subject = (text2.replace(/^\[[^\]]*\]\s*/, "").split("\n").find((line) => line.trim()) ?? "Ensemble").trim().slice(0, 80) || "Ensemble";
     const lead = this.chatLead(handle);
     if (callerIs(lead)) {
       try {
-        await this.cliAs(lead, ["orchestration", "send", "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text], 3e4);
+        await this.cliAs(lead, ["orchestration", "send", "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text2], 3e4);
         this.noteWorking(handle);
         return true;
       } catch {
       }
     }
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const from = await this.sender(home);
+      const from = await this.sender(home2);
       try {
-        await this.runCli(["orchestration", "send", "--from", from, "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text], 3e4);
+        await this.runCli(["orchestration", "send", "--from", from, "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text2], 3e4);
         this.noteWorking(handle);
         return true;
       } catch (error2) {
         const code = error2.code ?? "";
         if (/sender|terminal_not_found|no_active/i.test(code) && attempt === 0) {
-          this.senders.delete(home);
+          this.senders.delete(home2);
           continue;
         }
         if (/session|not_found|closed/i.test(code)) this.goneChats.add(handle);
@@ -595,8 +595,8 @@ var MAX_TEAM_SIZE = 8;
 var TO_ALL = "all";
 var MAX_ROUNDS = 3;
 var DEFAULT_TEAM_ROUNDS = 2;
-function excerpt(text, max) {
-  const value = (text ?? "").trim();
+function excerpt(text2, max) {
+  const value = (text2 ?? "").trim();
   return value.length <= max ? value : `${value.slice(0, max - 1).trimEnd()}\u2026`;
 }
 function newRunId(random = Math.random) {
@@ -773,10 +773,10 @@ function batchToSummarize(run) {
   const members2 = run.members.filter((member) => owners.has(member.agentId));
   return members2.length && members2.every((member) => !busy(member) && member.collected) ? batch : void 0;
 }
-function summarizeBatch(run, text, now2) {
+function summarizeBatch(run, text2, now2) {
   const batch = batchToSummarize(run);
   if (!batch) return run;
-  return { ...run, updatedAt: now2, batches: run.batches.map((entry) => entry === batch ? { ...entry, summary: excerpt(text, 8e3), summaryAt: now2 } : entry) };
+  return { ...run, updatedAt: now2, batches: run.batches.map((entry) => entry === batch ? { ...entry, summary: excerpt(text2, 8e3), summaryAt: now2 } : entry) };
 }
 function markCollected(run, now2, readSeq) {
   return { ...run, updatedAt: now2, leadReadSeq: Math.max(run.leadReadSeq, readSeq ?? run.posts.at(-1)?.seq ?? 0), members: run.members.map((member) => busy(member) ? member : { ...member, collected: true }) };
@@ -787,8 +787,8 @@ function finishMember(run, agentId, outcome, lastMessage2, now2) {
   let next = updateMember(run, agentId, { state: outcome === "failed" ? "failed" : "done", result: excerpt(lastMessage2, 4e3) || null, collected: false }, now2);
   if (run.mode === "team" && member.doneRound !== run.round) {
     const zh = run.language === "zh";
-    const text = outcome === "failed" ? `${zh ? "\uFF08\u51FA\u9519\u505C\u6B62\uFF09" : "(stopped with an error)"} ${excerpt(lastMessage2, 600)}`.trim() : excerpt(lastMessage2, 1500) || (zh ? "\uFF08\u7ED3\u675F\u65F6\u6CA1\u6709\u6700\u7EC8\u56DE\u590D\uFF09" : "(finished without a final reply)");
-    next = addPost(next, { author: member.role, agentId, kind: "done", text, to: [], files: [] }, now2).run;
+    const text2 = outcome === "failed" ? `${zh ? "\uFF08\u51FA\u9519\u505C\u6B62\uFF09" : "(stopped with an error)"} ${excerpt(lastMessage2, 600)}`.trim() : excerpt(lastMessage2, 1500) || (zh ? "\uFF08\u7ED3\u675F\u65F6\u6CA1\u6709\u6700\u7EC8\u56DE\u590D\uFF09" : "(finished without a final reply)");
+    next = addPost(next, { author: member.role, agentId, kind: "done", text: text2, to: [], files: [] }, now2).run;
   }
   if (run.mode === "delegation") {
     const finished = outcome === "completed";
@@ -975,12 +975,12 @@ function rejectTask(run, id, feedback, now2) {
   const reopened = { ...task, state: "todo", owner: null, ownerTitle: null, plan: null, returnedBy: null, feedback: feedback.trim(), result: `previous attempt: ${excerpt(task.result, 300)}`, updatedAt: now2 };
   return { run: { ...run, updatedAt: now2, tasks: run.tasks.map((entry) => entry.id === task.id ? reopened : entry) }, task: reopened };
 }
-function submitPlan(run, agentId, id, text, now2) {
+function submitPlan(run, agentId, id, text2, now2) {
   if (!run.planApproval) return { run, error: say(run, "This run doesn't need plan approval; go ahead with the task.", "\u8FD9\u6B21\u8FD0\u884C\u4E0D\u9700\u8981\u8BA1\u5212\u5BA1\u6279\uFF0C\u76F4\u63A5\u505A\u4EFB\u52A1\u5373\u53EF\u3002") };
   const task = taskOf(run, id);
   if (!task || task.owner !== agentId || task.state !== "doing") return { run, error: say(run, `${id} is not a task you are working on. Claim it first.`, `${id} \u4E0D\u662F\u4F60\u6B63\u5728\u505A\u7684\u4EFB\u52A1\uFF0C\u8BF7\u5148\u9886\u53D6\u3002`) };
-  if (!text.trim()) return { run, error: say(run, "The plan is empty.", "\u8BA1\u5212\u662F\u7A7A\u7684\u3002") };
-  const planned = { ...task, plan: { text: text.trim(), status: "pending", feedback: "", notified: false, delivered: false }, updatedAt: now2 };
+  if (!text2.trim()) return { run, error: say(run, "The plan is empty.", "\u8BA1\u5212\u662F\u7A7A\u7684\u3002") };
+  const planned = { ...task, plan: { text: text2.trim(), status: "pending", feedback: "", notified: false, delivered: false }, updatedAt: now2 };
   return { run: { ...run, updatedAt: now2, tasks: run.tasks.map((entry) => entry.id === task.id ? planned : entry) }, task: planned };
 }
 function markPlansNotified(run, taskIds, notified, now2) {
@@ -1082,7 +1082,7 @@ var WORDS = {
     mode: { team: "team", delegation: "delegation" },
     colon: ": ",
     comma: ", ",
-    paren: (text) => ` (${text})`
+    paren: (text2) => ` (${text2})`
   },
   zh: {
     taskState: { todo: "\u5F85\u529E", doing: "\u8FDB\u884C\u4E2D", done: "\u5DF2\u5B8C\u6210", dropped: "\u5DF2\u53D6\u6D88" },
@@ -1117,7 +1117,7 @@ var WORDS = {
     mode: { team: "\u56E2\u961F", delegation: "\u59D4\u6D3E" },
     colon: "\uFF1A",
     comma: "\uFF0C",
-    paren: (text) => `\uFF08${text}\uFF09`
+    paren: (text2) => `\uFF08${text2}\uFF09`
   }
 };
 function taskLine(run, task, lang = run.language ?? "en") {
@@ -1188,7 +1188,7 @@ function runSummary(run) {
   const claims = run.claims.length ? [`${w.claims}:`, ...run.claims.map((claim2) => `- ${claim2.role}: ${claim2.path || "."}`)] : [];
   return [head, ...members2.length ? members2 : [`- ${w.noMembers}`], ...claims, run.tasks.length ? taskBoardText(run) : "", run.mode === "team" ? w.board(run.posts.length, run.posts.filter((post) => post.seq > run.leadReadSeq).length) : ""].filter(Boolean).join("\n");
 }
-var squash = (text) => text.toLowerCase().replace(/\s+/g, " ").replace(/^["'“”「」『』]+|["'“”「」『』]+$/g, "").trim();
+var squash = (text2) => text2.toLowerCase().replace(/\s+/g, " ").replace(/^["'“”「」『』]+|["'“”「」『』]+$/g, "").trim();
 function confirmsBrief(conversation, after, quote) {
   const needle = squash(quote);
   if (!needle) return false;
@@ -1196,8 +1196,8 @@ function confirmsBrief(conversation, after, quote) {
   const later = (message) => "at" in position ? message.at !== void 0 && Date.parse(message.at) > Date.parse(position.at) : message.seq > position.seq;
   return conversation.some((message) => {
     if (message.role !== "user" || !later(message) || [PLUGIN_MESSAGE_PREFIX, LEGACY_MESSAGE_PREFIX].some((prefix) => message.text.trimStart().startsWith(prefix))) return false;
-    const text = squash(message.text);
-    return text.includes(needle) && needle.length >= Math.min(text.length, Math.ceil(text.length * 0.4));
+    const text2 = squash(message.text);
+    return text2.includes(needle) && needle.length >= Math.min(text2.length, Math.ceil(text2.length * 0.4));
   });
 }
 
@@ -3694,8 +3694,8 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
   const _normalized = cached(() => normalizeDef(def));
   const memo2 = globalConfig.memoizer;
   const generateFastpass = (shape) => {
-    const normalized = _normalized.value;
-    const syms = normalized.symbolKeys;
+    const normalized2 = _normalized.value;
+    const syms = normalized2.symbolKeys;
     const doc = new Doc(["payload", "ctx"], { shape, inst, memo: memo2, syms });
     const parseStr = (k) => `shape[${k}]._zod.run({ value: input[${k}], issues: [] }, ctx)`;
     const prefixStr = (id, k) => `
@@ -3713,11 +3713,11 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
     doc.write(`const input = payload.value;`);
     const ids = /* @__PURE__ */ Object.create(null);
     let counter = 0;
-    for (const key2 of normalized.allKeys) {
+    for (const key2 of normalized2.allKeys) {
       ids[key2] = `key_${counter++}`;
     }
     doc.write(memo2 ? `const newResult = memo.alloc(inst, payload, {}, ctx);` : `const newResult = {};`);
-    for (const key2 of normalized.allKeys) {
+    for (const key2 of normalized2.allKeys) {
       if (key2 === "__proto__")
         continue;
       const id = ids[key2];
@@ -7580,10 +7580,10 @@ function checkTeam(value) {
   if (result.success) return { ok: true, team: result.data };
   return { ok: false, errors: result.error.issues.map((issue2) => `${issue2.path.join(".") || "team"}: ${issue2.message}`) };
 }
-function parseTeam(text) {
+function parseTeam(text2) {
   let value;
   try {
-    value = JSON.parse(text);
+    value = JSON.parse(text2);
   } catch (error2) {
     return { ok: false, errors: [`team file is not valid JSON: ${error2.message}`] };
   }
@@ -7908,7 +7908,7 @@ __export(prompt_zh_exports, {
 var T2 = LEAD_TOOLS;
 var M2 = MEMBER_TOOLS;
 var LANGUAGE_RULE = "\u8BED\u8A00\uFF1A\u59CB\u7EC8\u7528\u7B80\u4F53\u4E2D\u6587\u56DE\u590D\uFF1B\u9700\u6C42\u7B80\u62A5\u3001\u4EFB\u52A1\u6807\u9898\u548C\u8BF4\u660E\u3001\u8BA1\u5212\u3001\u4EFB\u52A1\u7ED3\u679C\u548C\u9ED1\u677F\u5E16\u5B50\u4E5F\u90FD\u7528\u7B80\u4F53\u4E2D\u6587\u5199\u3002\u4EE3\u7801\u3001\u6587\u4EF6\u540D\u3001\u547D\u4EE4\u53CA\u5176\u53C2\u6570\uFF08\u5305\u62EC JSON \u5B57\u6BB5\u540D\u548C\u53D6\u503C\uFF09\u4FDD\u6301\u539F\u6837\u3002";
-var sentence = (text) => !text.trim() || /[。！？.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}\u3002`;
+var sentence = (text2) => !text2.trim() || /[。！？.!?]$/.test(text2.trim()) ? text2.trim() : `${text2.trim()}\u3002`;
 function teamTable2(team) {
   if (!team.roles.length) return ["\u6CA1\u6709\u56FA\u5B9A\u89D2\u8272\uFF1A\u6309\u4E0B\u9762\u5019\u9009\u6210\u5458\u7684\u63CF\u8FF0\u7ED9\u4ED6\u4EEC\u5206\u914D\u5DE5\u4F5C\u3002"];
   return [
@@ -8251,8 +8251,8 @@ function plannerPrompt(goal, file, language) {
 var MAX_EVENTS = 400;
 var FOLD_MS = 9e4;
 var FOLDED = /* @__PURE__ */ new Set(["read", "deliver"]);
-var clip = (text, max) => {
-  const value = (text ?? "").replace(/\s+/g, " ").trim();
+var clip = (text2, max) => {
+  const value = (text2 ?? "").replace(/\s+/g, " ").trim();
   return value.length <= max ? value : `${value.slice(0, max - 1).trimEnd()}\u2026`;
 };
 var range = (from, to) => to > from + 1 ? `#${from + 1}\u2013#${to}` : `#${to}`;
@@ -8581,9 +8581,9 @@ import { readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join as join3 } from "node:path";
 var actors = new AsyncLocalStorage2();
 var asActor = (actor, work) => actors.run(actor, work);
-async function writeAtomic(file, text) {
+async function writeAtomic(file, text2) {
   const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(temp, text);
+  await writeFile(temp, text2);
   await rename(temp, file);
 }
 var Store = class {
@@ -8806,9 +8806,9 @@ async function claudeTranscript(cwd, sessionId) {
       try {
         const entry = JSON.parse(line);
         if (entry.type !== "user" && entry.type !== "assistant" || entry.isMeta) continue;
-        const text = textOf(entry.message?.content);
-        if (!text) continue;
-        messages.push({ role: entry.type, text, at: entry.timestamp ? Date.parse(entry.timestamp) : 0 });
+        const text2 = textOf(entry.message?.content);
+        if (!text2) continue;
+        messages.push({ role: entry.type, text: text2, at: entry.timestamp ? Date.parse(entry.timestamp) : 0 });
       } catch {
       }
     }
@@ -8826,20 +8826,20 @@ async function claudeTurn(cwd, sessionId) {
       continue;
     }
     let last = null;
-    let text = "";
+    let text2 = "";
     for (const line of raw.split("\n")) {
       if (!line.trim()) continue;
       try {
         const entry = JSON.parse(line);
-        if (entry.type === "user" && !entry.isMeta && textOf(entry.message?.content)) text = "";
+        if (entry.type === "user" && !entry.isMeta && textOf(entry.message?.content)) text2 = "";
         if (entry.type !== "assistant") continue;
         last = { at: entry.timestamp ? Date.parse(entry.timestamp) : 0, stop: entry.message?.stop_reason ?? null };
         const said = textOf(entry.message?.content);
-        if (said) text = said;
+        if (said) text2 = said;
       } catch {
       }
     }
-    return { found: true, ended: last?.stop === "end_turn", endedAt: last?.at ?? 0, text };
+    return { found: true, ended: last?.stop === "end_turn", endedAt: last?.at ?? 0, text: text2 };
   }
   return { found: false, ended: false, endedAt: 0, text: "" };
 }
@@ -8891,8 +8891,8 @@ function typedAfter(lines, before) {
 var MAX_WAIT_SECONDS = 540;
 var BOARD_LIMIT = 24e3;
 var now = () => (/* @__PURE__ */ new Date()).toISOString();
-var ok = (text, structuredContent) => ({ text, ...structuredContent === void 0 ? {} : { structuredContent } });
-var fail = (text) => ({ isError: true, text });
+var ok = (text2, structuredContent) => ({ text: text2, ...structuredContent === void 0 ? {} : { structuredContent } });
+var fail = (text2) => ({ isError: true, text: text2 });
 var key = (value) => value.trim().toLowerCase();
 var sleep = (ms, signal) => new Promise((resolve) => {
   const timer = setTimeout(resolve, ms);
@@ -9072,11 +9072,11 @@ async function resolveModel(model) {
 function specBrief(spec) {
   return [spec.instructions.trim(), spec.folders.length ? `Folders: ${spec.folders.join(", ")}` : "", `Work through the agent-team command (${TEAM_BIN} report <json>) and report with worker_done.`].filter(Boolean).join("\n\n").slice(0, 2e4);
 }
-async function sendMember(id, text, leadId) {
+async function sendMember(id, text2, leadId) {
   const member = store.member(id);
   const lead = member ? store.lead(member.leadTerminalId) : void 0;
   if (orchestra?.governs(member) && member.leadTerminalId && member.surface === "chat") {
-    const sent = await orchestra.send(member.dispatchId, member.leadTerminalId, "Ensemble", text);
+    const sent = await orchestra.send(member.dispatchId, member.leadTerminalId, "Ensemble", text2);
     if (sent) {
       noteAgentWorking(id);
       if (sent.dispatchId !== member.dispatchId) await store.setMember({ ...member, dispatchId: sent.dispatchId });
@@ -9085,19 +9085,19 @@ async function sendMember(id, text, leadId) {
   }
   const workspaceId = lead?.workspaceId ?? null;
   if (!await isIdleAgent(id, workspaceId)) return false;
-  const typed = await orca().send(id, text);
+  const typed = await orca().send(id, text2);
   if (typed && orchestra?.holds(member)) Orchestra.sent(member.dispatchId);
   return typed;
 }
-async function sendIfIdle(id, text) {
-  if (store.member(id)) return sendMember(id, text);
+async function sendIfIdle(id, text2) {
+  if (store.member(id)) return sendMember(id, text2);
   const workspaceId = store.lead(id)?.workspaceId ?? null;
   if (!await isIdleAgent(id, workspaceId)) return false;
-  return orca().send(id, text);
+  return orca().send(id, text2);
 }
-async function sendWhenIdle(id, text, attempts = 8) {
+async function sendWhenIdle(id, text2, attempts = 8) {
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    if (await sendIfIdle(id, text)) return true;
+    if (await sendIfIdle(id, text2)) return true;
     const member = store.member(id);
     if (member && !await agentAlive(id, store.lead(member.leadTerminalId)?.workspaceId ?? null)) return false;
     await sleep(750);
@@ -9135,12 +9135,12 @@ async function turnEnded(terminalId, since) {
   return { ended: null, text: null };
 }
 function amendReport(run, agentId, result) {
-  const text = excerpt(result, 4e3);
+  const text2 = excerpt(result, 4e3);
   const index = run.events.map((event) => event.component === "reports" && event.action === "report" && event.from === agentId).lastIndexOf(true);
   return {
     ...run,
     updatedAt: now(),
-    members: run.members.map((member) => member.agentId === agentId ? { ...member, result: text, collected: false } : member),
+    members: run.members.map((member) => member.agentId === agentId ? { ...member, result: text2, collected: false } : member),
     tasks: run.tasks.map((task) => task.owner === agentId && task.state === "done" && task === [...run.tasks].reverse().find((entry) => entry.owner === agentId && entry.state === "done") ? { ...task, result: excerpt(result, 300) } : task),
     events: index < 0 ? run.events : run.events.map((event, at) => at === index ? { ...event, note: excerpt(result.replace(/\s+/g, " "), 160) } : event)
   };
@@ -10040,8 +10040,8 @@ ${check.errors.map((error2) => `- ${error2}`).join("\n")}`);
           const after = taskOf(state, change.id);
           if (before?.state === "doing" && before.owner && before.ownerTitle && after?.owner !== before.owner) {
             const reason = change.feedback ? ` (${change.feedback.trim()})` : "";
-            const text = zh ? `${before.id}\u300C${before.title}\u300D\uFF1A\u534F\u8C03\u5668${after?.state === "dropped" ? "\u5DF2\u53D6\u6D88\u8FD9\u4E2A\u4EFB\u52A1" : "\u5DF2\u628A\u5B83\u4ECE\u4F60\u8FD9\u91CC\u6536\u56DE"}${reason}\u3002\u8BF7\u505C\u6B62\u8FD9\u4E2A\u4EFB\u52A1\u3002` : `${before.id} "${before.title}": the lead ${after?.state === "dropped" ? "dropped it" : "took it off you"}${reason}. Stop working on it.`;
-            state = addPost(state, { author: "lead", agentId: agent.id, kind: "note", text, to: [before.ownerTitle], files: [] }, now()).run;
+            const text2 = zh ? `${before.id}\u300C${before.title}\u300D\uFF1A\u534F\u8C03\u5668${after?.state === "dropped" ? "\u5DF2\u53D6\u6D88\u8FD9\u4E2A\u4EFB\u52A1" : "\u5DF2\u628A\u5B83\u4ECE\u4F60\u8FD9\u91CC\u6536\u56DE"}${reason}\u3002\u8BF7\u505C\u6B62\u8FD9\u4E2A\u4EFB\u52A1\u3002` : `${before.id} "${before.title}": the lead ${after?.state === "dropped" ? "dropped it" : "took it off you"}${reason}. Stop working on it.`;
+            state = addPost(state, { author: "lead", agentId: agent.id, kind: "note", text: text2, to: [before.ownerTitle], files: [] }, now()).run;
           }
         }
         for (const verdict of review ?? []) {
@@ -10187,12 +10187,12 @@ ${message}` : message)).catch(() => false);
       }
       const run = store.get(first.id);
       const final = finished(run);
-      const { text, readSeq } = resultsText(run);
+      const { text: text2, readSeq } = resultsText(run);
       await store.mutate(run.id, (current) => ({ ...markCollected(current, now(), readSeq), notifiedRound: final ? Math.max(current.notifiedRound, current.round) : current.notifiedRound }));
       const head = final ? run.mode === "team" ? tr("The team run has finished. Check the done tasks against the brief's acceptance criteria, send back what misses them, and report to the user.", "\u56E2\u961F\u8FD0\u884C\u5DF2\u7ED3\u675F\u3002\u8BF7\u5BF9\u7167\u7B80\u62A5\u7684\u9A8C\u6536\u6807\u51C6\u68C0\u67E5\u5DF2\u5B8C\u6210\u7684\u4EFB\u52A1\uFF0C\u628A\u4E0D\u8FBE\u6807\u7684\u6253\u56DE\uFF0C\u7136\u540E\u5411\u7528\u6237\u6C47\u62A5\u3002") : tr("Every member has finished.", "\u6240\u6709\u6210\u5458\u90FD\u5DF2\u5B8C\u6210\u3002") : pendingPlans(run).length ? tr(`Plans wait for your approval: review them with ${L.tasks}.`, `\u6709\u8BA1\u5212\u7B49\u4F60\u5BA1\u6279\uFF1A\u7528 ${L.tasks} \u5BA1\u6279\u3002`) : run.members.some((member) => member.state === "attention") ? tr("A member needs attention (a permission prompt or an error): tell the user which one. Others may still work.", "\u6709\u6210\u5458\u9700\u8981\u5904\u7406\uFF08\u6743\u9650\u8BF7\u6C42\u6216\u51FA\u9519\uFF09\uFF1A\u544A\u8BC9\u7528\u6237\u662F\u54EA\u4E00\u4E2A\u3002\u5176\u4ED6\u6210\u5458\u53EF\u80FD\u8FD8\u5728\u5DE5\u4F5C\u3002") : tr(`Members are still working. Run ${L.wait} again, or answer the user meanwhile; the plugin tells you when the run has finished.`, `\u6210\u5458\u8FD8\u5728\u5DE5\u4F5C\u3002\u8BF7\u518D\u6B21\u8FD0\u884C ${L.wait}\uFF0C\u6216\u5148\u56DE\u590D\u7528\u6237\uFF1B\u8FD0\u884C\u7ED3\u675F\u65F6\u63D2\u4EF6\u4F1A\u901A\u77E5\u4F60\u3002`);
       return leadMail(agent.id, ok(`${head}
 
-${text}`, { runId: run.id, final, members: run.members.map(({ role, title, state }) => ({ role, title, state })) }));
+${text2}`, { runId: run.id, final, members: run.members.map(({ role, title, state }) => ({ role, title, state })) }));
     }
   });
   const boardTool = defineTool({
@@ -10295,7 +10295,7 @@ ${tr("Claimed paths", "\u5DF2\u8BA4\u9886\u7684\u8DEF\u5F84")}: ${run.claims.map
       to: array(string2().min(1)).optional().describe(tr(`Role names, a member's title, "lead", or "${TO_ALL}"`, `\u89D2\u8272\u540D\u3001\u6210\u5458\u540D\u3001"lead" \u6216 "${TO_ALL}"`)),
       files: array(string2().min(1)).optional().describe(tr("Files the post is about", "\u5E16\u5B50\u6D89\u53CA\u7684\u6587\u4EF6"))
     }),
-    async execute({ kind, text, to, files }, { agent }) {
+    async execute({ kind, text: text2, to, files }, { agent }) {
       await store.load();
       const found = await memberTeamRun(agent.id);
       if (!found) return fail(notInTeam);
@@ -10303,7 +10303,7 @@ ${tr("Claimed paths", "\u5DF2\u8BA4\u9886\u7684\u8DEF\u5F84")}: ${run.claims.map
       const recipients = [...new Set((to ?? []).map((name2) => name2.trim()).filter(Boolean))];
       let posted = 0;
       const run = await store.mutate(found.run.id, (current) => {
-        const result = addPost(current, { author: member.role, agentId: agent.id, kind, text, to: recipients, files: files ?? [] }, now());
+        const result = addPost(current, { author: member.role, agentId: agent.id, kind, text: text2, to: recipients, files: files ?? [] }, now());
         posted = result.post.seq;
         return result.run;
       });
@@ -10311,10 +10311,10 @@ ${tr("Claimed paths", "\u5DF2\u8BA4\u9886\u7684\u8DEF\u5F84")}: ${run.claims.map
       const everyone = recipients.some((name2) => key(name2) === TO_ALL);
       if (recipients.some((name2) => key(name2) === "lead")) {
         const message = zh ? `${PLUGIN_MESSAGE_PREFIX} ${memberName(member, true)}\u5728\u56E2\u961F\u8FD0\u884C ${run.id} \u7684\u9ED1\u677F\u4E0A\u7ED9\u4F60\u7559\u8A00\uFF08#${posted}\uFF0C${kind}\uFF09\uFF1A
-${text}
+${text2}
 
 \u7528 ${L.broadcast} \u6216 ${L.send} \u56DE\u590D\uFF1B\u5982\u679C\u6D89\u53CA\u9700\u6C42\u53D8\u66F4\uFF0C\u5148\u95EE\u7528\u6237\u3002\u8BF7\u7528\u4E2D\u6587\u56DE\u590D\u3002` : `${PLUGIN_MESSAGE_PREFIX} ${memberName(member)} wrote to you on the board of team run ${run.id} (#${posted}, ${kind}):
-${text}
+${text2}
 
 Answer with ${L.broadcast} or ${L.send}; ask the user first when it changes the requirement.`;
         const sent = await sendIfIdle(run.leadAgentId, message).catch(() => false);
@@ -10478,8 +10478,8 @@ Answer with ${L.broadcast} or ${L.send}; ask the user first when it changes the 
             error2 = result.error;
             rejected = result.task;
             if (!result.task) return result.run;
-            const text = zh ? `\u5DF2\u6253\u56DE ${result.task.id}\u300C${result.task.title}\u300D\uFF1A${input.reason.trim()}` : `Sent ${result.task.id} "${result.task.title}" back: ${input.reason.trim()}`;
-            return addPost(result.run, { author: member.role, agentId: agent.id, kind: "finding", text, to: result.task.role ? [result.task.role] : [TO_ALL], files: result.task.files }, now()).run;
+            const text2 = zh ? `\u5DF2\u6253\u56DE ${result.task.id}\u300C${result.task.title}\u300D\uFF1A${input.reason.trim()}` : `Sent ${result.task.id} "${result.task.title}" back: ${input.reason.trim()}`;
+            return addPost(result.run, { author: member.role, agentId: agent.id, kind: "finding", text: text2, to: result.task.role ? [result.task.role] : [TO_ALL], files: result.task.files }, now()).run;
           });
           if (rejected) reply = tr(`${rejected.id} goes back to ${rejected.role ?? "anyone"} with your reason.`, `${rejected.id} \u5DF2\u5E26\u7740\u4F60\u7684\u7406\u7531\u9000\u56DE\u7ED9 ${rejected.role ?? "\u4EFB\u4F55\u4EBA"}\u3002`);
         }
@@ -10586,17 +10586,17 @@ ${fieldsOf(tool.input).join("\n")}` };
   const actor = lead ? "lead" : terminalId;
   try {
     const result = await asCaller(caller, () => asActor(actor, () => tool.execute(parsed.data, { agent: { id: terminalId, workspaceId: request.workspaceId }, signal: controller.signal })));
-    let text = result.text ?? "";
+    let text2 = result.text ?? "";
     if (lead && tool.name === LEAD_TOOLS.status && (!shown.has(terminalId) || request.input?.instructions === true)) {
       shown.add(terminalId);
       const ctx = await leadContext({ id: terminalId });
-      text = `${promptsFor(lang).orchestratorPrompt(ctx.team, ctx.file)}
+      text2 = `${promptsFor(lang).orchestratorPrompt(ctx.team, ctx.file)}
 
 ---
 
-${text}`;
+${text2}`;
     }
-    return { isError: result.isError === true, text };
+    return { isError: result.isError === true, text: text2 };
   } catch (error2) {
     return { isError: true, text: error2 instanceof Error ? error2.message : String(error2) };
   }
@@ -11097,8 +11097,8 @@ ${prompt}`, surface: "terminal" });
     const lead = store2.lead(input.terminalId);
     if (!lead?.brief) return { ok: false, notified: false };
     await store2.setPendingBrief(input.terminalId, { ...lead.brief, confirmedBy: "panel" });
-    const text = lead.language === "zh" ? `${PLUGIN_MESSAGE_PREFIX} \u7528\u6237\u5728\u300C\u667A\u80FD\u4F53\u56E2\u961F\u300D\u9762\u677F\u91CC\u786E\u8BA4\u4E86\u9700\u6C42\u7B80\u62A5\u548C\u4EFB\u52A1\u8BA1\u5212\u3002\u73B0\u5728\u8FD0\u884C agent-team kickoff\uFF0CuserConfirmation \u586B "confirmed in panel"\u3002` : `${PLUGIN_MESSAGE_PREFIX} The user confirmed the brief and task plan in the Ensemble panel. Run agent-team kickoff now, with userConfirmation "confirmed in panel".`;
-    const notified = await adapter.send(input.terminalId, text);
+    const text2 = lead.language === "zh" ? `${PLUGIN_MESSAGE_PREFIX} \u7528\u6237\u5728\u300C\u667A\u80FD\u4F53\u56E2\u961F\u300D\u9762\u677F\u91CC\u786E\u8BA4\u4E86\u9700\u6C42\u7B80\u62A5\u548C\u4EFB\u52A1\u8BA1\u5212\u3002\u73B0\u5728\u8FD0\u884C agent-team kickoff\uFF0CuserConfirmation \u586B "confirmed in panel"\u3002` : `${PLUGIN_MESSAGE_PREFIX} The user confirmed the brief and task plan in the Ensemble panel. Run agent-team kickoff now, with userConfirmation "confirmed in panel".`;
+    const notified = await adapter.send(input.terminalId, text2);
     return { ok: true, notified };
   }
   async function openReport(input) {
@@ -11215,8 +11215,377 @@ ${prompt}`, focus: false });
   };
 }
 
+// src/worker/client.ts
+import { realpathSync } from "node:fs";
+var CLIENT_BIN = "orca-ensemble";
+var VALUED = /* @__PURE__ */ new Set(["team", "preset", "mode", "language", "worktree", "timeout"]);
+function parseArgs(input) {
+  const raw = input;
+  const list = Array.isArray(raw?.args) ? raw.args.filter((item) => typeof item === "string") : typeof raw?.text === "string" ? [raw.text] : [];
+  const words = [];
+  const flags = {};
+  for (let index = 0; index < list.length; index += 1) {
+    const item = list[index];
+    if (item === "--") {
+      words.push(...list.slice(index + 1));
+      break;
+    }
+    const match = item.match(/^--([a-z][a-z-]*)(?:=(.*))?$/);
+    if (!match) {
+      words.push(item);
+      continue;
+    }
+    const [, name2, value] = match;
+    const next = list[index + 1];
+    if (value !== void 0) flags[name2] = value;
+    else if (next !== void 0 && !next.startsWith("--") && (VALUED.has(name2) || name2 === "wait" && /^\d+$/.test(next))) flags[name2] = list[++index];
+    else flags[name2] = true;
+  }
+  return { words, flags };
+}
+var text = (value) => typeof value === "string" && value.trim() ? value.trim() : void 0;
+var ok2 = (lines, data) => ({ isError: false, text: lines.filter((line) => typeof line === "string").join("\n"), data });
+var fail2 = (message) => ({ isError: true, text: message, data: { error: message } });
+var CLIENT_HELP = `${CLIENT_BIN}: run tasks with an Ensemble agent team in Orca, from any shell.
+
+  ${CLIENT_BIN} projects                         Orca's projects, their team files, and the presets
+  ${CLIENT_BIN} presets                          The preset teams: lead, roles, candidates, mode
+  ${CLIENT_BIN} start <path> [options] <request> Start a team session on the request; prints the lead's id
+      --preset <name|id>          a preset team (from \`presets\`), in this project or any other
+      --team <name|file>          a team file of the project (name or .agents/teams/\u2026 path); a preset name works
+                                  too when no team file has it. Default: the project's only team, else the
+                                  "Default team" setting
+      --mode auto|team|delegation|none   this session's mode (default: the team's)
+      --language zh|en            the agents' language (default: the team's, else Orca's)
+      --worktree <name>           run in a new worktree of the project instead of <path> itself
+      --wait [seconds]            then wait as \`wait\` does
+  ${CLIENT_BIN} sessions                         Team sessions and their state
+  ${CLIENT_BIN} status <lead>                    A session: mode, run, members, pending brief, the lead's last reply
+  ${CLIENT_BIN} wait <lead> [--timeout seconds]  Wait until the lead stops working (default 540 s): it replied,
+                                                 a brief waits for confirmation, or it needs a permission
+  ${CLIENT_BIN} say <lead> <message>             Send the lead a message, as the person it works for
+  ${CLIENT_BIN} confirm <lead>                   Confirm the brief and task plan waiting in team mode (as the panel's Confirm)
+  ${CLIENT_BIN} mode <lead> <auto|team|delegation|none>   Switch the session's mode (until auto has chosen)
+  ${CLIENT_BIN} report <lead|run> [--open]       The run: brief, tasks, members and their results; --open shows it in Orca
+  ${CLIENT_BIN} end <lead>                       End the session (its agents keep running in Orca)
+
+  Add --json to any command for JSON. <path> is a project or workspace folder Orca knows; <lead> is the id \`start\`
+  printed (a prefix is enough).
+
+A typical run, for an agent driving it:
+  ${CLIENT_BIN} start ~/code/app --team web "Add a dark mode toggle to the settings page" --wait
+  ${CLIENT_BIN} start ~/code/app --preset "Fast pair" "Fix the flaky login test"
+  # team mode: the lead first asks questions and records a brief; answer with \`say\`, confirm with \`confirm\`
+  ${CLIENT_BIN} wait <lead>        # until the lead reports
+  ${CLIENT_BIN} report <lead>      # what each member did`;
+function pickPreset(presets, given) {
+  const key2 = given.trim().toLowerCase();
+  const exact = presets.find((entry) => entry.id === given.trim()) ?? presets.find((entry) => teamTitle(entry.team).toLowerCase() === key2);
+  if (exact) return exact;
+  const starts = presets.filter((entry) => teamTitle(entry.team).toLowerCase().startsWith(key2));
+  if (starts.length === 1) return starts[0];
+  const names = presets.map((entry) => `"${teamTitle(entry.team)}"`).join(", ") || "none yet (save one from the team editor)";
+  return starts.length ? `"${given}" matches ${starts.length} presets: ${starts.map((entry) => `"${teamTitle(entry.team)}"`).join(", ")}.` : `No preset "${given}". Presets: ${names}.`;
+}
+var presetLine = (preset) => {
+  const team = preset.team;
+  const runtime = (entry) => `${entry.agent}${entry.model ? `/${entry.model}` : ""}`;
+  return `${teamTitle(team)} (${preset.id}) \xB7 ${team.mode} \xB7 lead ${runtime(team.lead)} \xB7 ${team.roles.length} roles \xB7 ${team.candidates.length ? `candidates ${team.candidates.map(runtime).join(", ")}` : "no candidates"}`;
+};
+function pickLead(leads, given) {
+  if (!given) return leads.filter((lead) => !lead.ended).length === 1 ? leads.find((lead) => !lead.ended) : "Name the session: its lead id, from `orca-ensemble sessions`.";
+  const exact = leads.find((lead) => lead.terminalId === given);
+  if (exact) return exact;
+  const matches = leads.filter((lead) => lead.terminalId.startsWith(given) || lead.terminalId.includes(given));
+  if (matches.length === 1) return matches[0];
+  return matches.length ? `"${given}" matches ${matches.length} sessions: ${matches.map((lead) => lead.terminalId).join(", ")}.` : `No session "${given}". \`orca-ensemble sessions\` lists them.`;
+}
+var normalized = (path) => path.replace(/\/+$/, "");
+var realOr = (path) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+};
+var home = () => process.env.HOME ?? "";
+var expand = (path) => path.startsWith("~/") ? `${home()}${path.slice(1)}` : path;
+function placeOf(projects, workspaces, given) {
+  const path = normalized(realOr(expand(given)));
+  const inside = (root) => path === normalized(root) || path.startsWith(`${normalized(root)}/`);
+  const workspace = workspaces.filter((row) => inside(row.path)).sort((a, b) => b.path.length - a.path.length)[0];
+  const project = (workspace?.projectId ? projects.find((entry) => entry.id === workspace.projectId) : void 0) ?? projects.filter((entry) => inside(entry.path)).sort((a, b) => b.path.length - a.path.length)[0] ?? projects.find((entry) => entry.name === given);
+  if (!project) return null;
+  return { project, path: workspace ? normalized(workspace.path) : project.path };
+}
+function sessionLines(lead) {
+  const run = lead.run;
+  return [
+    `${lead.terminalId}  ${lead.teamTitle} \xB7 ${lead.effective}${lead.locked ? " (locked)" : ""} \xB7 ${lead.ended ? "ended" : lead.state} \xB7 ${lead.path}`,
+    run ? `  run ${run.id}: ${run.title} \xB7 ${run.mode} \xB7 ${run.status} \xB7 round ${run.round}/${run.rounds}` : "  no run yet",
+    lead.pendingBrief && !lead.pendingBrief.confirmed ? `  a brief waits for confirmation: ${lead.pendingBrief.brief.title}` : null
+  ].filter((line) => !!line);
+}
+function briefLines(lead) {
+  const pending = lead.pendingBrief;
+  if (!pending) return [];
+  const { brief } = pending;
+  const list = (title, items) => items.length ? [title, ...items.map((item) => `  - ${item}`)] : [];
+  return [
+    `Brief${pending.confirmed ? " (confirmed)" : " (waiting for confirmation: `orca-ensemble confirm`, or `say` what to change)"}: ${brief.title}`,
+    `Goal: ${brief.goal}`,
+    ...list("Requirements:", brief.requirements),
+    ...list("Acceptance:", brief.acceptance),
+    ...list("Constraints:", brief.constraints),
+    ...list("Out of scope:", brief.outOfScope),
+    ...list("Task plan:", pending.tasks.map((task) => `${task.title}${task.role ? ` (${task.role})` : ""}${task.after.length ? ` after ${task.after.join(", ")}` : ""}`)),
+    `Roles: ${pending.roles.join(", ") || "-"} \xB7 rounds: ${pending.rounds}${pending.planApproval ? " \xB7 plans need approval" : ""}`
+  ];
+}
+function statusLines(lead, reply) {
+  return [
+    ...sessionLines(lead),
+    lead.members.length ? `Members: ${lead.members.map((member) => `${member.title} (${member.agent}${member.model ? `/${member.model}` : ""}, ${member.state})`).join("; ")}` : "Members: none started yet",
+    ...briefLines(lead),
+    reply ? `
+The lead's last reply:
+${reply}` : null
+  ].filter((line) => typeof line === "string");
+}
+function reportLines(run) {
+  const lines = [`Run ${run.id}: ${run.title} \xB7 ${run.mode} \xB7 ${run.status} \xB7 round ${run.round}/${run.rounds}`];
+  if (run.reason) lines.push(`Why this mode: ${run.reason}`);
+  if (run.brief) lines.push(`Brief: ${run.brief.goal}`, ...run.brief.acceptance.map((item) => `  \u2713 ${item}`));
+  for (const batch of run.batches) if (batch.summary) lines.push(`Summary (batch ${batch.round}): ${batch.summary}`);
+  if (run.tasks.length) {
+    lines.push("Tasks:");
+    for (const task of run.tasks) lines.push(`  ${task.id} [${task.state}] ${task.title}${task.ownerTitle ? ` \u2014 ${task.ownerTitle}` : task.role ? ` (${task.role})` : ""}${task.result ? `: ${task.result}` : ""}`);
+  }
+  lines.push("Members:");
+  for (const member of run.members) lines.push(`  ${member.title} (${member.role}, ${member.agent ?? "?"}${member.model ? `/${member.model}` : ""}) ${member.state}${member.result ? `
+    ${member.result.replace(/\n/g, "\n    ")}` : ""}`);
+  return lines;
+}
+async function handleClient(request, deps) {
+  const { api } = deps;
+  const sleep2 = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const now2 = deps.now ?? Date.now;
+  const command = request.command.trim().toLowerCase();
+  const { words, flags } = parseArgs(request.input);
+  const leads = async () => (await api.state()).leads;
+  const lead = async (given) => pickLead(await leads(), given);
+  const waitFor = async (terminalId, seconds) => {
+    const deadline = now2() + seconds * 1e3;
+    const started = now2();
+    let sawWork = false;
+    let idleSince = null;
+    for (; ; ) {
+      const view = await api.session({ terminalId });
+      if (!view) return fail2(`The session ${terminalId} is gone.`);
+      const state = deps.state(terminalId) ?? view.state;
+      if (state === "working") {
+        sawWork = true;
+        idleSince = null;
+      } else if (idleSince === null) idleSince = now2();
+      const briefWaits = !!view.pendingBrief && !view.pendingBrief.confirmed;
+      const idleFor = idleSince === null ? 0 : now2() - idleSince;
+      const outcome = view.ended ? "ended" : state === "blocked" ? "blocked" : briefWaits && state !== "working" ? "brief" : state !== "working" && (sawWork && idleFor >= 4e3 || !sawWork && now2() - started >= 3e4 && idleFor >= 4e3) ? "replied" : now2() >= deadline ? "timeout" : null;
+      if (outcome) {
+        const reply = await deps.lastReply(terminalId).catch(() => null);
+        const head = {
+          ended: "The session has ended.",
+          blocked: "The lead is waiting for a permission in Orca: allow or deny it there, then wait again.",
+          brief: "The lead recorded a brief and waits for confirmation: `confirm` it, or `say` what to change.",
+          replied: "The lead finished its turn.",
+          timeout: `Still working after ${seconds} s: wait again.`
+        }[outcome];
+        return ok2([head, "", ...statusLines(view, reply)], { outcome, session: view, lastReply: reply });
+      }
+      await sleep2(2e3);
+    }
+  };
+  switch (command) {
+    case "":
+    case "help":
+    case "--help":
+    case "-h":
+      return ok2([CLIENT_HELP], { help: CLIENT_HELP });
+    case "projects": {
+      const state = await api.state();
+      const lines = [];
+      for (const project of state.projects) {
+        lines.push(`${project.name}  ${project.path}`);
+        for (const team of project.teams) lines.push(`  team ${team.title} (${team.file})${team.mode ? ` \xB7 ${team.mode}` : ""}${team.errors.length ? ` \xB7 problems: ${team.errors.join("; ")}` : ""}`);
+        if (!project.teams.length) lines.push("  no team file yet");
+      }
+      if (state.presets.length) lines.push("", "Presets:", ...state.presets.map((preset) => `  ${teamTitle(preset.team)} (${preset.id}) \xB7 ${preset.team.mode}`));
+      return ok2(lines.length ? lines : ["Orca has no projects yet."], { projects: state.projects, presets: state.presets.map((preset) => ({ id: preset.id, name: teamTitle(preset.team), mode: preset.team.mode })) });
+    }
+    case "presets": {
+      const { presets } = await api.state();
+      return ok2(presets.length ? presets.map(presetLine) : ["No presets yet. Save a team as a preset from the team editor."], {
+        presets: presets.map((preset) => ({ id: preset.id, name: teamTitle(preset.team), mode: preset.team.mode, lead: preset.team.lead, roles: preset.team.roles.map((role) => ({ name: role.name, agent: role.agent, model: role.model })), candidates: preset.team.candidates.map((entry) => ({ name: entry.name, agent: entry.agent, model: entry.model })) }))
+      });
+    }
+    case "sessions": {
+      const list = await leads();
+      const shown2 = flags.all ? list : list.filter((entry) => !entry.ended);
+      return ok2(shown2.length ? shown2.flatMap(sessionLines) : ["No team sessions. Start one with `orca-ensemble start <path> <request>`."], { sessions: shown2 });
+    }
+    case "start": {
+      const [where, ...rest] = words;
+      const requestText = rest.join(" ").trim();
+      if (!where || !requestText) return fail2(`Usage: ${CLIENT_BIN} start <project or workspace path> [--team <name>] [--mode <mode>] <request>`);
+      const state = await api.state();
+      const place = placeOf(state.projects, await deps.workspaces().catch(() => []), where);
+      if (!place) return fail2(`Orca has no project at ${where}. Add the folder to Orca first; \`orca-ensemble projects\` lists them.`);
+      const { project, path } = place;
+      const mode = text(flags.mode);
+      if (mode && !isTeamMode(mode)) return fail2(`--mode takes ${TEAM_MODES.join(", ")}.`);
+      const language = text(flags.language);
+      if (language && !isPromptLanguage(language)) return fail2("--language takes zh or en.");
+      const presetWanted = text(flags.preset);
+      if (flags.preset !== void 0 && !presetWanted) return fail2("--preset takes a preset's name or id (`orca-ensemble presets` lists them).");
+      if (presetWanted && flags.team !== void 0) return fail2("Give --team or --preset, not both.");
+      let file;
+      let preset;
+      if (presetWanted) {
+        const picked = pickPreset(state.presets, presetWanted);
+        if (typeof picked === "string") return fail2(picked);
+        preset = picked;
+      } else {
+        const wanted = text(flags.team) ?? (project.teams.length === 1 ? project.teams[0].file : state.settings.defaultTeam || void 0);
+        if (!wanted) return fail2(`${project.name} has ${project.teams.length ? `${project.teams.length} teams` : "no team file"}: name one with --team (${project.teams.map((team) => team.title).join(", ") || "none"}) or a preset with --preset (${state.presets.map((entry) => teamTitle(entry.team)).join(", ") || "none"}).`);
+        const key2 = wanted.toLowerCase();
+        file = project.teams.find((team) => team.file === wanted || team.title.toLowerCase() === key2 || team.file.toLowerCase().endsWith(`/${key2}.team.json`));
+        if (!file) {
+          const picked = pickPreset(state.presets, wanted);
+          preset = typeof picked === "string" ? void 0 : picked;
+        }
+        if (!file && !preset) return fail2(`No team or preset "${wanted}" for ${project.name}. Teams: ${project.teams.map((team) => team.title).join(", ") || "none"}; presets: ${state.presets.map((entry) => teamTitle(entry.team)).join(", ") || "none"}.`);
+      }
+      if (file?.errors.length) return fail2(`The team file ${file.file} has problems: ${file.errors.join("; ")}`);
+      const worktree = text(flags.worktree);
+      const input = {
+        ...worktree ? { projectPath: project.path, newWorkspace: { name: worktree } } : { workspacePath: path },
+        team: file ? { kind: "file", file: file.file, root: project.path } : { kind: "preset", presetId: preset.id },
+        request: requestText,
+        ...mode ? { mode } : {},
+        ...language ? { language } : {}
+      };
+      const started = await api.start(input);
+      const head = [`Started ${file ? `the team ${file.title}` : `the preset ${teamTitle(preset.team)}`} in ${started.path}.`, `Lead: ${started.terminalId}`];
+      if (flags.wait) {
+        const waited = await waitFor(started.terminalId, Number(text(flags.wait) ?? 540) || 540);
+        return { ...waited, text: [...head, "", waited.text].join("\n"), data: { started, ...waited.data } };
+      }
+      return ok2([...head, `Next: \`${CLIENT_BIN} wait ${started.terminalId}\``], { started });
+    }
+    case "status": {
+      const found = await lead(words[0]);
+      if (typeof found === "string") return fail2(found);
+      const reply = await deps.lastReply(found.terminalId).catch(() => null);
+      return ok2(statusLines(found, reply), { session: found, lastReply: reply });
+    }
+    case "wait": {
+      const found = await lead(words[0]);
+      if (typeof found === "string") return fail2(found);
+      const seconds = Math.min(Math.max(Number(text(flags.timeout) ?? 540) || 540, 5), 3600);
+      return waitFor(found.terminalId, seconds);
+    }
+    case "say": {
+      const [given, ...rest] = words;
+      const message = rest.join(" ").trim();
+      const found = await lead(given);
+      if (typeof found === "string") return fail2(found);
+      if (!message) return fail2(`Usage: ${CLIENT_BIN} say <lead> <message>`);
+      if (found.ended) return fail2("That session has ended.");
+      const sent = await deps.send(found.terminalId, message);
+      return sent ? ok2([`Sent to ${found.terminalId}. \`${CLIENT_BIN} wait ${found.terminalId}\` waits for its answer.`], { sent: true }) : fail2("Orca did not take the message: the lead's terminal may be gone.");
+    }
+    case "confirm": {
+      const found = await lead(words[0]);
+      if (typeof found === "string") return fail2(found);
+      if (!found.pendingBrief || found.pendingBrief.confirmed) return fail2("No brief waits for confirmation in that session.");
+      const result = await api.confirmBrief({ terminalId: found.terminalId });
+      return result.ok ? ok2([`Confirmed "${found.pendingBrief.brief.title}". The lead starts the team now.`], result) : fail2("The brief could not be confirmed.");
+    }
+    case "mode": {
+      const [given, mode] = words;
+      const found = await lead(given);
+      if (typeof found === "string") return fail2(found);
+      if (!mode || !isTeamMode(mode)) return fail2(`Usage: ${CLIENT_BIN} mode <lead> <${TEAM_MODES.join("|")}>`);
+      const result = await api.setMode({ terminalId: found.terminalId, mode });
+      return result.ok ? ok2([`The session runs in ${mode} mode now.`], result) : fail2(result.error ?? "The mode could not be changed.");
+    }
+    case "report": {
+      const given = words[0];
+      const list = await leads();
+      const found = given ? pickLead(list, given) : pickLead(list, void 0);
+      const runId = typeof found === "string" ? given : found.run?.id;
+      if (!runId) return fail2(typeof found === "string" ? found : "That session has no run yet.");
+      const run = await api.runDetail({ runId });
+      if (!run) return fail2(typeof found === "string" ? found : `No run ${runId}.`);
+      if (flags.open) await api.openReport({ runId: run.id });
+      return ok2(reportLines(run), { run });
+    }
+    case "end": {
+      const found = await lead(words[0]);
+      if (typeof found === "string") return fail2(found);
+      await api.endSession({ terminalId: found.terminalId });
+      return ok2([`Ended the session ${found.terminalId}. Its agents stay open in Orca.`], { ended: true });
+    }
+    default:
+      return fail2(`Unknown command "${request.command}".
+
+${CLIENT_HELP}`);
+  }
+}
+
+// src/worker/client-install.ts
+import { chmodSync, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname as dirname3, join as join9 } from "node:path";
+var currentFile = (home2) => join9(home2, ".orca-ensemble", "current.json");
+function writeCurrent(home2, info) {
+  const file = currentFile(home2);
+  mkdirSync2(dirname3(file), { recursive: true, mode: 448 });
+  const temporary = `${file}.${info.pid}.tmp`;
+  const record = { socket: info.socket, bin: join9(info.pluginRoot, "bin", CLIENT_BIN), node: info.node, pluginRoot: info.pluginRoot, pid: info.pid, startedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  writeFileSync(temporary, `${JSON.stringify(record, null, 2)}
+`, { mode: 384 });
+  renameSync(temporary, file);
+}
+function removeCurrent(home2, pid) {
+  try {
+    const file = currentFile(home2);
+    if (JSON.parse(readFileSync2(file, "utf8")).pid === pid) unlinkSync(file);
+  } catch {
+  }
+}
+var CLIENT_SCRIPT = [
+  "#!/bin/sh",
+  "# Installed by the Ensemble plugin for Orca: runs the orca-ensemble command of the plugin Orca is running now.",
+  'info="$HOME/.orca-ensemble/current.json"',
+  'field() { sed -n "s/.*\\"$1\\": *\\"\\([^\\"]*\\)\\".*/\\1/p" "$info" 2>/dev/null | head -n 1; }',
+  "bin=$(field bin)",
+  'if [ -z "$bin" ] || [ ! -x "$bin" ]; then',
+  '  echo "orca-ensemble: Orca with the Ensemble plugin is not running (open Orca and enable the plugin)." >&2',
+  "  exit 2",
+  "fi",
+  'ORCA_ENSEMBLE_SOCKET="${ORCA_ENSEMBLE_SOCKET:-$(field socket)}" AGENT_TEAM_NODE="${AGENT_TEAM_NODE:-$(field node)}" exec "$bin" "$@"',
+  ""
+].join("\n");
+function installClientCommand(home2) {
+  const dir = join9(home2, ".local", "bin");
+  mkdirSync2(dir, { recursive: true });
+  const path = join9(dir, CLIENT_BIN);
+  writeFileSync(path, CLIENT_SCRIPT, { mode: 493 });
+  chmodSync(path, 493);
+  return path;
+}
+
 // src/worker/hooks.ts
-import { join as join9 } from "node:path";
+import { join as join10 } from "node:path";
 function shellWords(command) {
   const words = [];
   let current = "";
@@ -11304,7 +11673,7 @@ async function nativeLead(deps, input) {
 }
 var sourceText2 = (session) => session.source.kind === "file" ? session.source.file : session.source.kind === "preset" ? `the preset "${teamTitle(session.team)}"` : "the team chosen at start";
 async function onAgentLaunch(deps, event) {
-  const bin = join9(deps.pluginRoot, "bin");
+  const bin = join10(deps.pluginRoot, "bin");
   const env = { ...event.env, [ENV.socket]: deps.socket, [ENV.bin]: bin, [ENV.node]: deps.nodeBin, PATH: `${bin}:${event.env.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}` };
   let words;
   try {
@@ -11377,11 +11746,11 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "") };
 
 // src/worker/main.ts
 var pluginRoot = (() => {
-  const here = dirname3(fileURLToPath(import.meta.url));
+  const here = dirname4(fileURLToPath(import.meta.url));
   try {
-    return realpathSync(join10(here, ".."));
+    return realpathSync2(join11(here, ".."));
   } catch {
-    return join10(here, "..");
+    return join11(here, "..");
   }
 })();
 var locale = "en";
@@ -11390,7 +11759,7 @@ async function activate(orca2) {
   const adapter = new OrcaAdapter(orca2);
   const store2 = new Store(dataDir(pluginRoot));
   await store2.load();
-  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), join10(pluginRoot, "bin", "agent-team"));
+  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), join11(pluginRoot, "bin", "agent-team"));
   const problems = [];
   if (!adapter.cliPath) problems.push("The orca CLI was not found beside Orca, so members can't be started or messaged in the background.");
   const settings = async () => {
@@ -11427,8 +11796,8 @@ async function activate(orca2) {
     const attention = active.some((run) => run.members.some((member) => member.state === "attention"));
     const briefs = store2.leads().filter((lead) => lead.brief && !lead.endedAt).length;
     const zh = locale.toLowerCase().startsWith("zh");
-    const text = active.length ? zh ? `\u56E2\u961F ${active.length} \xB7 ${working} \u5DE5\u4F5C\u4E2D${briefs ? ` \xB7 ${briefs} \u5F85\u786E\u8BA4` : ""}` : `Teams ${active.length} \xB7 ${working} working${briefs ? ` \xB7 ${briefs} to confirm` : ""}` : briefs ? zh ? `\u56E2\u961F \xB7 ${briefs} \u5F85\u786E\u8BA4` : `Teams \xB7 ${briefs} to confirm` : zh ? "\u56E2\u961F" : "Teams";
-    await orca2.host.call("statusBar.update", { id: "teams", text, icon: "bot", tone: attention ? "warning" : briefs ? "accent" : working ? "success" : "neutral", tooltip: zh ? "\u667A\u80FD\u4F53\u56E2\u961F\uFF1A\u6253\u5F00\u9762\u677F" : "Ensemble: open the panel", visible: true }).catch(() => void 0);
+    const text2 = active.length ? zh ? `\u56E2\u961F ${active.length} \xB7 ${working} \u5DE5\u4F5C\u4E2D${briefs ? ` \xB7 ${briefs} \u5F85\u786E\u8BA4` : ""}` : `Teams ${active.length} \xB7 ${working} working${briefs ? ` \xB7 ${briefs} to confirm` : ""}` : briefs ? zh ? `\u56E2\u961F \xB7 ${briefs} \u5F85\u786E\u8BA4` : `Teams \xB7 ${briefs} to confirm` : zh ? "\u56E2\u961F" : "Teams";
+    await orca2.host.call("statusBar.update", { id: "teams", text: text2, icon: "bot", tone: attention ? "warning" : briefs ? "accent" : working ? "success" : "neutral", tooltip: zh ? "\u667A\u80FD\u4F53\u56E2\u961F\uFF1A\u6253\u5F00\u9762\u677F" : "Ensemble: open the panel", visible: true }).catch(() => void 0);
   }
   void updateStatusBar();
   orca2.events.on("agent.status.changed", (payload) => {
@@ -11477,14 +11846,28 @@ async function activate(orca2) {
     const result = await api.openReport({ runId: run.id });
     return result.ok ? void 0 : result.error;
   });
+  orca2.commands.register("ensemble.installCommand", async () => {
+    const zh = locale.startsWith("zh");
+    try {
+      const path = installClientCommand(homedir4());
+      return zh ? `\u5DF2\u5B89\u88C5 ${path}\u3002\u5176\u4ED6 agent \u6216\u7EC8\u7AEF\u53EF\u4EE5\u8FD0\u884C \`${CLIENT_BIN} help\` \u6765\u9A71\u52A8\u56E2\u961F\uFF08\u9700\u8981 ~/.local/bin \u5728 PATH \u4E0A\uFF0C\u5426\u5219\u7528\u5B8C\u6574\u8DEF\u5F84\uFF09\u3002` : `Installed ${path}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`;
+    } catch (error2) {
+      return zh ? `\u5B89\u88C5\u5931\u8D25\uFF1A${String(error2)}` : `Could not install the command: ${String(error2)}`;
+    }
+  });
   orca2.commands.register("ensemble.startHere", async () => {
     await orca2.host.call("commands.run", { action: "sidebar.right.toggle" }).catch(() => void 0);
     return locale.startsWith("zh") ? "\u5728\u53F3\u4FA7\u300C\u667A\u80FD\u4F53\u56E2\u961F\u300D\u9762\u677F\u91CC\u9009\u62E9\u56E2\u961F\u5E76\u5F00\u59CB\u3002\u4E5F\u53EF\u4EE5\u5728\u65B0 agent \u7684\u7B2C\u4E00\u6761\u6D88\u606F\u5F00\u5934\u5199 @team\u3002" : "Pick a team in the Ensemble panel on the right and start. You can also begin a new agent's first prompt with @team.";
   });
   const server = serveShim(socketPath(pluginRoot), (request, caller) => {
+    if (request.client) return handleClient(request, { api, lastReply: lastMessage, send: (id, text2) => adapter.send(id, text2), state: (id) => adapter.stateOf(id), workspaces: () => adapter.listWorkspaces() });
     if (request.terminalId) noteAgentWorking(request.terminalId);
     return handleShim(request, caller);
   }, (message) => orca2.log(message));
+  try {
+    writeCurrent(homedir4(), { socket: socketPath(pluginRoot), pluginRoot, node: process.execPath, pid: process.pid });
+  } catch {
+  }
   const stopSweep = startSweep();
   const liveness = setInterval(() => {
     void (async () => {
@@ -11502,15 +11885,13 @@ async function activate(orca2) {
     stopSweep();
     clearInterval(liveness);
     server.close();
+    removeCurrent(homedir4(), process.pid);
   });
 }
 var deactivateHandlers = [];
-function deactivate() {
-  for (const handler of deactivateHandlers.splice(0)) handler();
-}
 function serveShim(path, handle, log) {
   try {
-    unlinkSync(path);
+    unlinkSync2(path);
   } catch {
   }
   const server = createServer((socket) => {
@@ -11584,10 +11965,14 @@ function serveShim(path, handle, log) {
     socket.on("error", () => void 0);
   });
   server.on("error", (error2) => log(`agent-team socket: ${String(error2)}`));
-  server.listen(path);
+  server.listen(path, () => {
+    try {
+      chmodSync2(path, 384);
+    } catch {
+    }
+  });
   return server;
 }
 export {
-  deactivate,
   activate as default
 };

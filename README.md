@@ -62,6 +62,24 @@ Everything the team does is recorded as a **data flow**: who wrote into which pa
 - **Status bar**: active runs, working members and briefs waiting for you; click to open the latest run report.
 - **Chinese or English**: set per team (or follow Orca's language): the plugin's instructions to the agents, their replies, briefs and board posts, and the plugin's own UI.
 
+### Drive it from other agents (`orca-ensemble`)
+
+Any agent or shell on the same Mac, inside Orca or not (Claude Code, Codex, a script), can run tasks through a team with the `orca-ensemble` command. Run **Ensemble: Install the orca-ensemble command** in Orca's command palette once: it writes `~/.local/bin/orca-ensemble`, which always runs the plugin Orca is running now, even after updates.
+
+```sh
+orca-ensemble projects                                   # Orca's projects, their teams, the presets
+orca-ensemble presets                                    # the preset teams: lead, roles, candidates, mode
+orca-ensemble start ~/code/app --team web "Add a dark mode toggle to the settings page" --wait
+orca-ensemble start ~/code/app --preset "Fast pair" "Fix the flaky login test"
+orca-ensemble wait <lead>          # until the lead replies, a brief waits for confirmation, or it needs a permission
+orca-ensemble say <lead> "Keep the toggle in Appearance"     # answer the lead, as the person
+orca-ensemble confirm <lead>       # confirm a team-mode brief (as the panel's Confirm)
+orca-ensemble report <lead>        # the run: brief, tasks, what each member did
+orca-ensemble sessions | status <lead> | mode <lead> <mode> | end <lead>
+```
+
+`start` takes `--preset` (a preset team, by name, id or a unique start of its name; it works in any project, even one without a team file), or `--team` (a team file of the project; a preset name also works when no team file has it), plus `--mode`, `--language` and `--worktree <name>` (a new worktree). Without either it uses the project's only team, else the "Default team for @team" setting; `<lead>` is the id `start` prints, and a prefix is enough. Add `--json` to any command for JSON. Sessions started this way are ordinary sessions: they show in the Ensemble panel and the run report. The command talks to the plugin over a socket only you can open, and it needs Orca running.
+
 ### How it works
 
 Orca plugins can't give agents new tools, so the plugin puts a command, `agent-team`, on the PATH of every agent Orca starts (an `agent.launch.before` hook). The lead runs `agent-team status`, `agent-team delegate '<json>'`, `agent-team brief`, `agent-team kickoff`, `agent-team wait`, …; members run `agent-team read`, `task`, `post`, `claim`, `report`. Each call goes over a Unix socket to the plugin's worker, which knows the caller by its Orca terminal (`ORCA_TERMINAL_HANDLE`). `agent-team help [command]` lists the commands and their JSON fields.
@@ -188,6 +206,24 @@ Versions: each release is a git tag `vX.Y.Z`, the version in `orca-plugin.json` 
   它就会成为团队 `web`（团队文件或预设的名字；项目里只有一个团队时可省略）的协调器，模式可选。可在 设置 → 插件 → Ensemble 里关闭。
 - **状态栏**：进行中的运行、工作中的成员、等你确认的简报；点击打开最新的运行报告。
 - **中文或英文**：按团队设置（或跟随 Orca 的界面语言），影响插件给智能体的指令、它们的回复、简报和黑板帖子，以及插件自己的界面。
+
+### 让其他 agent 来驱动（`orca-ensemble`）
+
+同一台 Mac 上的任何 agent 或终端，无论在不在 Orca 里（Claude Code、Codex、脚本），都可以用 `orca-ensemble` 命令通过团队执行任务。在 Orca 命令面板里运行一次 **Ensemble: Install the orca-ensemble command**：它会写入 `~/.local/bin/orca-ensemble`，这个命令总是调用 Orca 当前运行的插件，插件更新后也不用重装。
+
+```sh
+orca-ensemble projects                                   # Orca 里的项目、各自的团队、预设
+orca-ensemble presets                                    # 预设团队：协调器、角色、候选成员、模式
+orca-ensemble start ~/code/app --team web "给设置页加一个暗色模式开关" --wait
+orca-ensemble start ~/code/app --preset "Fast pair" "修复不稳定的登录测试"
+orca-ensemble wait <lead>          # 等到协调器回复、简报待确认，或需要授权
+orca-ensemble say <lead> "开关放在外观设置里"                 # 以用户身份回复协调器
+orca-ensemble confirm <lead>       # 确认团队模式的需求简报（等同面板里的「确认」）
+orca-ensemble report <lead>        # 运行情况：简报、任务、每个成员做了什么
+orca-ensemble sessions | status <lead> | mode <lead> <模式> | end <lead>
+```
+
+`start` 用 `--preset` 指定预设团队（写名称、id 或能唯一区分的名称开头；任何项目都能用，没有团队文件的项目也可以），或用 `--team` 指定项目里的团队文件（没有同名团队文件时也接受预设名），另外支持 `--mode`、`--language` 和 `--worktree <名称>`（新建 worktree）。两者都不写时，用项目里唯一的团队，否则用设置里的「@team 默认团队」；`<lead>` 是 `start` 打印的 id，写前缀即可。任何命令加 `--json` 输出 JSON。这样启动的会话和面板里启动的完全一样，会出现在 Ensemble 面板和运行报告里。命令通过只有你本人能打开的 socket 与插件通信，需要 Orca 正在运行。
 
 ### 原理
 
