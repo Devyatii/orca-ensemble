@@ -1,10 +1,10 @@
 // Orca's hooks: every agent Orca starts gets the `agent-team` command on its PATH; a launch the plugin started gets its
 // real prompt and, for Claude, its standing instructions as an appended system prompt; and a new agent whose first
 // prompt starts with `@team` becomes a team's lead, which is how a native "new session" turns into a team session.
-import { join } from "node:path";
+import { posix, win32 } from "node:path";
 import { cliModelArgs, withFullAccess } from "../shared/agents";
 import { isTeamMode, languageFromLocale, PLUGIN_MESSAGE_PREFIX, type TeamMode } from "../shared/modes";
-import { ENV } from "../shared/paths";
+import { baseName, ENV, isWslPath } from "../shared/paths";
 import { promptsFor } from "../shared/prompts";
 import { blankTeam, teamTitle, type Team } from "../shared/team";
 import type { OrcaWorker } from "./adapter";
@@ -70,6 +70,8 @@ export interface HookDeps {
   nodeBin: string;
   settings(): Promise<{ directive: boolean; defaultTeam: string; language: string }>;
   locale(): string;
+  /** The platform the worker and its agents run on; the worker's own unless a test sets it. */
+  platform?: NodeJS.Platform;
 }
 
 /** A workspace id from a hook (`<projectId>::<path>`) as its parts. */
@@ -103,7 +105,7 @@ export async function nativeLead(deps: HookDeps, input: { terminalId: string; wo
     workspaceId: input.workspaceId,
     path: input.path,
     projectId: parts.projectId,
-    projectName: input.path.split("/").pop() ?? "",
+    projectName: baseName(input.path),
     source,
     team,
     language,
@@ -118,12 +120,28 @@ export async function nativeLead(deps: HookDeps, input: { terminalId: string; wo
   return { session, note };
 }
 
+/**
+ * A launch environment with `bin` first on its PATH, under one path key: Orca keeps a hook's only path key over the
+ * agent's own. On Windows `Path` and `PATH` are one variable, so the first spelling an earlier hook set is extended and
+ * any other dropped.
+ */
+function withBinOnPath(env: Record<string, string>, bin: string, os: NodeJS.Platform): Record<string, string> {
+  if (os !== "win32") return { ...env, PATH: `${bin}:${env.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}` };
+  const keys = Object.keys(env).filter((key) => key.toUpperCase() === "PATH");
+  const key = keys[0] ?? "PATH";
+  const rest = Object.fromEntries(Object.entries(env).filter(([name]) => name.toUpperCase() !== "PATH"));
+  return { ...rest, [key]: `${bin};${env[key] ?? process.env.PATH ?? ""}` };
+}
+
 const sourceText = (session: LeadSession) => (session.source.kind === "file" ? session.source.file : session.source.kind === "preset" ? `the preset "${teamTitle(session.team)}"` : "the team chosen at start");
 
 /** Rewrites an agent launch; returns the changed event, or null to leave it as it is. */
 export async function onAgentLaunch(deps: HookDeps, event: { agent: string; workspaceId: string | null; terminalId?: string; command: string; env: Record<string, string> }): Promise<typeof event> {
-  const bin = join(deps.pluginRoot, "bin");
-  const env = { ...event.env, [ENV.socket]: deps.socket, [ENV.bin]: bin, [ENV.node]: deps.nodeBin, PATH: `${bin}:${event.env.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}` };
+  const os = deps.platform ?? process.platform;
+  // A launch in WSL stays exactly as it is, as Orca's plugin guide asks: the desktop's paths and pipe mean nothing there.
+  if (os === "win32" && isWslPath(workspaceParts(event.workspaceId).path)) return event;
+  const bin = (os === "win32" ? win32 : posix).join(deps.pluginRoot, "bin");
+  const env = { ...withBinOnPath(event.env, bin, os), [ENV.socket]: deps.socket, [ENV.bin]: bin, [ENV.node]: deps.nodeBin };
   let words: string[];
   try {
     words = shellWords(event.command);
@@ -186,7 +204,8 @@ export async function onAgentPrompt(deps: HookDeps, event: { agent: string | nul
   const directive = settings.directive ? parseDirective(event.prompt) : null;
   if (!directive) return null;
   const place = await lookup(event.terminalId);
-  if (!place) return null;
+  // An agent in WSL has no `agent-team` (its launch was left alone), so it can't lead a team.
+  if (!place || ((deps.platform ?? process.platform) === "win32" && isWslPath(place.path))) return null;
   const made = await nativeLead(deps, { terminalId: event.terminalId, workspaceId: place.workspaceId, path: place.path, agent: event.agent ?? "claude", directive });
   if (!made) return null;
   await deps.store.setLead(made.session);

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -51,25 +52,26 @@ describe("finding Orca's runtime in its profile", () => {
   });
   const write = (meta: unknown) => writeFileSync(join(profile, RUNTIME_FILE), JSON.stringify(meta));
 
-  it("takes the local socket and its token, never the websocket", () => {
+  it("takes the local socket and its token, never the websocket (macOS and Linux: a Unix socket)", () => {
     write({ runtimeId: "r", transports: [{ kind: "websocket", endpoint: "ws://127.0.0.1:6768" }, { kind: "unix", endpoint: "/x/o.sock" }], authToken: "secret" });
-    expect(runtimeOf(profile, () => true)).toEqual({ endpoint: "/x/o.sock", token: "secret" });
+    expect(runtimeOf(profile, () => true, "linux")).toEqual({ endpoint: "/x/o.sock", token: "secret" });
     // An older file names one transport.
     write({ transport: { kind: "unix", endpoint: "/y/o.sock" }, authToken: "t" });
-    expect(runtimeOf(profile, () => true)).toEqual({ endpoint: "/y/o.sock", token: "t" });
+    expect(runtimeOf(profile, () => true, "linux")).toEqual({ endpoint: "/y/o.sock", token: "t" });
   });
 
   it("finds none without a file, a token, a local socket or a socket it may trust", () => {
-    expect(runtimeOf(profile, () => true)).toBeNull();
+    expect(runtimeOf(profile, () => true, "linux")).toBeNull();
     write({ transports: [{ kind: "unix", endpoint: "/x/o.sock" }], authToken: null });
-    expect(runtimeOf(profile, () => true)).toBeNull();
+    expect(runtimeOf(profile, () => true, "linux")).toBeNull();
     write({ transports: [{ kind: "websocket", endpoint: "ws://127.0.0.1:1" }], authToken: "t" });
-    expect(runtimeOf(profile, () => true)).toBeNull();
+    expect(runtimeOf(profile, () => true, "linux")).toBeNull();
     write({ transports: [{ kind: "unix", endpoint: "/x/o.sock" }], authToken: "t" });
-    expect(runtimeOf(profile, () => false)).toBeNull();
+    expect(runtimeOf(profile, () => false, "linux")).toBeNull();
   });
 
-  it("trusts only this user's socket, and in /tmp only inside this user's private folders", async () => {
+  // Unix sockets only: on Windows Orca names a named pipe, which runtimeOf takes without this check.
+  it.skipIf(process.platform === "win32")("trusts only this user's socket, and in /tmp only inside this user's private folders", async () => {
     const socketPath = join(profile, "o.sock");
     const server = createServer();
     await new Promise<void>((resolve) => server.listen(socketPath, resolve));
@@ -97,7 +99,8 @@ describe("reading Orca's model lists over its socket", () => {
     profile = mkdtempSync(join(tmpdir(), "orca-runtime-"));
     chmodSync(profile, 0o700);
     seen = [];
-    const socketPath = join(profile, "o.sock");
+    // Orca's runtime is a Unix socket in its profile, or a named pipe on Windows.
+    const transport = process.platform === "win32" ? { kind: "named-pipe", endpoint: `\\\\.\\pipe\\orca-runtime-test-${randomUUID()}` } : { kind: "unix", endpoint: join(profile, "o.sock") };
     server = createServer((socket) => {
       let buffer = "";
       socket.setEncoding("utf8");
@@ -112,8 +115,8 @@ describe("reading Orca's model lists over its socket", () => {
         socket.write(`${JSON.stringify(reply instanceof Error ? { id: request.id, ok: false, error: { code: "invalid_params", message: reply.message } } : { id: request.id, ok: true, result: reply, _meta: { runtimeId: "r" } })}\n`);
       });
     });
-    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
-    writeFileSync(join(profile, RUNTIME_FILE), JSON.stringify({ runtimeId: "r", transports: [{ kind: "unix", endpoint: socketPath }], authToken: "tok" }));
+    await new Promise<void>((resolve) => server.listen(transport.endpoint, resolve));
+    writeFileSync(join(profile, RUNTIME_FILE), JSON.stringify({ runtimeId: "r", transports: [transport], authToken: "tok" }));
   });
   afterEach(() => {
     server.close();

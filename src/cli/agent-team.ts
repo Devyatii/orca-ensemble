@@ -1,12 +1,12 @@
 // `agent-team`: how the lead and members reach the plugin from their shell. It sends one request to the plugin's worker
 // over its socket, prints the answer and exits non-zero on an error.
 //   agent-team <command> '<json>'      agent-team <command> - <<'JSON' ... JSON      agent-team help [command]
-import { execFile } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { callerHandle } from "../shared/agents";
 import { socketPath } from "../shared/paths";
+import { runOrca } from "./orca-cli";
 
 function pluginRoot(): string {
   const here = dirname(realpathSync(process.argv[1] ?? __filename));
@@ -88,34 +88,6 @@ async function main(): Promise<number> {
     process.stderr.write("agent-team: the Ensemble plugin is not running in Orca (enable it in Settings → Plugins), so the team can't be reached.\n");
     return 2;
   }
-}
-
-/** Orca's CLI as this agent's shell finds it: the one Orca names, else the one beside it, else `orca` on the PATH. */
-function orcaCli(): string {
-  if (process.env.ORCA_CLI_COMMAND && existsSync(process.env.ORCA_CLI_COMMAND)) return process.env.ORCA_CLI_COMMAND;
-  if (process.env.ORCA_CLI_BIN_DIR && existsSync(join(process.env.ORCA_CLI_BIN_DIR, "orca"))) return join(process.env.ORCA_CLI_BIN_DIR, "orca");
-  return "orca";
-}
-
-/**
- * Runs `orca <args> --json` for the plugin, in this shell with this agent's environment: Orca then knows this agent as
- * the one acting (a launch shows in its chat as a handoff; orchestration takes it as the sender).
- */
-function runOrca(args: string[], timeoutMs: number): Promise<{ ok: boolean; result?: unknown; error?: string; code?: string }> {
-  return new Promise((resolve) => {
-    execFile(orcaCli(), [...args, "--json"], { env: process.env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
-      let parsed: { ok?: boolean; result?: unknown; error?: { message?: string; code?: string } } | null = null;
-      try {
-        // Some commands print progress before the JSON: take the last JSON object.
-        const text = String(stdout).trim();
-        parsed = JSON.parse(text.startsWith("{") ? text : text.slice(text.lastIndexOf("\n{") + 1));
-      } catch {
-        parsed = null;
-      }
-      if (parsed?.ok) return resolve({ ok: true, result: parsed.result });
-      resolve({ ok: false, error: parsed?.error?.message ?? (String(stderr).trim() || error?.message || "orca CLI failed"), code: parsed?.error?.code });
-    });
-  });
 }
 
 /** One request over the socket: the plugin's reply, the connection dropped before one, or no plugin listening. */

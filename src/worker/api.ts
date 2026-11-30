@@ -16,6 +16,7 @@ import { advance, resolveModel } from "./collab";
 import { newLaunchId, type LeadSession, type Store, type TeamSource } from "./store";
 import { readPresets, saveTeamFile, teamFiles, teamOfLead, writePresets } from "./teams";
 import { modelChoices } from "./model-choices";
+import { baseName, isWslPath } from "../shared/paths";
 import { OrcaModels } from "./orca-models";
 
 export interface ApiDeps {
@@ -28,6 +29,8 @@ export interface ApiDeps {
   settings(): Promise<AppState["settings"]>;
   locale(): string;
   problems(): string[];
+  /** The platform the worker and its agents run on; the worker's own unless a test sets it. */
+  platform?: NodeJS.Platform;
 }
 
 export function runView(run: Run, memberOf: (agentId: string) => { agent: string; model?: string } | undefined = () => undefined): RunView {
@@ -104,7 +107,7 @@ async function leadView(deps: ApiDeps & { live: (terminalId: string) => string |
   const { team, source } = await teamOfLead(deps.adapter.orca, lead);
   const run = deps.store.leadRun(lead.terminalId, false);
   const state = (lead.endedAt ? "ended" : deps.live(lead.terminalId) ?? "unknown") as LeadView["state"];
-  const name = lead.path.split("/").pop() ?? lead.path;
+  const name = baseName(lead.path);
   return {
     terminalId: lead.terminalId,
     workspaceId: lead.workspaceId,
@@ -245,8 +248,15 @@ export function createApi(deps: ApiDeps) {
     }
   }
 
+  /** Refuses a workspace in WSL: the plugin leaves its agents' launches alone, so they have no `agent-team`. */
+  function notInWsl(path: string | null | undefined): void {
+    if ((deps.platform ?? process.platform) === "win32" && isWslPath(path)) throw new Error("Agent teams can't run in a WSL workspace yet: its agents can't reach the plugin. Pick a Windows workspace.");
+  }
+
   /** Starts a lead in a workspace (existing, or a new worktree of a project) on a team, with the user's request. */
   async function start(input: StartInput): Promise<{ terminalId: string; workspaceId: string | null; path: string }> {
+    // Where the lead will run: a new worktree of the project, else the workspace (or the project) named.
+    notInWsl(input.newWorkspace && input.projectPath ? input.projectPath : (input.workspacePath ?? input.projectPath));
     const settings = await deps.settings();
     const picked = await resolveTeam(input.team);
     let team = picked.team;
@@ -272,7 +282,7 @@ export function createApi(deps: ApiDeps) {
       });
       await store.updateIndex((index) => {
         const lead = index.leads[made.terminalId];
-        index.leads[made.terminalId] = { ...(lead ?? { ...base, terminalId: made.terminalId, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null }), workspaceId: lead?.workspaceId ?? made.workspaceId, path: made.path, projectName: input.projectPath!.split("/").pop() ?? "" } as LeadSession;
+        index.leads[made.terminalId] = { ...(lead ?? { ...base, terminalId: made.terminalId, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null }), workspaceId: lead?.workspaceId ?? made.workspaceId, path: made.path, projectName: baseName(input.projectPath!) } as LeadSession;
       });
       return { terminalId: made.terminalId, workspaceId: made.workspaceId, path: made.path };
     }
@@ -282,20 +292,21 @@ export function createApi(deps: ApiDeps) {
     const { terminalId } = await startLead({ path, team, prompt: marked });
     await store.updateIndex((index) => {
       const lead = index.leads[terminalId];
-      index.leads[terminalId] = { ...(lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null }), path, projectName: path.split("/").pop() ?? "" } as LeadSession;
+      index.leads[terminalId] = { ...(lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null }), path, projectName: baseName(path) } as LeadSession;
     });
     return { terminalId, workspaceId: store.lead(terminalId)?.workspaceId ?? null, path };
   }
 
   /** Makes an agent already running in the focused workspace a team's lead. */
   async function adopt(input: { terminalId: string; workspaceId: string | null; path: string; team: StartInput["team"]; mode?: TeamMode; language?: PromptLanguage }): Promise<{ ok: true }> {
+    notInWsl(input.path);
     const settings = await deps.settings();
     const picked = await resolveTeam(input.team);
     let team = picked.team;
     const override = input.mode && input.mode !== team.mode ? input.mode : null;
     const language = toLanguage(input.language ?? team.language, settings.language === "auto" ? languageFromLocale(deps.locale()) : settings.language);
     team = { ...team, language };
-    await store.setLead({ terminalId: input.terminalId, workspaceId: input.workspaceId, path: input.path, projectId: null, projectName: input.path.split("/").pop() ?? "", source: picked.source, team, language, mode: override, locked: null, roles: [], brief: null, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null });
+    await store.setLead({ terminalId: input.terminalId, workspaceId: input.workspaceId, path: input.path, projectId: null, projectName: baseName(input.path), source: picked.source, team, language, mode: override, locked: null, roles: [], brief: null, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null });
     const label = picked.source.kind === "file" ? picked.source.file : `the team "${teamTitle(team)}"`;
     const sent = await adapter.sendIfIdle(input.terminalId, promptsFor(language).leadStartPrompt(team, label, ""));
     if (!sent) await adapter.send(input.terminalId, promptsFor(language).leadStartPrompt(team, label, ""));
@@ -376,6 +387,7 @@ export function createApi(deps: ApiDeps) {
     openTeamFile: async ({ root, file }: { root: string; file: string }) => openFileAt(root, file),
     /** Starts a planner agent that reads the project and writes a team file, opened in the team editor when done. */
     planTeam: async ({ root, goal, name, language, agent, model }: { root: string; goal: string; name: string; language?: PromptLanguage; agent?: string; model?: string }) => {
+      notInWsl(root);
       const settings = await deps.settings();
       const lang = toLanguage(language, settings.language === "auto" ? languageFromLocale(deps.locale()) : settings.language);
       let file = `${TEAMS_DIR}/${teamFileName(name || "team")}`;

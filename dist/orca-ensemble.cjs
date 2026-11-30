@@ -11,8 +11,12 @@ var import_node_crypto = require("node:crypto");
 function rootKey(pluginRoot2) {
   return (0, import_node_crypto.createHash)("sha256").update(pluginRoot2).digest("hex").slice(0, 12);
 }
-function socketPath(pluginRoot2) {
-  return `/tmp/orca-ensemble-${rootKey(pluginRoot2)}.sock`;
+function folderKey(pluginRoot2, os) {
+  return rootKey(os === "win32" ? pluginRoot2.toLowerCase() : pluginRoot2);
+}
+function socketPath(pluginRoot2, os = process.platform) {
+  if (os === "win32") return `\\\\.\\pipe\\orca-ensemble-${folderKey(pluginRoot2, os)}`;
+  return `/tmp/orca-ensemble-${folderKey(pluginRoot2, os)}.sock`;
 }
 
 // src/cli/orca-ensemble.ts

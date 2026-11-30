@@ -8,8 +8,9 @@
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir, platform } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 import { chatHandleFromPaneKey, chatSessionId, isChatHandle, parsePiModels, type Surface } from "../shared/agents";
+import { commandLineTooLong, orcaCliName } from "../shared/paths";
 import { callerIs } from "./caller";
 
 /** The `orca` object Orca passes to the worker's activate(). Only what this plugin uses. */
@@ -79,18 +80,58 @@ function defaultProfile(): string {
   return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "orca");
 }
 
-/** The `orca` CLI Orca ships beside the worker's executable (macOS: Contents/Resources/bin/orca). */
-function cliBeside(execPath: string): string | null {
+/**
+ * The `orca` CLI Orca ships beside the worker's executable (macOS: Contents/Resources/bin/orca; Windows:
+ * resources\bin\orca.exe beside Orca.exe). On Windows only there: the folders above an install in C:\Program Files
+ * include C:\, where any signed-in user can create one.
+ */
+export function cliBeside(execPath: string, os: NodeJS.Platform = platform()): string | null {
+  const name = orcaCliName(os);
+  if (os === "win32") {
+    const cli = join(dirname(execPath), "resources", "bin", name);
+    return existsSync(cli) ? cli : null;
+  }
   const marker = ".app/Contents/";
   const at = execPath.indexOf(marker);
   if (at >= 0) {
-    const cli = join(execPath.slice(0, at + marker.length), "Resources", "bin", "orca");
+    const cli = join(execPath.slice(0, at + marker.length), "Resources", "bin", name);
     if (existsSync(cli)) return cli;
   }
   for (let dir = dirname(execPath), depth = 0; depth < 5; dir = dirname(dir), depth += 1) {
-    for (const candidate of [join(dir, "resources", "bin", "orca"), join(dir, "bin", "orca")]) if (existsSync(candidate)) return candidate;
+    for (const candidate of [join(dir, "resources", "bin", name), join(dir, "bin", name)]) if (existsSync(candidate)) return candidate;
   }
   return null;
+}
+
+/** The Windows variables a program needs to start and find its folders; the worker's others stay behind. */
+const WINDOWS_ENV = new Set(["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH"]);
+
+/** A Windows variable by name in any case, as Windows reads them; a plain object (not process.env) is case-sensitive. */
+function windowsVar(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const upper = name.toUpperCase();
+  return Object.entries(env).find(([key, value]) => key.toUpperCase() === upper && value)?.[1];
+}
+
+/**
+ * How the worker runs Orca's CLI, with a small environment of its own aimed at the plugin's Orca profile (none of the
+ * worker's ORCA_* variables, which would make the CLI act for someone else): the shell script macOS and Linux ship
+ * through bash, the native launcher Windows ships directly, without a console window flashing up for each call.
+ */
+export function cliCommand(cli: string, args: string[], profile: string, os: NodeJS.Platform = platform(), env: NodeJS.ProcessEnv = process.env): { file: string; args: string[]; options: { env: NodeJS.ProcessEnv; windowsHide: boolean } } {
+  if (os !== "win32") {
+    return { file: "/bin/bash", args: [cli, ...args], options: { env: { HOME: homedir(), PATH: `${posix.dirname(cli)}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: env.TMPDIR ?? "/tmp", ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
+  }
+  const kept = Object.fromEntries(Object.entries(env).filter(([key, value]) => value && WINDOWS_ENV.has(key.toUpperCase())));
+  const systemRoot = windowsVar(env, "SystemRoot") ?? "C:\\Windows";
+  const path = [win32.dirname(cli), win32.join(systemRoot, "System32"), systemRoot].join(";");
+  return { file: cli, args, options: { env: { ...kept, PATH: path, ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
+}
+
+/** How to ask pi or omp for its models: in a login shell so its own PATH applies, or cmd on Windows. */
+export function listModelsCommand(agent: "pi" | "omp", os: NodeJS.Platform = platform(), env: NodeJS.ProcessEnv = process.env): { file: string; args: string[] } {
+  if (os === "win32") return { file: windowsVar(env, "ComSpec") ?? "cmd.exe", args: ["/d", "/s", "/c", `${agent} --list-models`] };
+  const shell = env.SHELL && existsSync(env.SHELL) ? env.SHELL : "/bin/zsh";
+  return { file: shell, args: ["-lc", `${agent} --list-models`] };
 }
 
 export class OrcaAdapter {
@@ -106,15 +147,20 @@ export class OrcaAdapter {
   teamBin = "agent-team";
   private cli: string | null;
   private profile: string | null;
+  /** Whether Orca named the profile itself; then nothing an agent reports changes it. */
+  private readonly pinned: boolean;
 
   constructor(readonly orca: OrcaWorker) {
     this.cli = cliBeside(process.execPath);
-    this.profile = profileFromParent();
+    // Orca names its profile folder in every plugin worker's environment; older Orcas leave it to a guess.
+    const fromOrca = process.env.ORCA_USER_DATA_PATH || null;
+    this.pinned = !!fromOrca;
+    this.profile = fromOrca ?? profileFromParent();
   }
 
-  /** The profile an agent's shell reported; it wins over a guess. */
+  /** The profile an agent's shell reported; it wins over a guess, never over the one Orca named. */
   learnProfile(userDataPath: string | null | undefined): void {
-    if (userDataPath && userDataPath !== this.profile) this.profile = userDataPath;
+    if (!this.pinned && userDataPath && userDataPath !== this.profile) this.profile = userDataPath;
   }
 
   get cliPath(): string | null {
@@ -139,19 +185,25 @@ export class OrcaAdapter {
   runCli<T = any>(args: string[], timeoutMs = 60_000): Promise<T> {
     const cli = this.cli;
     if (!cli) return Promise.reject(new Error("The orca CLI was not found next to Orca."));
-    const env: NodeJS.ProcessEnv = { HOME: homedir(), PATH: `${dirname(cli)}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: process.env.TMPDIR ?? "/tmp", ORCA_USER_DATA_PATH: this.profile ?? defaultProfile() };
+    const run = cliCommand(cli, [...args, "--json"], this.profilePath);
     return new Promise((resolve, reject) => {
-      execFile("/bin/bash", [cli, ...args, "--json"], { env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
-        let parsed: any = null;
-        try {
-          parsed = JSON.parse(stdout);
-        } catch {
-          // Not JSON: fall through to the error below.
-        }
-        if (parsed?.ok) return resolve(parsed.result as T);
-        const message = parsed?.error?.message ?? error?.message ?? (String(stdout).trim() || "orca CLI failed");
-        reject(Object.assign(new Error(message), { code: parsed?.error?.code as string | undefined }));
-      });
+      try {
+        execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
+          let parsed: any = null;
+          try {
+            parsed = JSON.parse(stdout);
+          } catch {
+            // Not JSON: fall through to the error below.
+          }
+          if (parsed?.ok) return resolve(parsed.result as T);
+          const message = parsed?.error?.message ?? error?.message ?? (String(stdout).trim() || "orca CLI failed");
+          reject(Object.assign(new Error(message), { code: parsed?.error?.code as string | undefined }));
+        });
+      } catch (error) {
+        // Node throws some failures before the call starts; Windows' length limit gets its own message, others stay as they are.
+        const tooLong = commandLineTooLong(error as { code?: unknown }, platform());
+        reject(tooLong ? new Error(tooLong) : error);
+      }
     });
   }
 
@@ -162,9 +214,9 @@ export class OrcaAdapter {
   rawCli(args: string[], timeoutMs = 60_000): Promise<string> {
     const cli = this.cli;
     if (!cli) return Promise.reject(new Error("The orca CLI was not found next to Orca."));
-    const env: NodeJS.ProcessEnv = { HOME: homedir(), PATH: `${dirname(cli)}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: process.env.TMPDIR ?? "/tmp", ORCA_USER_DATA_PATH: this.profile ?? defaultProfile() };
+    const run = cliCommand(cli, args, this.profilePath);
     return new Promise((resolve, reject) => {
-      execFile("/bin/bash", [cli, ...args], { env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(String(stdout))));
+      execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(String(stdout))));
     });
   }
 
@@ -436,14 +488,15 @@ export class OrcaAdapter {
 
   /**
    * The models an agent lists as `provider/id`: pi and omp (which shares pi's command line) print them with
-   * `--list-models`, run in a login shell so their own PATH applies. Cached for 5 minutes; empty when it can't be run.
+   * `--list-models`, run in a login shell so their own PATH applies (cmd on Windows, where npm installs them as
+   * `.cmd` shims). Cached for 5 minutes; empty when it can't be run.
    */
   async agentModels(agent: "pi" | "omp"): Promise<string[]> {
     const known = this.modelLists.get(agent);
     if (known && Date.now() - known.at < 5 * 60_000) return known.models;
-    const shell = process.env.SHELL && existsSync(process.env.SHELL) ? process.env.SHELL : "/bin/zsh";
+    const run = listModelsCommand(agent);
     const models = await new Promise<string[]>((resolve) => {
-      execFile(shell, ["-lc", `${agent} --list-models`], { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => resolve(error && !stdout ? [] : parsePiModels(String(stdout))));
+      execFile(run.file, run.args, { timeout: 20_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error, stdout) => resolve(error && !stdout ? [] : parsePiModels(String(stdout))));
     });
     this.modelLists.set(agent, { at: Date.now(), models });
     return models;
