@@ -16,7 +16,7 @@ import { CLIENT_BIN, handleClient } from "./client";
 import { installClientCommand, removeCurrent, writeCurrent } from "./client-install";
 import { handleShim, initCollaboration, lastMessage, noteAgentWorking, onAgentStatus, startSweep } from "./collab";
 import { onAgentLaunch, onAgentPrompt, type HookDeps } from "./hooks";
-import { listenRetrying } from "./listen";
+import { listenRetrying, privateSocketFolder } from "./listen";
 import { Store } from "./store";
 import { teamOfLead } from "./teams";
 
@@ -205,6 +205,12 @@ export function deactivate(): void {
  * line ends the connection.
  */
 function serveShim(path: string, handle: (request: ShimRequest, caller: Caller | null) => Promise<{ text: string; isError: boolean; data?: unknown }>, log: (message: string) => void): Server {
+  // Only in a folder of this user's alone: no one else can make the socket first, or reach it.
+  const problem = privateSocketFolder(path);
+  if (problem) {
+    log(`agent-team socket: not served at ${path}: ${problem}`);
+    return createServer();
+  }
   // A pipe can't be removed (trying connects to whoever holds it), and goes away with its last holder.
   if (process.platform !== "win32") {
     try {

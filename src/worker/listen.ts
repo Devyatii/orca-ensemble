@@ -1,6 +1,30 @@
 // Serving the `agent-team` socket. On Windows it is a named pipe, which can't be removed like a stale Unix socket: while
 // a worker Orca is replacing still holds it, a new worker's listen fails with EADDRINUSE, so it keeps trying.
+import { chmodSync, lstatSync, mkdirSync, statSync } from "node:fs";
 import type { Server } from "node:net";
+import { homedir } from "node:os";
+import { dirname, sep } from "node:path";
+
+/**
+ * Makes the folder of a Unix socket this user's alone (0700) before the socket is served there: ~/.orca-ensemble, or the
+ * folder in /tmp used when that path is too long, which must then be a real folder of this user's, not a link and not one
+ * someone else made first. Returns what is wrong, or null. Windows pipes have no folder.
+ */
+export function privateSocketFolder(path: string, uid: number | undefined = process.getuid?.(), home: string = homedir()): string | null {
+  if (path.startsWith("\\\\")) return null;
+  const dir = dirname(path);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // In the home folder a link is the user's own doing; elsewhere it may be anyone's.
+    const stat = dir.startsWith(home + sep) ? statSync(dir) : lstatSync(dir);
+    if (!stat.isDirectory()) return `${dir} is not a folder`;
+    if (uid !== undefined && stat.uid !== uid) return `${dir} belongs to another user`;
+    if ((stat.mode & 0o077) !== 0) chmodSync(dir, 0o700);
+    return null;
+  } catch (error) {
+    return String(error);
+  }
+}
 
 /**
  * Listens on a socket or pipe, trying again while another process holds it: every `delayMs` for `attempts` tries, then

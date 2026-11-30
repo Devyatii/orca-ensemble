@@ -1,11 +1,11 @@
 // `orca-ensemble`: drives the Ensemble plugin in Orca from any shell, for other agents and people (see
 // worker/client.ts for the commands). It sends one request to the plugin's worker over its socket and prints the answer.
 //   orca-ensemble <command> [arguments] [--json]      orca-ensemble help
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { socketPath } from "../shared/paths";
+import { socketOwner, socketPath } from "../shared/paths";
 
 function pluginRoot(): string | null {
   try {
@@ -15,20 +15,35 @@ function pluginRoot(): string | null {
   }
 }
 
-/** The worker's socket: the one named, else this plugin folder's, else the one the running plugin wrote down. */
-function socketOf(named: string | undefined): string | null {
-  if (named) return named;
-  if (process.env.ORCA_ENSEMBLE_SOCKET) return process.env.ORCA_ENSEMBLE_SOCKET;
+/**
+ * Where the worker may listen, in order: the socket named (--socket, $ORCA_ENSEMBLE_SOCKET), this plugin folder's, and
+ * the one the running plugin wrote down.
+ */
+function socketsOf(named: string | undefined): string[] {
   const root = pluginRoot();
-  const own = root ? socketPath(root) : null;
-  if (own && existsSync(own)) return own;
+  let current: string | null = null;
   try {
-    const current = JSON.parse(readFileSync(join(homedir(), ".orca-ensemble", "current.json"), "utf8")) as { socket?: unknown };
-    if (typeof current.socket === "string" && existsSync(current.socket)) return current.socket;
+    const written = JSON.parse(readFileSync(join(homedir(), ".orca-ensemble", "current.json"), "utf8")) as { socket?: unknown };
+    if (typeof written.socket === "string") current = written.socket;
   } catch {
     // No running plugin wrote one.
   }
-  return own;
+  return [...new Set([named, process.env.ORCA_ENSEMBLE_SOCKET, root ? socketPath(root) : null, current].filter((path): path is string => !!path))];
+}
+
+/**
+ * Sends the request to the first of `paths` that is this user's socket and answers (another user's may stand where the
+ * plugin's was, see socketOwner); "unreachable" when none does.
+ */
+async function reach(paths: readonly string[], request: unknown, timeoutMs: number): Promise<Awaited<ReturnType<typeof send>>> {
+  for (const path of paths) {
+    const owner = socketOwner(path);
+    if (owner === "foreign") process.stderr.write(`orca-ensemble: ${path} belongs to another user; not using it.\n`);
+    if (owner !== "own") continue;
+    const answer = await send(path, request, timeoutMs);
+    if (answer !== "unreachable") return answer;
+  }
+  return "unreachable";
 }
 
 function readStdin(): Promise<string> {
@@ -97,7 +112,7 @@ async function main(): Promise<number> {
   // `-` reads the rest (a long request or message) from stdin.
   const dash = args.indexOf("-");
   if (dash >= 0) args.splice(dash, 1, (await readStdin()).trim());
-  const path = socketOf(named);
+  const paths = socketsOf(named);
   // `wait` and `start --wait` may take as long as asked, and a little longer.
   const valueOf = (flag: string) => {
     const at = args.indexOf(flag);
@@ -106,7 +121,7 @@ async function main(): Promise<number> {
   const asked = Number.isFinite(valueOf("--timeout")) ? valueOf("--timeout") : valueOf("--wait");
   const timeoutMs = ((Number.isFinite(asked) && asked > 0 ? asked : 540) + 120) * 1000;
   const request = { command, input: { args }, terminalId: null, workspaceId: null, userDataPath: process.env.ORCA_USER_DATA_PATH ?? null, cwd: process.cwd(), client: true };
-  const answer = path ? await send(path, request, timeoutMs) : "unreachable";
+  const answer = await reach(paths, request, timeoutMs);
   if (answer === "unreachable") {
     const message = "orca-ensemble: Orca with the Ensemble plugin is not running (open Orca and enable the plugin in Settings → Plugins).";
     process.stderr.write(json ? `${JSON.stringify({ ok: false, error: message })}\n` : `${message}\n`);

@@ -1,44 +1,68 @@
 "use strict";
 
 // src/cli/orca-ensemble.ts
-var import_node_fs = require("node:fs");
+var import_node_fs2 = require("node:fs");
 var import_node_net = require("node:net");
-var import_node_os = require("node:os");
-var import_node_path = require("node:path");
+var import_node_os2 = require("node:os");
+var import_node_path2 = require("node:path");
 
 // src/shared/paths.ts
 var import_node_crypto = require("node:crypto");
+var import_node_fs = require("node:fs");
+var import_node_os = require("node:os");
+var import_node_path = require("node:path");
 function rootKey(pluginRoot2) {
   return (0, import_node_crypto.createHash)("sha256").update(pluginRoot2).digest("hex").slice(0, 12);
 }
 function folderKey(pluginRoot2, os) {
   return rootKey(os === "win32" ? pluginRoot2.toLowerCase() : pluginRoot2);
 }
-function socketPath(pluginRoot2, os = process.platform) {
-  if (os === "win32") return `\\\\.\\pipe\\orca-ensemble-${folderKey(pluginRoot2, os)}`;
-  return `/tmp/orca-ensemble-${folderKey(pluginRoot2, os)}.sock`;
+var SOCKET_MAX = 100;
+function socketPath(pluginRoot2, os = process.platform, home = (0, import_node_os.homedir)(), uid = process.getuid?.()) {
+  const key = folderKey(pluginRoot2, os);
+  if (os === "win32") return `\\\\.\\pipe\\orca-ensemble-${key}`;
+  const own = import_node_path.posix.join(home, ".orca-ensemble", `${key}.sock`);
+  return Buffer.byteLength(own) <= SOCKET_MAX ? own : `/tmp/orca-ensemble-${uid ?? "user"}/${key}.sock`;
+}
+function socketOwner(path, uid = process.getuid?.()) {
+  if (path.startsWith("\\\\")) return "own";
+  try {
+    const stat = (0, import_node_fs.lstatSync)(path);
+    if (!stat.isSocket()) return "none";
+    return uid === void 0 || stat.uid === uid ? "own" : "foreign";
+  } catch {
+    return "none";
+  }
 }
 
 // src/cli/orca-ensemble.ts
 function pluginRoot() {
   try {
-    return (0, import_node_fs.realpathSync)((0, import_node_path.join)((0, import_node_path.dirname)((0, import_node_fs.realpathSync)(process.argv[1] ?? __filename)), ".."));
+    return (0, import_node_fs2.realpathSync)((0, import_node_path2.join)((0, import_node_path2.dirname)((0, import_node_fs2.realpathSync)(process.argv[1] ?? __filename)), ".."));
   } catch {
     return null;
   }
 }
-function socketOf(named) {
-  if (named) return named;
-  if (process.env.ORCA_ENSEMBLE_SOCKET) return process.env.ORCA_ENSEMBLE_SOCKET;
+function socketsOf(named) {
   const root = pluginRoot();
-  const own = root ? socketPath(root) : null;
-  if (own && (0, import_node_fs.existsSync)(own)) return own;
+  let current = null;
   try {
-    const current = JSON.parse((0, import_node_fs.readFileSync)((0, import_node_path.join)((0, import_node_os.homedir)(), ".orca-ensemble", "current.json"), "utf8"));
-    if (typeof current.socket === "string" && (0, import_node_fs.existsSync)(current.socket)) return current.socket;
+    const written = JSON.parse((0, import_node_fs2.readFileSync)((0, import_node_path2.join)((0, import_node_os2.homedir)(), ".orca-ensemble", "current.json"), "utf8"));
+    if (typeof written.socket === "string") current = written.socket;
   } catch {
   }
-  return own;
+  return [...new Set([named, process.env.ORCA_ENSEMBLE_SOCKET, root ? socketPath(root) : null, current].filter((path) => !!path))];
+}
+async function reach(paths, request, timeoutMs) {
+  for (const path of paths) {
+    const owner = socketOwner(path);
+    if (owner === "foreign") process.stderr.write(`orca-ensemble: ${path} belongs to another user; not using it.
+`);
+    if (owner !== "own") continue;
+    const answer = await send(path, request, timeoutMs);
+    if (answer !== "unreachable") return answer;
+  }
+  return "unreachable";
 }
 function readStdin() {
   return new Promise((resolve) => {
@@ -104,7 +128,7 @@ async function main() {
   const command = args.shift() ?? "help";
   const dash = args.indexOf("-");
   if (dash >= 0) args.splice(dash, 1, (await readStdin()).trim());
-  const path = socketOf(named);
+  const paths = socketsOf(named);
   const valueOf = (flag) => {
     const at = args.indexOf(flag);
     return at >= 0 ? Number(args[at + 1]) : Number.NaN;
@@ -112,7 +136,7 @@ async function main() {
   const asked = Number.isFinite(valueOf("--timeout")) ? valueOf("--timeout") : valueOf("--wait");
   const timeoutMs = ((Number.isFinite(asked) && asked > 0 ? asked : 540) + 120) * 1e3;
   const request = { command, input: { args }, terminalId: null, workspaceId: null, userDataPath: process.env.ORCA_USER_DATA_PATH ?? null, cwd: process.cwd(), client: true };
-  const answer = path ? await send(path, request, timeoutMs) : "unreachable";
+  const answer = await reach(paths, request, timeoutMs);
   if (answer === "unreachable") {
     const message = "orca-ensemble: Orca with the Ensemble plugin is not running (open Orca and enable the plugin in Settings \u2192 Plugins).";
     process.stderr.write(json ? `${JSON.stringify({ ok: false, error: message })}

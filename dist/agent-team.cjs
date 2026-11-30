@@ -1,9 +1,9 @@
 "use strict";
 
 // src/cli/agent-team.ts
-var import_node_fs2 = require("node:fs");
+var import_node_fs3 = require("node:fs");
 var import_node_net = require("node:net");
-var import_node_path2 = require("node:path");
+var import_node_path3 = require("node:path");
 
 // src/shared/agents.ts
 var CHAT_AGENTS = /* @__PURE__ */ new Set(["claude", "codex", "omp", "grok", "cursor", "kimi", "copilot"]);
@@ -37,15 +37,31 @@ function jsonInputProblem(text, error) {
 
 // src/shared/paths.ts
 var import_node_crypto = require("node:crypto");
+var import_node_fs = require("node:fs");
+var import_node_os = require("node:os");
+var import_node_path = require("node:path");
 function rootKey(pluginRoot2) {
   return (0, import_node_crypto.createHash)("sha256").update(pluginRoot2).digest("hex").slice(0, 12);
 }
 function folderKey(pluginRoot2, os) {
   return rootKey(os === "win32" ? pluginRoot2.toLowerCase() : pluginRoot2);
 }
-function socketPath(pluginRoot2, os = process.platform) {
-  if (os === "win32") return `\\\\.\\pipe\\orca-ensemble-${folderKey(pluginRoot2, os)}`;
-  return `/tmp/orca-ensemble-${folderKey(pluginRoot2, os)}.sock`;
+var SOCKET_MAX = 100;
+function socketPath(pluginRoot2, os = process.platform, home = (0, import_node_os.homedir)(), uid = process.getuid?.()) {
+  const key = folderKey(pluginRoot2, os);
+  if (os === "win32") return `\\\\.\\pipe\\orca-ensemble-${key}`;
+  const own = import_node_path.posix.join(home, ".orca-ensemble", `${key}.sock`);
+  return Buffer.byteLength(own) <= SOCKET_MAX ? own : `/tmp/orca-ensemble-${uid ?? "user"}/${key}.sock`;
+}
+function socketOwner(path, uid = process.getuid?.()) {
+  if (path.startsWith("\\\\")) return "own";
+  try {
+    const stat = (0, import_node_fs.lstatSync)(path);
+    if (!stat.isSocket()) return "none";
+    return uid === void 0 || stat.uid === uid ? "own" : "foreign";
+  } catch {
+    return "none";
+  }
 }
 function orcaCliName(os = process.platform) {
   return os === "win32" ? "orca.exe" : "orca";
@@ -56,12 +72,12 @@ function commandLineTooLong(error, os = process.platform) {
 
 // src/cli/orca-cli.ts
 var import_node_child_process = require("node:child_process");
-var import_node_fs = require("node:fs");
-var import_node_path = require("node:path");
+var import_node_fs2 = require("node:fs");
+var import_node_path2 = require("node:path");
 function orcaCli() {
-  if (process.env.ORCA_CLI_COMMAND && (0, import_node_fs.existsSync)(process.env.ORCA_CLI_COMMAND)) return process.env.ORCA_CLI_COMMAND;
-  const beside = process.env.ORCA_CLI_BIN_DIR ? (0, import_node_path.join)(process.env.ORCA_CLI_BIN_DIR, orcaCliName()) : null;
-  if (beside && (0, import_node_fs.existsSync)(beside)) return beside;
+  if (process.env.ORCA_CLI_COMMAND && (0, import_node_fs2.existsSync)(process.env.ORCA_CLI_COMMAND)) return process.env.ORCA_CLI_COMMAND;
+  const beside = process.env.ORCA_CLI_BIN_DIR ? (0, import_node_path2.join)(process.env.ORCA_CLI_BIN_DIR, orcaCliName()) : null;
+  if (beside && (0, import_node_fs2.existsSync)(beside)) return beside;
   return "orca";
 }
 function runOrca(args, timeoutMs) {
@@ -87,8 +103,8 @@ function runOrca(args, timeoutMs) {
 
 // src/cli/agent-team.ts
 function pluginRoot() {
-  const here = (0, import_node_path2.dirname)((0, import_node_fs2.realpathSync)(process.argv[1] ?? __filename));
-  return (0, import_node_fs2.realpathSync)((0, import_node_path2.join)(here, ".."));
+  const here = (0, import_node_path3.dirname)((0, import_node_fs3.realpathSync)(process.argv[1] ?? __filename));
+  return (0, import_node_fs3.realpathSync)((0, import_node_path3.join)(here, ".."));
 }
 function readStdin(waitMs) {
   return new Promise((resolve) => {
@@ -145,10 +161,25 @@ async function main() {
     // This command can run Orca's CLI for the plugin, as this agent (see runOrca).
     protocol: 2
   };
-  const path = process.env.AGENT_TEAM_SOCKET || socketPath(pluginRoot());
+  const paths = [...new Set([process.env.AGENT_TEAM_SOCKET, socketPath(pluginRoot())].filter((path) => !!path))];
+  const warned = /* @__PURE__ */ new Set();
+  const reach = async () => {
+    for (const path of paths) {
+      const owner = socketOwner(path);
+      if (owner === "foreign" && !warned.has(path)) {
+        warned.add(path);
+        process.stderr.write(`agent-team: ${path} belongs to another user; not using it.
+`);
+      }
+      if (owner !== "own") continue;
+      const outcome = await send(path, request);
+      if (outcome.kind !== "unreachable") return outcome;
+    }
+    return { kind: "unreachable" };
+  };
   const safe = /* @__PURE__ */ new Set(["help", "status", "wait", "board", "read"]);
   for (let attempt = 0; ; attempt += 1) {
-    const outcome = await send(path, request);
+    const outcome = await reach();
     if (outcome.kind === "reply") {
       (outcome.isError ? process.stderr : process.stdout).write(outcome.text.endsWith("\n") ? outcome.text : `${outcome.text}
 `);

@@ -6,7 +6,7 @@ import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { callerHandle } from "../shared/agents";
 import { jsonInputProblem } from "../shared/json";
-import { socketPath } from "../shared/paths";
+import { socketOwner, socketPath } from "../shared/paths";
 import { runOrca } from "./orca-cli";
 
 function pluginRoot(): string {
@@ -71,11 +71,28 @@ async function main(): Promise<number> {
     // This command can run Orca's CLI for the plugin, as this agent (see runOrca).
     protocol: 2,
   };
-  const path = process.env.AGENT_TEAM_SOCKET || socketPath(pluginRoot());
+  // The plugin's socket: the one the launch hook named, else this plugin folder's (an agent started by a version before
+  // 0.5.9 names the old /tmp socket). Only a socket of this user's is used: another user's may stand where the plugin's
+  // was (see socketOwner).
+  const paths = [...new Set([process.env.AGENT_TEAM_SOCKET, socketPath(pluginRoot())].filter((path): path is string => !!path))];
+  const warned = new Set<string>();
+  const reach = async (): Promise<Outcome> => {
+    for (const path of paths) {
+      const owner = socketOwner(path);
+      if (owner === "foreign" && !warned.has(path)) {
+        warned.add(path);
+        process.stderr.write(`agent-team: ${path} belongs to another user; not using it.\n`);
+      }
+      if (owner !== "own") continue;
+      const outcome = await send(path, request);
+      if (outcome.kind !== "unreachable") return outcome;
+    }
+    return { kind: "unreachable" };
+  };
   // Reading commands are safe to send again when the plugin restarted under them (Orca reloads it on updates).
   const safe = new Set(["help", "status", "wait", "board", "read"]);
   for (let attempt = 0; ; attempt += 1) {
-    const outcome = await send(path, request);
+    const outcome = await reach();
     if (outcome.kind === "reply") {
       (outcome.isError ? process.stderr : process.stdout).write(outcome.text.endsWith("\n") ? outcome.text : `${outcome.text}\n`);
       return outcome.isError ? 1 : 0;
@@ -98,8 +115,10 @@ async function main(): Promise<number> {
   }
 }
 
+type Outcome = { kind: "reply"; text: string; isError: boolean } | { kind: "dropped" } | { kind: "unreachable" };
+
 /** One request over the socket: the plugin's reply, the connection dropped before one, or no plugin listening. */
-function send(path: string, request: unknown): Promise<{ kind: "reply"; text: string; isError: boolean } | { kind: "dropped" } | { kind: "unreachable" }> {
+function send(path: string, request: unknown): Promise<Outcome> {
   return new Promise((resolve) => {
     const socket = connect(path);
     let buffer = "";

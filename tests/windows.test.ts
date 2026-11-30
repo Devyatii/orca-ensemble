@@ -198,10 +198,10 @@ describe("Orca's model catalog on Windows", () => {
 });
 
 describe("the agent-team socket", () => {
-  it("is a named pipe on Windows and a Unix socket in /tmp elsewhere", () => {
+  it("is a named pipe on Windows and a Unix socket in the user's ~/.orca-ensemble elsewhere", () => {
     const key = rootKey("/plugins/ensemble");
     expect(socketPath("/plugins/ensemble", "win32")).toBe(`\\\\.\\pipe\\orca-ensemble-${key}`);
-    expect(socketPath("/plugins/ensemble", "darwin")).toBe(`/tmp/orca-ensemble-${key}.sock`);
+    expect(socketPath("/plugins/ensemble", "darwin", "/Users/me")).toBe(`/Users/me/.orca-ensemble/${key}.sock`);
   });
 
   it("names the same pipe however the plugin folder's path is cased on Windows, where paths ignore case", () => {

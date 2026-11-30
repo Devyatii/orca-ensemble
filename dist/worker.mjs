@@ -6,10 +6,10 @@ var __export = (target, all) => {
 };
 
 // src/worker/main.ts
-import { chmodSync as chmodSync2, realpathSync as realpathSync2, unlinkSync as unlinkSync2 } from "node:fs";
+import { chmodSync as chmodSync3, realpathSync as realpathSync2, unlinkSync as unlinkSync2 } from "node:fs";
 import { createServer } from "node:net";
-import { homedir as homedir4 } from "node:os";
-import { dirname as dirname4, join as join10 } from "node:path";
+import { homedir as homedir5 } from "node:os";
+import { dirname as dirname5, join as join10 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/shared/json.ts
@@ -81,16 +81,19 @@ function isPromptLanguage(value) {
 // src/shared/paths.ts
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 function rootKey(pluginRoot2) {
   return createHash("sha256").update(pluginRoot2).digest("hex").slice(0, 12);
 }
 function folderKey(pluginRoot2, os) {
   return rootKey(os === "win32" ? pluginRoot2.toLowerCase() : pluginRoot2);
 }
-function socketPath(pluginRoot2, os = process.platform) {
-  if (os === "win32") return `\\\\.\\pipe\\orca-ensemble-${folderKey(pluginRoot2, os)}`;
-  return `/tmp/orca-ensemble-${folderKey(pluginRoot2, os)}.sock`;
+var SOCKET_MAX = 100;
+function socketPath(pluginRoot2, os = process.platform, home2 = homedir(), uid = process.getuid?.()) {
+  const key2 = folderKey(pluginRoot2, os);
+  if (os === "win32") return `\\\\.\\pipe\\orca-ensemble-${key2}`;
+  const own2 = posix.join(home2, ".orca-ensemble", `${key2}.sock`);
+  return Buffer.byteLength(own2) <= SOCKET_MAX ? own2 : `/tmp/orca-ensemble-${uid ?? "user"}/${key2}.sock`;
 }
 function orcaCliName(os = process.platform) {
   return os === "win32" ? "orca.exe" : "orca";
@@ -118,7 +121,7 @@ var ENV = {
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir as homedir2, platform } from "node:os";
-import { dirname, join as join2, posix, win32 } from "node:path";
+import { dirname, join as join2, posix as posix2, win32 } from "node:path";
 
 // src/shared/agents.ts
 var SURFACES = ["chat", "terminal"];
@@ -291,7 +294,7 @@ function windowsVar(env, name2) {
 }
 function cliCommand(cli, args, profile, os = platform(), env = process.env) {
   if (os !== "win32") {
-    return { file: "/bin/bash", args: [cli, ...args], options: { env: { HOME: homedir2(), PATH: `${posix.dirname(cli)}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: env.TMPDIR ?? "/tmp", ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
+    return { file: "/bin/bash", args: [cli, ...args], options: { env: { HOME: homedir2(), PATH: `${posix2.dirname(cli)}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: env.TMPDIR ?? "/tmp", ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
   }
   const kept = Object.fromEntries(Object.entries(env).filter(([key2, value]) => value && WINDOWS_ENV.has(key2.toUpperCase())));
   const systemRoot = windowsVar(env, "SystemRoot") ?? "C:\\Windows";
@@ -11867,7 +11870,7 @@ function installClientCommand(home2) {
 }
 
 // src/worker/hooks.ts
-import { posix as posix2, win32 as win322 } from "node:path";
+import { posix as posix3, win32 as win322 } from "node:path";
 function shellWords(command) {
   const words = [];
   let current = "";
@@ -11964,7 +11967,7 @@ var sourceText2 = (session) => session.source.kind === "file" ? session.source.f
 async function onAgentLaunch(deps, event) {
   const os = deps.platform ?? process.platform;
   if (os === "win32" && isWslPath(workspaceParts(event.workspaceId).path)) return event;
-  const bin = (os === "win32" ? win322 : posix2).join(deps.pluginRoot, "bin");
+  const bin = (os === "win32" ? win322 : posix3).join(deps.pluginRoot, "bin");
   const env = { ...withBinOnPath(event.env, bin, os), [ENV.socket]: deps.socket, [ENV.bin]: bin, [ENV.node]: deps.nodeBin };
   let words;
   try {
@@ -12036,6 +12039,23 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "") };
 }
 
 // src/worker/listen.ts
+import { chmodSync as chmodSync2, lstatSync as lstatSync2, mkdirSync as mkdirSync3, statSync } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { dirname as dirname4, sep } from "node:path";
+function privateSocketFolder(path, uid = process.getuid?.(), home2 = homedir4()) {
+  if (path.startsWith("\\\\")) return null;
+  const dir = dirname4(path);
+  try {
+    mkdirSync3(dir, { recursive: true, mode: 448 });
+    const stat = dir.startsWith(home2 + sep) ? statSync(dir) : lstatSync2(dir);
+    if (!stat.isDirectory()) return `${dir} is not a folder`;
+    if (uid !== void 0 && stat.uid !== uid) return `${dir} belongs to another user`;
+    if ((stat.mode & 63) !== 0) chmodSync2(dir, 448);
+    return null;
+  } catch (error2) {
+    return String(error2);
+  }
+}
 function listenRetrying(server, path, log, attempts = 20, delayMs = 500) {
   let tries = 0;
   let timer;
@@ -12058,7 +12078,7 @@ function listenRetrying(server, path, log, attempts = 20, delayMs = 500) {
 
 // src/worker/main.ts
 var pluginRoot = (() => {
-  const here = dirname4(fileURLToPath(import.meta.url));
+  const here = dirname5(fileURLToPath(import.meta.url));
   try {
     return realpathSync2(join10(here, ".."));
   } catch {
@@ -12161,7 +12181,7 @@ async function activate(orca2) {
   orca2.commands.register("ensemble.installCommand", async () => {
     const zh = locale.startsWith("zh");
     try {
-      const path = installClientCommand(homedir4());
+      const path = installClientCommand(homedir5());
       return zh ? `\u5DF2\u5B89\u88C5 ${path}\u3002\u5176\u4ED6 agent \u6216\u7EC8\u7AEF\u53EF\u4EE5\u8FD0\u884C \`${CLIENT_BIN} help\` \u6765\u9A71\u52A8\u56E2\u961F\uFF08\u9700\u8981 ~/.local/bin \u5728 PATH \u4E0A\uFF0C\u5426\u5219\u7528\u5B8C\u6574\u8DEF\u5F84\uFF09\u3002` : `Installed ${path}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`;
     } catch (error2) {
       return zh ? `\u5B89\u88C5\u5931\u8D25\uFF1A${String(error2)}` : `Could not install the command: ${String(error2)}`;
@@ -12177,7 +12197,7 @@ async function activate(orca2) {
     return handleShim(request, caller);
   }, (message) => orca2.log(message));
   try {
-    writeCurrent(homedir4(), { socket: socketPath(pluginRoot), pluginRoot, node: process.execPath, pid: process.pid });
+    writeCurrent(homedir5(), { socket: socketPath(pluginRoot), pluginRoot, node: process.execPath, pid: process.pid });
   } catch {
   }
   const stopSweep = startSweep();
@@ -12197,7 +12217,7 @@ async function activate(orca2) {
     stopSweep();
     clearInterval(liveness);
     server.close();
-    removeCurrent(homedir4(), process.pid);
+    removeCurrent(homedir5(), process.pid);
   });
 }
 var deactivateHandlers = [];
@@ -12205,6 +12225,11 @@ function deactivate() {
   for (const handler of deactivateHandlers.splice(0)) handler();
 }
 function serveShim(path, handle, log) {
+  const problem = privateSocketFolder(path);
+  if (problem) {
+    log(`agent-team socket: not served at ${path}: ${problem}`);
+    return createServer();
+  }
   if (process.platform !== "win32") {
     try {
       unlinkSync2(path);
@@ -12284,7 +12309,7 @@ function serveShim(path, handle, log) {
   if (process.platform !== "win32") {
     server.on("listening", () => {
       try {
-        chmodSync2(path, 384);
+        chmodSync3(path, 384);
       } catch {
       }
     });
