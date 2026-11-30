@@ -196,6 +196,22 @@ function parsePiModels(output) {
   }
   return [...new Set(models)];
 }
+function parseOmpModels(output) {
+  let catalog;
+  try {
+    catalog = JSON.parse(output);
+  } catch {
+    return null;
+  }
+  const rows = catalog?.models;
+  if (!Array.isArray(rows)) return null;
+  const selectors = /* @__PURE__ */ new Set();
+  for (const row of rows) {
+    const selector = row?.selector;
+    if (typeof selector === "string" && selector.trim()) selectors.add(selector.trim());
+  }
+  return [...selectors];
+}
 function resolvePiModel(model, known) {
   const wanted = model.trim();
   if (!known.length) return { ok: true, model: wanted };
@@ -282,10 +298,10 @@ function cliCommand(cli, args, profile, os = platform(), env = process.env) {
   const path = [win32.dirname(cli), win32.join(systemRoot, "System32"), systemRoot].join(";");
   return { file: cli, args, options: { env: { ...kept, PATH: path, ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
 }
-function listModelsCommand(agent, os = platform(), env = process.env) {
-  if (os === "win32") return { file: windowsVar(env, "ComSpec") ?? "cmd.exe", args: ["/d", "/s", "/c", `${agent} --list-models`] };
+function listModelsCommand(agent, os = platform(), env = process.env, line = `${agent} --list-models`) {
+  if (os === "win32") return { file: windowsVar(env, "ComSpec") ?? "cmd.exe", args: ["/d", "/s", "/c", line] };
   const shell = env.SHELL && existsSync(env.SHELL) ? env.SHELL : "/bin/zsh";
-  return { file: shell, args: ["-lc", `${agent} --list-models`] };
+  return { file: shell, args: ["-lc", line] };
 }
 var OrcaAdapter = class _OrcaAdapter {
   constructor(orca2) {
@@ -600,19 +616,29 @@ var OrcaAdapter = class _OrcaAdapter {
   // ----- Models the host's agents can run
   modelLists = /* @__PURE__ */ new Map();
   /**
-   * The models an agent lists as `provider/id`: pi and omp (which shares pi's command line) print them with
-   * `--list-models`, run in a login shell so their own PATH applies (cmd on Windows, where npm installs them as
-   * `.cmd` shims). Cached for 5 minutes; empty when it can't be run.
+   * The model selectors an agent lists, run in a login shell so its own PATH applies (cmd on Windows, where npm
+   * installs them as `.cmd` shims). OMP 19 prints them as JSON (`omp models --json`); OMP before that, and pi, print the
+   * table `--list-models` gave. Cached for 5 minutes; empty when it can't be run.
    */
   async agentModels(agent) {
     const known = this.modelLists.get(agent);
     if (known && Date.now() - known.at < 5 * 6e4) return known.models;
-    const run = listModelsCommand(agent);
-    const models = await new Promise((resolve) => {
-      execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve(error2 && !stdout ? [] : parsePiModels(String(stdout))));
-    });
+    let models = agent === "omp" ? await this.ompModelSelectors() : null;
+    if (models === null) {
+      const run = listModelsCommand(agent);
+      models = await new Promise((resolve) => {
+        execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve(error2 && !stdout ? [] : parsePiModels(String(stdout))));
+      });
+    }
     this.modelLists.set(agent, { at: Date.now(), models });
     return models;
+  }
+  /** OMP 19's JSON catalog; null on an OMP that predates it, which uses the same table format as Pi. */
+  ompModelSelectors() {
+    const run = listModelsCommand("omp", platform(), process.env, "omp models --json");
+    return new Promise((resolve) => {
+      execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve(error2 ? null : parseOmpModels(String(stdout))));
+    });
   }
   /** pi's models as `provider/id`. */
   piModels() {

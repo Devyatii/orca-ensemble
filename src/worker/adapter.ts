@@ -9,7 +9,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
-import { chatHandleFromPaneKey, chatSessionId, isChatHandle, parsePiModels, type Surface } from "../shared/agents";
+import { chatHandleFromPaneKey, chatSessionId, isChatHandle, parseOmpModels, parsePiModels, type Surface } from "../shared/agents";
 import { commandLineTooLong, orcaCliName } from "../shared/paths";
 import { callerIs } from "./caller";
 
@@ -127,11 +127,14 @@ export function cliCommand(cli: string, args: string[], profile: string, os: Nod
   return { file: cli, args, options: { env: { ...kept, PATH: path, ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
 }
 
-/** How to ask pi or omp for its models: in a login shell so its own PATH applies, or cmd on Windows. */
-export function listModelsCommand(agent: "pi" | "omp", os: NodeJS.Platform = platform(), env: NodeJS.ProcessEnv = process.env): { file: string; args: string[] } {
-  if (os === "win32") return { file: windowsVar(env, "ComSpec") ?? "cmd.exe", args: ["/d", "/s", "/c", `${agent} --list-models`] };
+/**
+ * How to ask pi or omp for its models (`<agent> --list-models`, or another fixed command line of the plugin's own, such
+ * as `omp models --json`): in a login shell so its own PATH applies, or cmd on Windows.
+ */
+export function listModelsCommand(agent: "pi" | "omp", os: NodeJS.Platform = platform(), env: NodeJS.ProcessEnv = process.env, line = `${agent} --list-models`): { file: string; args: string[] } {
+  if (os === "win32") return { file: windowsVar(env, "ComSpec") ?? "cmd.exe", args: ["/d", "/s", "/c", line] };
   const shell = env.SHELL && existsSync(env.SHELL) ? env.SHELL : "/bin/zsh";
-  return { file: shell, args: ["-lc", `${agent} --list-models`] };
+  return { file: shell, args: ["-lc", line] };
 }
 
 export class OrcaAdapter {
@@ -487,19 +490,30 @@ export class OrcaAdapter {
   private modelLists = new Map<string, { at: number; models: string[] }>();
 
   /**
-   * The models an agent lists as `provider/id`: pi and omp (which shares pi's command line) print them with
-   * `--list-models`, run in a login shell so their own PATH applies (cmd on Windows, where npm installs them as
-   * `.cmd` shims). Cached for 5 minutes; empty when it can't be run.
+   * The model selectors an agent lists, run in a login shell so its own PATH applies (cmd on Windows, where npm
+   * installs them as `.cmd` shims). OMP 19 prints them as JSON (`omp models --json`); OMP before that, and pi, print the
+   * table `--list-models` gave. Cached for 5 minutes; empty when it can't be run.
    */
   async agentModels(agent: "pi" | "omp"): Promise<string[]> {
     const known = this.modelLists.get(agent);
     if (known && Date.now() - known.at < 5 * 60_000) return known.models;
-    const run = listModelsCommand(agent);
-    const models = await new Promise<string[]>((resolve) => {
-      execFile(run.file, run.args, { timeout: 20_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error, stdout) => resolve(error && !stdout ? [] : parsePiModels(String(stdout))));
-    });
+    let models = agent === "omp" ? await this.ompModelSelectors() : null;
+    if (models === null) {
+      const run = listModelsCommand(agent);
+      models = await new Promise<string[]>((resolve) => {
+        execFile(run.file, run.args, { timeout: 20_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error, stdout) => resolve(error && !stdout ? [] : parsePiModels(String(stdout))));
+      });
+    }
     this.modelLists.set(agent, { at: Date.now(), models });
     return models;
+  }
+
+  /** OMP 19's JSON catalog; null on an OMP that predates it, which uses the same table format as Pi. */
+  private ompModelSelectors(): Promise<string[] | null> {
+    const run = listModelsCommand("omp", platform(), process.env, "omp models --json");
+    return new Promise((resolve) => {
+      execFile(run.file, run.args, { timeout: 20_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error, stdout) => resolve(error ? null : parseOmpModels(String(stdout))));
+    });
   }
 
   /** pi's models as `provider/id`. */
