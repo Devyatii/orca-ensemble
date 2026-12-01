@@ -138,7 +138,7 @@ async function main() {
   const request = { command, input: { args }, terminalId: null, workspaceId: null, userDataPath: process.env.ORCA_USER_DATA_PATH ?? null, cwd: process.cwd(), client: true };
   const answer = await reach(paths, request, timeoutMs);
   if (answer === "unreachable") {
-    const message = "orca-ensemble: Orca with the Ensemble plugin is not running (open Orca and enable the plugin in Settings \u2192 Plugins).";
+    const message = "orca-ensemble: Orca with the Ensemble plugin is not running (open Orca and enable the plugin in Settings → Plugins).";
     process.stderr.write(json ? `${JSON.stringify({ ok: false, error: message })}
 ` : `${message}
 `);

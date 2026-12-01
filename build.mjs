@@ -22,7 +22,10 @@ mkdirSync("dist", { recursive: true });
 // The frames' scripts are build intermediates: each is inlined into its .html, and Orca loads only the .html.
 mkdirSync("build/frames", { recursive: true });
 
-const common = { bundle: true, logLevel: "info", sourcemap: false, legalComments: "none" };
+// UTF-8 output: esbuild otherwise writes every non-ASCII character (the Chinese prompts and UI text) as \uXXXX, long
+// runs of which read like an encoded payload to a reviewer or a scanner. Node reads module source as UTF-8, and the
+// frames are inlined into HTML that declares UTF-8, so the strings are the same at runtime.
+const common = { bundle: true, logLevel: "info", sourcemap: false, legalComments: "none", charset: "utf8" };
 const targets = [
   { ...common, entryPoints: ["src/worker/main.ts"], outfile: "dist/worker.mjs", platform: "node", format: "esm", target: "node20", banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" } },
   { ...common, entryPoints: ["src/cli/agent-team.ts"], outfile: "dist/agent-team.cjs", platform: "node", format: "cjs", target: "node18" },

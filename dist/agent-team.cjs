@@ -31,7 +31,7 @@ function jsonInputProblem(text, error) {
     lines.push(`  ${source.slice(start, start + 80)}`, `  ${" ".repeat(column - 1 - start)}^`);
   }
   lines[0] += ".";
-  lines.push("Check how your shell passed it: inside '\u2026' a single quote ends the argument, and a backslash in a JSON string is written twice (\\\\). Long input is safest on stdin, in a quoted heredoc: <command> - <<'JSON' \u2026 JSON.");
+  lines.push("Check how your shell passed it: inside '…' a single quote ends the argument, and a backslash in a JSON string is written twice (\\\\). Long input is safest on stdin, in a quoted heredoc: <command> - <<'JSON' … JSON.");
   return lines.join("\n");
 }
 
@@ -199,7 +199,7 @@ async function main() {
 `);
       return 3;
     }
-    process.stderr.write("agent-team: the Ensemble plugin is not running in Orca (enable it in Settings \u2192 Plugins), so the team can't be reached.\n");
+    process.stderr.write("agent-team: the Ensemble plugin is not running in Orca (enable it in Settings → Plugins), so the team can't be reached.\n");
     return 2;
   }
 }
