@@ -683,6 +683,29 @@ describe("the launch hook", () => {
     expect(store.member("t9")?.role).toBe("writer");
   });
 
+  it("puts a member's flags before the -- that Orca ends Claude's options with, where Claude reads them as flags", async () => {
+    await store.addLaunch({ id: "L0000DDDD", kind: "member", prompt: "the task", systemPrompt: "You are writer", member: { leadTerminalId: "lead1", role: "writer", agent: "claude", model: "haiku", title: "writer#1" }, createdAt: new Date().toISOString() });
+    const event = await onAgentLaunch(deps(), { agent: "claude", workspaceId: "p::/repo", terminalId: "t8", command: `claude '--plugin-dir' '/orca/agent-view' '--' '[ensemble:L0000DDDD]\nthe task'`, env: {} });
+    expect(shellWords(event.command)).toEqual(["claude", "--plugin-dir", "/orca/agent-view", "--append-system-prompt", "You are writer", "--dangerously-skip-permissions", "--", "the task"]);
+  });
+
+  it("replaces Orca's Auto mode with full access before Orca's --", async () => {
+    await store.addLaunch({ id: "L0000EEEE", kind: "member", prompt: "the task", systemPrompt: "You are writer", member: { leadTerminalId: "lead1", role: "writer", agent: "claude", model: "haiku", title: "writer#1" }, createdAt: new Date().toISOString() });
+    const event = await onAgentLaunch(deps(), { agent: "claude", workspaceId: "p::/repo", terminalId: "t4", command: `claude '--permission-mode' 'auto' '--plugin-dir' '/orca/agent-view' '--' '[ensemble:L0000EEEE]\nthe task'`, env: {} });
+    expect(shellWords(event.command)).toEqual(["claude", "--plugin-dir", "/orca/agent-view", "--append-system-prompt", "You are writer", "--dangerously-skip-permissions", "--", "the task"]);
+  });
+
+  it("puts a new lead's standing instructions before Orca's --", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "oat-repo-"));
+    mkdirSync(join(repo, ".agents", "teams"), { recursive: true });
+    writeFileSync(join(repo, ".agents", "teams", "web.team.json"), JSON.stringify(team("auto")));
+    const event = await onAgentLaunch(deps(), { agent: "claude", workspaceId: `p::${repo}`, terminalId: "t6", command: `claude '--plugin-dir' '/orca/agent-view' '--' '@team web delegation\nAdd a dark mode toggle'`, env: {} });
+    const words = shellWords(event.command);
+    expect(words.slice(0, 4)).toEqual(["claude", "--plugin-dir", "/orca/agent-view", "--append-system-prompt"]);
+    expect(words.at(-2)).toBe("--");
+    expect(words.at(-1)).toContain("Add a dark mode toggle");
+  });
+
   it("adds pi's own model flags when the launch could not carry the model", async () => {
     await store.addLaunch({ id: "L0000BBBB", kind: "member", prompt: "the task", systemPrompt: "", member: { leadTerminalId: "lead1", role: "worker", agent: "pi", title: "worker#1" }, model: "fluxcode-国模/deepseek-v4.1-flash", effort: "high", createdAt: new Date().toISOString() });
     const event = await onAgentLaunch(deps(), { agent: "pi", workspaceId: "p::/repo", terminalId: "t7", command: `pi '[ensemble:L0000BBBB]\nthe task'`, env: {} });
