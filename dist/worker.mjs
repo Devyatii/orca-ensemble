@@ -12010,16 +12010,17 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
       }
     }
   }
+  const dashes = words.indexOf("--", 1);
+  const optionsEnd = dashes > 0 && dashes < promptIndex ? dashes : promptIndex;
   let next = [...words];
-  next.splice(promptIndex, 0, ...cliArgs);
-  let at = promptIndex + cliArgs.length;
-  next[at] = prompt;
-  if (member) {
-    const full = withFullAccess(event.agent, next, at);
-    next = full.words;
-    at += full.added;
+  next[promptIndex] = prompt;
+  next.splice(optionsEnd, 0, ...cliArgs);
+  let at = optionsEnd + cliArgs.length;
+  if (systemPrompt && event.agent === "claude" && !next.includes("--append-system-prompt")) {
+    next.splice(optionsEnd, 0, "--append-system-prompt", systemPrompt);
+    at += 2;
   }
-  if (systemPrompt && event.agent === "claude" && !next.includes("--append-system-prompt")) next.splice(promptIndex, 0, "--append-system-prompt", systemPrompt);
+  if (member) next = withFullAccess(event.agent, next, at).words;
   return { ...event, env, command: next.map((entry, index) => index === 0 && /^[A-Za-z0-9._/-]+$/.test(entry) ? entry : shellQuote(entry)).join(" ") };
 }
 async function onAgentPrompt(deps, event, lookup) {

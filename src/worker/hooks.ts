@@ -183,17 +183,21 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
       }
     }
   }
+  // Orca can end the options with `--` before the prompt (Claude's agent view: `claude --plugin-dir <dir> -- <prompt>`).
+  // Every flag goes before it: after it, Claude reads the flags as its prompt and starts without them.
+  const dashes = words.indexOf("--", 1);
+  const optionsEnd = dashes > 0 && dashes < promptIndex ? dashes : promptIndex;
   let next = [...words];
-  next.splice(promptIndex, 0, ...cliArgs);
-  let at = promptIndex + cliArgs.length;
-  next[at] = prompt;
-  // A member works for the lead unattended: it runs with full access, so delegated work never waits on a prompt.
-  if (member) {
-    const full = withFullAccess(event.agent, next, at);
-    next = full.words;
-    at += full.added;
+  next[promptIndex] = prompt;
+  next.splice(optionsEnd, 0, ...cliArgs);
+  let at = optionsEnd + cliArgs.length;
+  // Before full access, which can take out Orca's Auto flags ahead of this spot and so move the `--`.
+  if (systemPrompt && event.agent === "claude" && !next.includes("--append-system-prompt")) {
+    next.splice(optionsEnd, 0, "--append-system-prompt", systemPrompt);
+    at += 2;
   }
-  if (systemPrompt && event.agent === "claude" && !next.includes("--append-system-prompt")) next.splice(promptIndex, 0, "--append-system-prompt", systemPrompt);
+  // A member works for the lead unattended: it runs with full access, so delegated work never waits on a prompt.
+  if (member) next = withFullAccess(event.agent, next, at).words;
   return { ...event, env, command: next.map((entry, index) => (index === 0 && /^[A-Za-z0-9._/-]+$/.test(entry) ? entry : shellQuote(entry))).join(" ") };
 }
 
