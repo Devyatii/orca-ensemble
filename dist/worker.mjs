@@ -171,21 +171,22 @@ var AUTO_ARGS = {
   codex: "--approve-for-me"
 };
 var wordsOf = (args) => args.split(/\s+/).filter(Boolean);
-var indexOfRun = (words, run) => words.findIndex((_, at) => run.every((word, k) => words[at + k] === word));
-function withFullAccess(agent, words, before) {
+var indexOfRun = (words, run, text2) => words.findIndex((_, at) => run.every((word, k) => at + k < words.length && text2(words[at + k]) === word));
+var PLAIN = { text: (word) => word, make: (text2) => text2 };
+function withFullAccess(agent, words, before, kind = PLAIN) {
   const full = FULL_ACCESS_ARGS[agent.trim()];
   if (!full) return { words: [...words], added: 0 };
   const yolo = wordsOf(full);
-  if (indexOfRun(words, yolo) >= 0) return { words: [...words], added: 0 };
+  if (indexOfRun(words, yolo, kind.text) >= 0) return { words: [...words], added: 0 };
   let next = [...words];
   let at = before;
   const auto = AUTO_ARGS[agent.trim()] ? wordsOf(AUTO_ARGS[agent.trim()]) : [];
-  const autoAt = auto.length ? indexOfRun(next, auto) : -1;
+  const autoAt = auto.length ? indexOfRun(next, auto, kind.text) : -1;
   if (autoAt > 0) {
     next.splice(autoAt, auto.length);
     if (autoAt < at) at -= auto.length;
   }
-  next = [...next.slice(0, at), ...yolo, ...next.slice(at)];
+  next = [...next.slice(0, at), ...yolo.map(kind.make), ...next.slice(at)];
   return { words: next, added: next.length - words.length };
 }
 function parsePiModels(output) {
@@ -11871,11 +11872,16 @@ function installClientCommand(home2) {
 
 // src/worker/hooks.ts
 import { posix as posix3, win32 as win322 } from "node:path";
-function shellWords(command) {
+function shellTokens(command) {
   const words = [];
   let current = "";
-  let has = false;
+  let start = -1;
   let quote = null;
+  const end = (at) => {
+    if (start >= 0) words.push({ value: current, source: command.slice(start, at) });
+    current = "";
+    start = -1;
+  };
   for (let index = 0; index < command.length; index += 1) {
     const char = command[index];
     if (quote === "'") {
@@ -11885,22 +11891,16 @@ function shellWords(command) {
       if (char === '"') quote = null;
       else if (char === "\\" && index + 1 < command.length && '"\\$`\n'.includes(command[index + 1])) current += command[++index];
       else current += char;
-    } else if (char === "'" || char === '"') {
-      quote = char;
-      has = true;
-    } else if (char === "\\" && index + 1 < command.length) {
-      current += command[++index];
-      has = true;
     } else if (/\s/.test(char)) {
-      if (has || current) words.push(current);
-      current = "";
-      has = false;
+      end(index);
     } else {
-      current += char;
-      has = true;
+      if (start < 0) start = index;
+      if (char === "'" || char === '"') quote = char;
+      else if (char === "\\" && index + 1 < command.length) current += command[++index];
+      else current += char;
     }
   }
-  if (has || current) words.push(current);
+  end(command.length);
   return words;
 }
 function shellQuote(word) {
@@ -11969,12 +11969,13 @@ async function onAgentLaunch(deps, event) {
   if (os === "win32" && isWslPath(workspaceParts(event.workspaceId).path)) return event;
   const bin = (os === "win32" ? win322 : posix3).join(deps.pluginRoot, "bin");
   const env = { ...withBinOnPath(event.env, bin, os), [ENV.socket]: deps.socket, [ENV.bin]: bin, [ENV.node]: deps.nodeBin };
-  let words;
+  let tokens;
   try {
-    words = shellWords(event.command);
+    tokens = shellTokens(event.command);
   } catch {
     return { ...event, env };
   }
+  const words = tokens.map((token) => token.value);
   const promptIndex = words.findIndex((word2, index) => index > 0 && (LAUNCH_MARKER.test(word2) || TEAM_DIRECTIVE.test(word2)));
   if (promptIndex < 0 || !event.terminalId) return { ...event, env };
   const word = words[promptIndex];
@@ -12012,16 +12013,17 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
   }
   const dashes = words.indexOf("--", 1);
   const optionsEnd = dashes > 0 && dashes < promptIndex ? dashes : promptIndex;
-  let next = [...words];
-  next[promptIndex] = prompt;
-  next.splice(optionsEnd, 0, ...cliArgs);
+  const added = (...values) => values.map((value) => ({ value }));
+  let next = [...tokens];
+  next[promptIndex] = { value: prompt };
+  next.splice(optionsEnd, 0, ...added(...cliArgs));
   let at = optionsEnd + cliArgs.length;
-  if (systemPrompt && event.agent === "claude" && !next.includes("--append-system-prompt")) {
-    next.splice(optionsEnd, 0, "--append-system-prompt", systemPrompt);
+  if (systemPrompt && event.agent === "claude" && !next.some((token) => token.value === "--append-system-prompt")) {
+    next.splice(optionsEnd, 0, ...added("--append-system-prompt", systemPrompt));
     at += 2;
   }
-  if (member) next = withFullAccess(event.agent, next, at).words;
-  return { ...event, env, command: next.map((entry, index) => index === 0 && /^[A-Za-z0-9._/-]+$/.test(entry) ? entry : shellQuote(entry)).join(" ") };
+  if (member) next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
+  return { ...event, env, command: next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ") };
 }
 async function onAgentPrompt(deps, event, lookup) {
   if (deps.store.lead(event.terminalId) || deps.store.member(event.terminalId)) return null;

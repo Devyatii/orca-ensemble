@@ -100,26 +100,36 @@ const AUTO_ARGS: Readonly<Record<string, string>> = {
 };
 
 const wordsOf = (args: string) => args.split(/\s+/).filter(Boolean);
-const indexOfRun = (words: readonly string[], run: readonly string[]) => words.findIndex((_, at) => run.every((word, k) => words[at + k] === word));
+const indexOfRun = <T>(words: readonly T[], run: readonly string[], text: (word: T) => string) => words.findIndex((_, at) => run.every((word, k) => at + k < words.length && text(words[at + k]!) === word));
+
+/** How full access reads and makes a command's words: plain strings, or words that carry more (the launch hook's). */
+export interface WordKind<T> {
+  text(word: T): string;
+  make(text: string): T;
+}
+
+const PLAIN: WordKind<string> = { text: (word) => word, make: (text) => text };
 
 /**
  * A command's words with the agent's full-access arguments, put before `before` (the prompt): unchanged when they are
  * there already or the agent has none; Orca's Auto arguments for it are taken out.
  */
-export function withFullAccess(agent: string, words: readonly string[], before: number): { words: string[]; added: number } {
+export function withFullAccess(agent: string, words: readonly string[], before: number): { words: string[]; added: number };
+export function withFullAccess<T>(agent: string, words: readonly T[], before: number, kind: WordKind<T>): { words: T[]; added: number };
+export function withFullAccess<T>(agent: string, words: readonly T[], before: number, kind: WordKind<T> = PLAIN as unknown as WordKind<T>): { words: T[]; added: number } {
   const full = FULL_ACCESS_ARGS[agent.trim()];
   if (!full) return { words: [...words], added: 0 };
   const yolo = wordsOf(full);
-  if (indexOfRun(words, yolo) >= 0) return { words: [...words], added: 0 };
+  if (indexOfRun(words, yolo, kind.text) >= 0) return { words: [...words], added: 0 };
   let next = [...words];
   let at = before;
   const auto = AUTO_ARGS[agent.trim()] ? wordsOf(AUTO_ARGS[agent.trim()]!) : [];
-  const autoAt = auto.length ? indexOfRun(next, auto) : -1;
+  const autoAt = auto.length ? indexOfRun(next, auto, kind.text) : -1;
   if (autoAt > 0) {
     next.splice(autoAt, auto.length);
     if (autoAt < at) at -= auto.length;
   }
-  next = [...next.slice(0, at), ...yolo, ...next.slice(at)];
+  next = [...next.slice(0, at), ...yolo.map(kind.make), ...next.slice(at)];
   return { words: next, added: next.length - words.length };
 }
 

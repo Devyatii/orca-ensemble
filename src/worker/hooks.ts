@@ -11,12 +11,27 @@ import type { OrcaWorker } from "./adapter";
 import type { LeadSession, Store, TeamSource } from "./store";
 import { resolveNamedTeam } from "./teams";
 
-/** Splits a POSIX shell command into words (quotes and backslashes as a shell reads them). */
-export function shellWords(command: string): string[] {
-  const words: string[] = [];
+/** A word of a shell command: its value, and the text it was written as when it comes from the command as given. */
+export interface ShellWord {
+  value: string;
+  source?: string;
+}
+
+/**
+ * Splits a POSIX shell command into words (quotes and backslashes as a shell reads them), keeping each word's source
+ * text: a launch command can be a compound one (Orca starts omp as `printenv … && test -f "$ORCA_OMP_FRESH_CONFIG" && omp
+ * --config "$ORCA_OMP_FRESH_CONFIG" …`), whose operators, redirections and expansions must reach the shell as written.
+ */
+export function shellTokens(command: string): ShellWord[] {
+  const words: ShellWord[] = [];
   let current = "";
-  let has = false;
+  let start = -1;
   let quote: "'" | '"' | null = null;
+  const end = (at: number) => {
+    if (start >= 0) words.push({ value: current, source: command.slice(start, at) });
+    current = "";
+    start = -1;
+  };
   for (let index = 0; index < command.length; index += 1) {
     const char = command[index]!;
     if (quote === "'") {
@@ -26,23 +41,22 @@ export function shellWords(command: string): string[] {
       if (char === '"') quote = null;
       else if (char === "\\" && index + 1 < command.length && '"\\$`\n'.includes(command[index + 1]!)) current += command[++index];
       else current += char;
-    } else if (char === "'" || char === '"') {
-      quote = char;
-      has = true;
-    } else if (char === "\\" && index + 1 < command.length) {
-      current += command[++index];
-      has = true;
     } else if (/\s/.test(char)) {
-      if (has || current) words.push(current);
-      current = "";
-      has = false;
+      end(index);
     } else {
-      current += char;
-      has = true;
+      if (start < 0) start = index;
+      if (char === "'" || char === '"') quote = char;
+      else if (char === "\\" && index + 1 < command.length) current += command[++index];
+      else current += char;
     }
   }
-  if (has || current) words.push(current);
+  end(command.length);
   return words;
+}
+
+/** Splits a POSIX shell command into words (quotes and backslashes as a shell reads them). */
+export function shellWords(command: string): string[] {
+  return shellTokens(command).map((word) => word.value);
 }
 
 /** Quotes a word for a POSIX shell, as Orca does. */
@@ -142,12 +156,13 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   if (os === "win32" && isWslPath(workspaceParts(event.workspaceId).path)) return event;
   const bin = (os === "win32" ? win32 : posix).join(deps.pluginRoot, "bin");
   const env = { ...withBinOnPath(event.env, bin, os), [ENV.socket]: deps.socket, [ENV.bin]: bin, [ENV.node]: deps.nodeBin };
-  let words: string[];
+  let tokens: ShellWord[];
   try {
-    words = shellWords(event.command);
+    tokens = shellTokens(event.command);
   } catch {
     return { ...event, env };
   }
+  const words = tokens.map((token) => token.value);
   const promptIndex = words.findIndex((word, index) => index > 0 && (LAUNCH_MARKER.test(word) || TEAM_DIRECTIVE.test(word)));
   if (promptIndex < 0 || !event.terminalId) return { ...event, env };
   const word = words[promptIndex]!;
@@ -187,18 +202,20 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   // Every flag goes before it: after it, Claude reads the flags as its prompt and starts without them.
   const dashes = words.indexOf("--", 1);
   const optionsEnd = dashes > 0 && dashes < promptIndex ? dashes : promptIndex;
-  let next = [...words];
-  next[promptIndex] = prompt;
-  next.splice(optionsEnd, 0, ...cliArgs);
+  // Words the plugin adds or changes are quoted; every other word keeps the text it was written as.
+  const added = (...values: string[]): ShellWord[] => values.map((value) => ({ value }));
+  let next = [...tokens];
+  next[promptIndex] = { value: prompt };
+  next.splice(optionsEnd, 0, ...added(...cliArgs));
   let at = optionsEnd + cliArgs.length;
   // Before full access, which can take out Orca's Auto flags ahead of this spot and so move the `--`.
-  if (systemPrompt && event.agent === "claude" && !next.includes("--append-system-prompt")) {
-    next.splice(optionsEnd, 0, "--append-system-prompt", systemPrompt);
+  if (systemPrompt && event.agent === "claude" && !next.some((token) => token.value === "--append-system-prompt")) {
+    next.splice(optionsEnd, 0, ...added("--append-system-prompt", systemPrompt));
     at += 2;
   }
   // A member works for the lead unattended: it runs with full access, so delegated work never waits on a prompt.
-  if (member) next = withFullAccess(event.agent, next, at).words;
-  return { ...event, env, command: next.map((entry, index) => (index === 0 && /^[A-Za-z0-9._/-]+$/.test(entry) ? entry : shellQuote(entry))).join(" ") };
+  if (member) next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
+  return { ...event, env, command: next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ") };
 }
 
 /** A prompt to an agent that starts with `@team` (a native launch whose prompt came after start). */
