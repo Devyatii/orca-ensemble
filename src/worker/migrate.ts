@@ -1,4 +1,4 @@
-// Versions before 0.5.14 kept their state in a folder per installed version, so an update started over with no teams.
+// Versions before 0.5.15 kept their state in a folder per installed version, so an update started over with no teams.
 // Now every installed version shares one folder (see dataDir); on its first start there it takes in what the versions
 // Orca still keeps beside it left in theirs, once each.
 import { mkdirSync } from "node:fs";

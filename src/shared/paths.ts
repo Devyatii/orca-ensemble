@@ -118,7 +118,7 @@ export function dataDir(pluginRoot: string, os: NodeJS.Platform = process.platfo
   return join(homedir(), ".orca-ensemble", folderKey(versionsFolder(pluginRoot, os) ?? pluginRoot, os));
 }
 
-/** Where versions before 0.5.14 kept their state: a folder per plugin folder, so per installed version. */
+/** Where versions before 0.5.15 kept their state: a folder per plugin folder, so per installed version. */
 export function versionDataDir(pluginRoot: string, os: NodeJS.Platform = process.platform): string {
   return join(homedir(), ".orca-ensemble", folderKey(pluginRoot, os));
 }
