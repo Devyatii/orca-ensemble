@@ -37,7 +37,7 @@ class FakeOrca extends OrcaAdapter {
     const surface = input.surface ?? "terminal";
     this.launched.push({ terminalId, agent: input.agent, model: input.model, prompt: input.prompt, surface });
     this.agents.set(terminalId, { terminalId, title: null, agent: input.agent, state: "working", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
-    return { terminalId, surface };
+    return { terminalId, surface, note: null };
   }
   override async send(terminalId: string, text: string) {
     this.sent.push({ terminalId, text });

@@ -121,14 +121,14 @@ var ENV = {
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir as homedir2, platform } from "node:os";
-import { dirname, join as join2, posix as posix2, win32 } from "node:path";
+import { delimiter, dirname, join as join2, posix as posix2, win32 } from "node:path";
 
 // src/shared/agents.ts
 var SURFACES = ["chat", "terminal"];
 var CHAT_AGENTS = /* @__PURE__ */ new Set(["claude", "codex", "omp", "grok", "cursor", "kimi", "copilot"]);
 var TERMINAL_ONLY = /* @__PURE__ */ new Set(["pi"]);
 var canChat = (agent) => CHAT_AGENTS.has(agent.trim());
-var CHAT_OFFERED = /* @__PURE__ */ new Set([...CHAT_AGENTS, "opencode"]);
+var CHAT_OFFERED = /* @__PURE__ */ new Set([...CHAT_AGENTS, "opencode", "dsh"]);
 function surfaceOf(runtime) {
   const agent = runtime.agent.trim();
   if (TERMINAL_ONLY.has(agent)) return "terminal";
@@ -159,6 +159,9 @@ var FULL_ACCESS_ARGS = {
   gemini: "--yolo",
   cursor: "--yolo",
   kimi: "--auto",
+  opencode: "--auto",
+  antigravity: "--dangerously-skip-permissions",
+  zcode: "--mode yolo",
   "qwen-code": "--approval-mode yolo",
   droid: "--auto high",
   grok: "--permission-mode bypassPermissions",
@@ -253,6 +256,7 @@ var LaunchRefused = class extends Error {
 };
 function launchRefusal(message) {
   if (/can['’]t open as a chat|cannot open as a chat|no structured session/i.test(message)) return "chat";
+  if (/only supports --model and --effort in chat mode/i.test(message)) return "model-chat";
   if (/does not support launch-time model selection/i.test(message)) return "model";
   return null;
 }
@@ -288,6 +292,21 @@ function cliBeside(execPath, os = platform()) {
   }
   return null;
 }
+function cliFromEnv(env = process.env, os = platform()) {
+  const name2 = orcaCliName(os);
+  for (const candidate of [env.ORCA_CLI_COMMAND, env.ORCA_CLI_BIN_DIR ? join2(env.ORCA_CLI_BIN_DIR, name2) : null]) if (candidate && existsSync(candidate)) return candidate;
+  return null;
+}
+function cliOnPath(env = process.env, os = platform()) {
+  if (os === "win32") return null;
+  const name2 = orcaCliName(os);
+  for (const dir of (env.PATH ?? "").split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join2(dir, name2);
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
 var WINDOWS_ENV = /* @__PURE__ */ new Set(["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH"]);
 function windowsVar(env, name2) {
   const upper = name2.toUpperCase();
@@ -310,7 +329,7 @@ function listModelsCommand(agent, os = platform(), env = process.env, line = `${
 var OrcaAdapter = class _OrcaAdapter {
   constructor(orca2) {
     this.orca = orca2;
-    this.cli = cliBeside(process.execPath);
+    this.cli = cliBeside(process.execPath) ?? cliFromEnv() ?? cliOnPath();
     const fromOrca = process.env.ORCA_USER_DATA_PATH || null;
     this.pinned = !!fromOrca;
     this.profile = fromOrca ?? profileFromParent();
@@ -351,7 +370,7 @@ var OrcaAdapter = class _OrcaAdapter {
   /** Runs `orca <args> --json` against the plugin's Orca; resolves with its `result`. */
   runCli(args, timeoutMs = 6e4) {
     const cli = this.cli;
-    if (!cli) return Promise.reject(new Error("The orca CLI was not found next to Orca."));
+    if (!cli) return Promise.reject(new Error("The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH."));
     const run = cliCommand(cli, [...args, "--json"], this.profilePath);
     return new Promise((resolve, reject) => {
       try {
@@ -377,7 +396,7 @@ var OrcaAdapter = class _OrcaAdapter {
    */
   rawCli(args, timeoutMs = 6e4) {
     const cli = this.cli;
-    if (!cli) return Promise.reject(new Error("The orca CLI was not found next to Orca."));
+    if (!cli) return Promise.reject(new Error("The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH."));
     const run = cliCommand(cli, args, this.profilePath);
     return new Promise((resolve, reject) => {
       execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error2, stdout) => error2 ? reject(error2) : resolve(String(stdout)));
@@ -532,9 +551,14 @@ var OrcaAdapter = class _OrcaAdapter {
   }
   /**
    * Starts an agent in the workspace at `path`, as a chat or in a terminal, with an optional model, effort and first
-   * prompt. Throws LaunchRefused when Orca refuses the surface or the model before starting anything.
+   * prompt. When Orca refuses the model, the launch is retried where the model works (an agent that takes one only as a
+   * chat) or without it, and `note` says which. Throws LaunchRefused when Orca refuses the surface before starting.
    */
   async launch(input) {
+    return this.withModelFallback(input, (reduced) => this.launchOnce({ ...input, ...reduced }));
+  }
+  /** A launch exactly as asked; a model Orca won't pass is LaunchRefused, for `launch` to retry. */
+  async launchOnce(input) {
     const surface = input.surface ?? "terminal";
     const args = ["agent", "launch", "--agent", input.agent, "--worktree", `path:${input.path}`, "--surface", surface, "--prompt", input.prompt];
     if (input.model) args.push("--model", input.model);
@@ -547,8 +571,35 @@ var OrcaAdapter = class _OrcaAdapter {
     this.noteLaunched(terminalId, input.agent, ran);
     return { terminalId, surface: ran };
   }
+  /**
+   * A launch that keeps the model where Orca can pass it: an agent that takes a model only in its chat is started as a
+   * chat (`"chat"`); any other agent Orca won't give a model is started without it (`"model"`), and its own configured
+   * model applies. A chat refusal stays a LaunchRefused for the caller, which retries in a terminal.
+   */
+  async withModelFallback(input, run) {
+    const surface = input.surface ?? "terminal";
+    try {
+      return { ...await run(input), note: null };
+    } catch (error2) {
+      if (!(error2 instanceof LaunchRefused) || !input.model) throw error2;
+      if (error2.reason === "model-chat" && surface !== "chat" && input.chatPrompt) {
+        try {
+          return { ...await run({ ...input, surface: "chat", prompt: input.chatPrompt }), note: "chat" };
+        } catch (again) {
+          if (!(again instanceof LaunchRefused) || again.reason !== "chat") throw again;
+        }
+        return { ...await run({ ...input, model: void 0, effort: void 0, surface: "terminal" }), note: "model" };
+      }
+      if (error2.reason === "model" || error2.reason === "model-chat") return { ...await run({ ...input, model: void 0, effort: void 0 }), note: "model" };
+      throw error2;
+    }
+  }
   /** Creates a worktree workspace in a project and starts the lead in it; returns the lead's terminal or chat. */
   async createWorkspace(input) {
+    return this.withModelFallback(input, (reduced) => this.createWorkspaceOnce({ ...input, ...reduced }));
+  }
+  /** A worktree and its lead exactly as asked; a model Orca won't pass is LaunchRefused, for the retry above. */
+  async createWorkspaceOnce(input) {
     const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", input.surface ?? "terminal", "--prompt", input.prompt, "--activate"];
     if (input.model) args.push("--model", input.model);
     if (input.model && input.effort) args.push("--effort", input.effort);
@@ -643,6 +694,23 @@ var OrcaAdapter = class _OrcaAdapter {
     return new Promise((resolve) => {
       execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve(error2 ? null : parseOmpModels(String(stdout))));
     });
+  }
+  installed = null;
+  /**
+   * The agent CLIs this host has, as `orca agent installed --json` lists them (its `id`s); null when the CLI can't say.
+   * Cached for a minute: it is only read for suggestions, never to decide whether a launch works.
+   */
+  async installedAgents() {
+    if (this.installed && Date.now() - this.installed.at < 6e4) return this.installed.agents;
+    let agents = null;
+    try {
+      const result = await this.runCli(["agent", "installed"], 2e4);
+      agents = (result.agents ?? []).map((entry) => typeof entry === "string" ? entry : entry.id ?? "").filter(Boolean);
+    } catch {
+      agents = null;
+    }
+    this.installed = { at: Date.now(), agents };
+    return agents;
   }
   /** pi's models as `provider/id`. */
   piModels() {
@@ -7637,6 +7705,7 @@ var TEAMS_DIR = ".agents/teams";
 var TEAM_SUFFIX = ".team.json";
 var KNOWN_AGENTS = [
   "claude",
+  "claude-agent-teams",
   "codex",
   "omp",
   "gemini",
@@ -7650,7 +7719,10 @@ var KNOWN_AGENTS = [
   "grok",
   "kiro",
   "hermes",
-  "codebuddy"
+  "codebuddy",
+  "antigravity",
+  "dsh",
+  "zcode"
 ];
 var MODEL_SUGGESTIONS = {
   claude: ["opus", "sonnet", "haiku", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
@@ -8403,9 +8475,9 @@ var EXAMPLE_ZH = {
   roles: [{ name: "<角色名，小写英文>", agent: "<agent cli>", model: "<可选的模型 id>", folders: ["<相对路径>"], instructions: "<这个角色做什么>" }],
   candidates: [{ name: "<简短标识，可留空>", agent: "<agent cli>", model: "<可选的模型 id>", notes: "擅长 / 适合：…\n成本或速度：…\n不要交给它：…" }]
 };
-function plannerPrompt(goal, file, language) {
+function plannerPrompt(goal, file, language, known = KNOWN_AGENTS) {
   const given = goal.trim();
-  const agents = KNOWN_AGENTS.join(" ");
+  const agents = known.join(" ");
   if (language === "zh") {
     return [
       "[ensemble] 请为这个项目设计一个智能体团队，并把它写成团队文件。团队由一个协调器带领，成员在协调器的工作区里各自运行在自己的 agent CLI 和模型上。",
@@ -9227,18 +9299,23 @@ ${P.memberStartPrompt(ctx.team, spec, prompt)}`;
   let notes = [];
   let started;
   try {
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, surface: wanted, as: leadId });
+    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
   } catch (error2) {
     if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
     notes = [lang === "zh" ? `${spec.name}：Orca 这个版本不能以图形界面打开 ${spec.agent}，改用命令行（终端）。` : `${spec.name}: this Orca cannot open ${spec.agent} as a chat here; started it in a terminal instead.`];
     started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
   }
+  if (started.note) notes.push(launchNoteText(spec.agent, started.note, lang));
   const { terminalId } = started;
   const ran = started.surface;
   if (!store.member(terminalId)) await store.setMember({ terminalId, ...member, surface: ran, createdAt: now() });
   void orca().rename(terminalId, title);
   seenWorking.delete(terminalId);
-  return { agentId: terminalId, title, continued: false, surface: ran, note: notes[0] ?? null };
+  return { agentId: terminalId, title, continued: false, surface: ran, note: notes.join(" ") || null };
+}
+function launchNoteText(agent, note, lang) {
+  if (note === "chat") return lang === "zh" ? `${agent}：这个智能体只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent}: this agent takes a model only as a chat; it was started as one.`;
+  return lang === "zh" ? `${agent}：这个智能体不在启动时接收模型，改用它自己配置的模型。` : `${agent}: this agent doesn't take a model at launch; it runs its configured model.`;
 }
 async function attachWorker(ctx, leadId, member, spec, lang) {
   const teamRun = store.leadRun(leadId, true);
@@ -11275,12 +11352,21 @@ function createApi(deps) {
     const wanted = surfaceOf(lead);
     const model = lead.model && lead.agent === "pi" ? await resolveModel(lead.model) : lead.model;
     const prompt = input.prompt;
+    let started;
     try {
-      return await adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, prompt, focus: true, surface: wanted });
+      started = await adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, prompt, chatPrompt: input.chatPrompt, focus: true, surface: wanted });
     } catch (error2) {
       if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
-      return adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, prompt, focus: true, surface: "terminal" });
+      started = await adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, prompt, focus: true, surface: "terminal" });
     }
+    await noteLaunchAdjustment(lead.agent, started.note);
+    return started;
+  }
+  async function noteLaunchAdjustment(agent, note) {
+    if (!note) return;
+    const zh = deps.locale().toLowerCase().startsWith("zh");
+    const text2 = note === "chat" ? zh ? `${agent} 只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent} takes a model only as a chat; it was started as one.` : zh ? `${agent} 不在启动时接收模型，改用它自己配置的模型。` : `${agent} doesn't take a model at launch; it runs its configured model.`;
+    await adapter.notify("Ensemble", text2).catch(() => void 0);
   }
   function notInWsl(path) {
     if ((deps.platform ?? process.platform) === "win32" && isWslPath(path)) throw new Error("Agent teams can't run in a WSL workspace yet: its agents can't reach the plugin. Pick a Windows workspace.");
@@ -11309,11 +11395,12 @@ ${prompt}`;
 ${prompt}`;
     if (input.newWorkspace && input.projectPath) {
       await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path: "" }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
-      const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: marked, surface: wanted }).catch(async (error2) => {
+      const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: marked, chatPrompt: chatMarked, surface: wanted }).catch(async (error2) => {
         if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
         return adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: `[ensemble:${launchId}]
-${prompt}`, surface: "terminal" });
+${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
       });
+      await noteLaunchAdjustment(team.lead.agent, made.note);
       await store2.updateIndex((index) => {
         const lead = index.leads[made.terminalId];
         index.leads[made.terminalId] = { ...lead ?? { ...base, terminalId: made.terminalId, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, workspaceId: lead?.workspaceId ?? made.workspaceId, path: made.path, projectName: baseName(input.projectPath) };
@@ -11323,7 +11410,7 @@ ${prompt}`, surface: "terminal" });
     const path = input.workspacePath ?? input.projectPath;
     if (!path) throw new Error("Pick a workspace or a project.");
     await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
-    const { terminalId } = await startLead({ path, team, prompt: marked });
+    const { terminalId } = await startLead({ path, team, prompt: marked, chatPrompt: chatMarked });
     await store2.updateIndex((index) => {
       const lead = index.leads[terminalId];
       index.leads[terminalId] = { ...lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, path, projectName: baseName(path) };
@@ -11415,7 +11502,7 @@ ${prompt}`, surface: "terminal" });
       let file = `${TEAMS_DIR}/${teamFileName(name2 || "team")}`;
       for (let index = 2; existsSync3(join8(root, file)); index += 1) file = `${TEAMS_DIR}/${teamFileName(`${name2 || "team"}-${index}`)}`;
       const launchId = newLaunchId();
-      const prompt = plannerPrompt(goal, file, lang);
+      const prompt = plannerPrompt(goal, file, lang, await adapter.installedAgents() ?? KNOWN_AGENTS);
       await store2.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
       const { terminalId } = await adapter.launch({ path: root, agent: agent || "claude", model, prompt: `[ensemble:${launchId}]
 ${prompt}`, focus: false });
@@ -11459,6 +11546,8 @@ ${prompt}`, focus: false });
     // An agent's models for the team editor: Orca's own list, else its CLI's, else suggestions. `wait`: when Orca has no
     // list yet, have it list them (as its model picker does when opened), which runs the agent's CLI.
     agentModels: async ({ agent, wait }) => modelChoices(agent, wait === true, { orca: (name2, waiting) => orcaModels.list(name2, waiting), cli: (name2) => adapter.agentModels(name2) }),
+    /** The agent CLIs this host has, for the editor's suggestions: null when Orca can't list them. */
+    installedAgents: async () => adapter.installedAgents(),
     validateTeam: async ({ team }) => {
       const checked = checkTeam(team);
       return checked.ok ? { ok: true, team: checked.team } : { ok: false, errors: checked.errors };
@@ -11963,6 +12052,7 @@ function withBinOnPath(env, bin, os) {
   const rest = Object.fromEntries(Object.entries(env).filter(([name2]) => name2.toUpperCase() !== "PATH"));
   return { ...rest, [key2]: `${bin};${env[key2] ?? process.env.PATH ?? ""}` };
 }
+var warnedNoFullAccess = /* @__PURE__ */ new Set();
 var sourceText2 = (session) => session.source.kind === "file" ? session.source.file : session.source.kind === "preset" ? `the preset "${teamTitle(session.team)}"` : "the team chosen at start";
 async function onAgentLaunch(deps, event) {
   const os = deps.platform ?? process.platform;
@@ -12022,7 +12112,13 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
     next.splice(optionsEnd, 0, ...added("--append-system-prompt", systemPrompt));
     at += 2;
   }
-  if (member) next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
+  if (member) {
+    if (!FULL_ACCESS_ARGS[event.agent] && !warnedNoFullAccess.has(event.agent)) {
+      warnedNoFullAccess.add(event.agent);
+      deps.orca.log(`${PLUGIN_MESSAGE_PREFIX} ${event.agent} has no known full-access flag: its members may wait on a permission prompt.`);
+    }
+    next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
+  }
   return { ...event, env, command: next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ") };
 }
 async function onAgentPrompt(deps, event, lookup) {
@@ -12096,7 +12192,7 @@ async function activate(orca2) {
   await store2.load();
   initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), join10(pluginRoot, "bin", "agent-team"));
   const problems = [];
-  if (!adapter.cliPath) problems.push("The orca CLI was not found beside Orca, so members can't be started or messaged in the background.");
+  if (!adapter.cliPath) problems.push("The orca CLI was not found (it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH), so members can't be started or messaged in the background.");
   const settings = async () => {
     const read = (await orca2.host.call("settings.get", {}).catch(() => ({ settings: {} }))).settings;
     const language = read.language === "zh" || read.language === "en" ? read.language : "auto";

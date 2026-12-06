@@ -8,7 +8,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir, platform } from "node:os";
-import { dirname, join, posix, win32 } from "node:path";
+import { delimiter, dirname, join, posix, win32 } from "node:path";
 import { chatHandleFromPaneKey, chatSessionId, isChatHandle, parseOmpModels, parsePiModels, type Surface } from "../shared/agents";
 import { commandLineTooLong, orcaCliName } from "../shared/paths";
 import { callerIs } from "./caller";
@@ -37,16 +37,26 @@ export interface AgentRow {
   sessionId?: string | null;
 }
 
-/** A refused launch, by why: the agent can't be a chat there, or Orca can't give it a model at launch. */
+/**
+ * Why Orca refused a launch: the agent can't be a chat there ("chat"), Orca can't give it a model at launch ("model"),
+ * or it takes a model only in its chat ("model-chat"; dsh is one).
+ */
+export type LaunchRefusal = "chat" | "model" | "model-chat";
+
+/** A refused launch, by why. */
 export class LaunchRefused extends Error {
-  constructor(readonly reason: "chat" | "model", message: string) {
+  constructor(readonly reason: LaunchRefusal, message: string) {
     super(message);
   }
 }
 
+/** What a retried launch gave up: the model ("model"), or the terminal it was asked for ("chat"). */
+export type LaunchNote = "model" | "chat" | null;
+
 /** Orca refusing a launch before it started anything: as a chat, or with a model it can't pass to this agent. */
-export function launchRefusal(message: string): "chat" | "model" | null {
+export function launchRefusal(message: string): LaunchRefusal | null {
   if (/can['’]t open as a chat|cannot open as a chat|no structured session/i.test(message)) return "chat";
+  if (/only supports --model and --effort in chat mode/i.test(message)) return "model-chat";
   if (/does not support launch-time model selection/i.test(message)) return "model";
   return null;
 }
@@ -103,6 +113,32 @@ export function cliBeside(execPath: string, os: NodeJS.Platform = platform()): s
   return null;
 }
 
+/**
+ * The `orca` CLI Orca names in the worker's own environment. Linux ships its CLI as a shim in the user-data folder
+ * (nothing named `orca` sits beside the AppImage) and exports it to every process it starts as ORCA_CLI_COMMAND, with
+ * ORCA_CLI_BIN_DIR as its folder.
+ */
+export function cliFromEnv(env: NodeJS.ProcessEnv = process.env, os: NodeJS.Platform = platform()): string | null {
+  const name = orcaCliName(os);
+  for (const candidate of [env.ORCA_CLI_COMMAND, env.ORCA_CLI_BIN_DIR ? join(env.ORCA_CLI_BIN_DIR, name) : null]) if (candidate && existsSync(candidate)) return candidate;
+  return null;
+}
+
+/**
+ * The `orca` on PATH, for a host that ships no CLI beside Orca and names none: Linux AppImage puts its shim first on the
+ * PATH of everything Orca starts. Not on Windows, where any signed-in user can create a C:\orca.exe.
+ */
+export function cliOnPath(env: NodeJS.ProcessEnv = process.env, os: NodeJS.Platform = platform()): string | null {
+  if (os === "win32") return null;
+  const name = orcaCliName(os);
+  for (const dir of (env.PATH ?? "").split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, name);
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 /** The Windows variables a program needs to start and find its folders; the worker's others stay behind. */
 const WINDOWS_ENV = new Set(["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH"]);
 
@@ -154,7 +190,8 @@ export class OrcaAdapter {
   private readonly pinned: boolean;
 
   constructor(readonly orca: OrcaWorker) {
-    this.cli = cliBeside(process.execPath);
+    // Beside Orca's own executable on macOS and Windows; on Linux, the shim Orca names in this worker's environment.
+    this.cli = cliBeside(process.execPath) ?? cliFromEnv() ?? cliOnPath();
     // Orca names its profile folder in every plugin worker's environment; older Orcas leave it to a guess.
     const fromOrca = process.env.ORCA_USER_DATA_PATH || null;
     this.pinned = !!fromOrca;
@@ -187,7 +224,7 @@ export class OrcaAdapter {
   /** Runs `orca <args> --json` against the plugin's Orca; resolves with its `result`. */
   runCli<T = any>(args: string[], timeoutMs = 60_000): Promise<T> {
     const cli = this.cli;
-    if (!cli) return Promise.reject(new Error("The orca CLI was not found next to Orca."));
+    if (!cli) return Promise.reject(new Error("The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH."));
     const run = cliCommand(cli, [...args, "--json"], this.profilePath);
     return new Promise((resolve, reject) => {
       try {
@@ -216,7 +253,7 @@ export class OrcaAdapter {
    */
   rawCli(args: string[], timeoutMs = 60_000): Promise<string> {
     const cli = this.cli;
-    if (!cli) return Promise.reject(new Error("The orca CLI was not found next to Orca."));
+    if (!cli) return Promise.reject(new Error("The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH."));
     const run = cliCommand(cli, args, this.profilePath);
     return new Promise((resolve, reject) => {
       execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(String(stdout))));
@@ -391,9 +428,15 @@ export class OrcaAdapter {
 
   /**
    * Starts an agent in the workspace at `path`, as a chat or in a terminal, with an optional model, effort and first
-   * prompt. Throws LaunchRefused when Orca refuses the surface or the model before starting anything.
+   * prompt. When Orca refuses the model, the launch is retried where the model works (an agent that takes one only as a
+   * chat) or without it, and `note` says which. Throws LaunchRefused when Orca refuses the surface before starting.
    */
-  async launch(input: { path: string; agent: string; model?: string; effort?: string; prompt: string; focus?: boolean; surface?: Surface; as?: string | null }): Promise<{ terminalId: string; surface: Surface }> {
+  async launch(input: { path: string; agent: string; model?: string; effort?: string; prompt: string; chatPrompt?: string; focus?: boolean; surface?: Surface; as?: string | null }): Promise<{ terminalId: string; surface: Surface; note: LaunchNote }> {
+    return this.withModelFallback(input, (reduced) => this.launchOnce({ ...input, ...reduced }));
+  }
+
+  /** A launch exactly as asked; a model Orca won't pass is LaunchRefused, for `launch` to retry. */
+  private async launchOnce(input: { path: string; agent: string; model?: string; effort?: string; prompt: string; focus?: boolean; surface?: Surface; as?: string | null }): Promise<{ terminalId: string; surface: Surface }> {
     const surface = input.surface ?? "terminal";
     const args = ["agent", "launch", "--agent", input.agent, "--worktree", `path:${input.path}`, "--surface", surface, "--prompt", input.prompt];
     if (input.model) args.push("--model", input.model);
@@ -408,8 +451,38 @@ export class OrcaAdapter {
     return { terminalId, surface: ran };
   }
 
+  /**
+   * A launch that keeps the model where Orca can pass it: an agent that takes a model only in its chat is started as a
+   * chat (`"chat"`); any other agent Orca won't give a model is started without it (`"model"`), and its own configured
+   * model applies. A chat refusal stays a LaunchRefused for the caller, which retries in a terminal.
+   */
+  private async withModelFallback<R extends { terminalId: string; surface: Surface }>(input: { model?: string; effort?: string; surface?: Surface; chatPrompt?: string }, run: (input: { model?: string; effort?: string; surface?: Surface; prompt?: string }) => Promise<R>): Promise<R & { note: LaunchNote }> {
+    const surface = input.surface ?? "terminal";
+    try {
+      return { ...(await run(input)), note: null };
+    } catch (error) {
+      if (!(error instanceof LaunchRefused) || !input.model) throw error;
+      // A chat gets a chat's prompt: the marker means nothing there, and the member needs the plugin's path in it.
+      if (error.reason === "model-chat" && surface !== "chat" && input.chatPrompt) {
+        try {
+          return { ...(await run({ ...input, surface: "chat", prompt: input.chatPrompt })), note: "chat" };
+        } catch (again) {
+          if (!(again instanceof LaunchRefused) || again.reason !== "chat") throw again;
+        }
+        return { ...(await run({ ...input, model: undefined, effort: undefined, surface: "terminal" })), note: "model" };
+      }
+      if (error.reason === "model" || error.reason === "model-chat") return { ...(await run({ ...input, model: undefined, effort: undefined })), note: "model" };
+      throw error;
+    }
+  }
+
   /** Creates a worktree workspace in a project and starts the lead in it; returns the lead's terminal or chat. */
-  async createWorkspace(input: { projectPath: string; name: string; agent: string; model?: string; effort?: string; prompt: string; baseBranch?: string; surface?: Surface; as?: string | null }): Promise<{ terminalId: string; workspaceId: string; path: string; surface: Surface }> {
+  async createWorkspace(input: { projectPath: string; name: string; agent: string; model?: string; effort?: string; prompt: string; chatPrompt?: string; baseBranch?: string; surface?: Surface; as?: string | null }): Promise<{ terminalId: string; workspaceId: string; path: string; surface: Surface; note: LaunchNote }> {
+    return this.withModelFallback(input, (reduced) => this.createWorkspaceOnce({ ...input, ...reduced }));
+  }
+
+  /** A worktree and its lead exactly as asked; a model Orca won't pass is LaunchRefused, for the retry above. */
+  private async createWorkspaceOnce(input: { projectPath: string; name: string; agent: string; model?: string; effort?: string; prompt: string; baseBranch?: string; surface?: Surface; as?: string | null }): Promise<{ terminalId: string; workspaceId: string; path: string; surface: Surface }> {
     const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", input.surface ?? "terminal", "--prompt", input.prompt, "--activate"];
     if (input.model) args.push("--model", input.model);
     if (input.model && input.effort) args.push("--effort", input.effort);
@@ -514,6 +587,25 @@ export class OrcaAdapter {
     return new Promise((resolve) => {
       execFile(run.file, run.args, { timeout: 20_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error, stdout) => resolve(error ? null : parseOmpModels(String(stdout))));
     });
+  }
+
+  private installed: { at: number; agents: string[] | null } | null = null;
+
+  /**
+   * The agent CLIs this host has, as `orca agent installed --json` lists them (its `id`s); null when the CLI can't say.
+   * Cached for a minute: it is only read for suggestions, never to decide whether a launch works.
+   */
+  async installedAgents(): Promise<string[] | null> {
+    if (this.installed && Date.now() - this.installed.at < 60_000) return this.installed.agents;
+    let agents: string[] | null = null;
+    try {
+      const result = await this.runCli<{ agents?: Array<{ id?: string } | string> }>(["agent", "installed"], 20_000);
+      agents = (result.agents ?? []).map((entry) => (typeof entry === "string" ? entry : entry.id ?? "")).filter(Boolean);
+    } catch {
+      agents = null;
+    }
+    this.installed = { at: Date.now(), agents };
+    return agents;
   }
 
   /** pi's models as `provider/id`. */

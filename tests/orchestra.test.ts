@@ -131,7 +131,7 @@ describe("a member launched for the calling lead", () => {
     const execs: string[][] = [];
     const lead = { handle: "structured-agent-session-claude_lead", exec: async (args: string[]) => (execs.push(args), { outcome: { kind: "structured", handle: "structured-agent-session-codex_m1" } }) };
     const started = await asCaller(lead as never, () => adapter.launch({ path: "/repo", agent: "codex", prompt: "hi", surface: "chat", as: "structured-agent-session-claude_lead" }));
-    expect(started).toEqual({ terminalId: "structured-agent-session-codex_m1", surface: "chat" });
+    expect(started).toEqual({ terminalId: "structured-agent-session-codex_m1", surface: "chat", note: null });
     expect(execs[0]!.slice(0, 2)).toEqual(["agent", "launch"]);
     expect(plugin).toEqual([]);
     // Nobody calling (a sweep): the plugin launches it.

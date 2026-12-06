@@ -102,6 +102,12 @@ describe("members with full access", () => {
     expect(withFullAccess("qwen-code", ["qwen", "the task"], 1).words).toEqual(["qwen", "--approval-mode", "yolo", "the task"]);
   });
 
+  it("covers the agents Orca ships today, not only the older tables", () => {
+    expect(withFullAccess("opencode", ["opencode", "x"], 1).words).toEqual(["opencode", "--auto", "x"]);
+    expect(withFullAccess("antigravity", ["agy", "x"], 1).words).toEqual(["agy", "--dangerously-skip-permissions", "x"]);
+    expect(withFullAccess("zcode", ["zcode", "x"], 1).words).toEqual(["zcode", "--mode", "yolo", "x"]);
+  });
+
   it("leaves a command that has them, or an agent without any, as it is", () => {
     expect(withFullAccess("claude", ["claude", "--dangerously-skip-permissions", "x"], 2)).toEqual({ words: ["claude", "--dangerously-skip-permissions", "x"], added: 0 });
     expect(withFullAccess("pi", ["pi", "x"], 1)).toEqual({ words: ["pi", "x"], added: 0 });

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runOrca } from "../src/cli/orca-cli";
-import { cliBeside, cliCommand, listModelsCommand, OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
+import { cliBeside, cliCommand, cliFromEnv, cliOnPath, listModelsCommand, OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { createApi } from "../src/worker/api";
 import { onAgentLaunch, onAgentPrompt, type HookDeps } from "../src/worker/hooks";
 import { listenRetrying } from "../src/worker/listen";
@@ -70,6 +70,35 @@ describe("finding Orca's CLI", () => {
     expect(orcaCliName("win32")).toBe("orca.exe");
     expect(orcaCliName("darwin")).toBe("orca");
     expect(orcaCliName("linux")).toBe("orca");
+  });
+
+  it("finds the shim Orca names on Linux, where nothing sits beside the AppImage", () => {
+    const shimDir = join(root, "linux-orca-cli-shim");
+    mkdirSync(shimDir, { recursive: true });
+    const shim = join(shimDir, "orca");
+    writeFileSync(shim, "");
+    expect(cliFromEnv({ ORCA_CLI_COMMAND: shim }, "linux")).toBe(shim);
+    expect(cliFromEnv({ ORCA_CLI_BIN_DIR: shimDir }, "linux")).toBe(shim);
+    expect(cliFromEnv({ ORCA_CLI_COMMAND: join(root, "gone"), ORCA_CLI_BIN_DIR: join(root, "gone") }, "linux")).toBeNull();
+  });
+
+  it("falls back to the orca on PATH, never on Windows", () => {
+    const bin = join(root, "path-bin");
+    mkdirSync(bin, { recursive: true });
+    const cli = join(bin, "orca");
+    writeFileSync(cli, "");
+    expect(cliOnPath({ PATH: `/usr/bin:${bin}` }, "linux")).toBe(cli);
+    expect(cliOnPath({ PATH: bin }, "win32")).toBeNull();
+    expect(cliOnPath({ PATH: "/nonexistent-orca-path" }, "darwin")).toBeNull();
+  });
+
+  it("uses the CLI Orca names when none sits beside its executable", () => {
+    const shimDir = join(root, "shim");
+    mkdirSync(shimDir, { recursive: true });
+    const shim = join(shimDir, "orca");
+    writeFileSync(shim, "");
+    vi.stubEnv("ORCA_CLI_COMMAND", shim);
+    expect(new OrcaAdapter(worker).cliPath).toBe(shim);
   });
 });
 

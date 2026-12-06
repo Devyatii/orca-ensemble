@@ -20,9 +20,9 @@ const EXAMPLE_ZH = {
   candidates: [{ name: "<简短标识，可留空>", agent: "<agent cli>", model: "<可选的模型 id>", notes: "擅长 / 适合：…\n成本或速度：…\n不要交给它：…" }],
 };
 
-export function plannerPrompt(goal: string, file: string, language: PromptLanguage): string {
+export function plannerPrompt(goal: string, file: string, language: PromptLanguage, known: readonly string[] = KNOWN_AGENTS): string {
   const given = goal.trim();
-  const agents = KNOWN_AGENTS.join(" ");
+  const agents = known.join(" ");
   if (language === "zh") {
     return [
       "[ensemble] 请为这个项目设计一个智能体团队，并把它写成团队文件。团队由一个协调器带领，成员在协调器的工作区里各自运行在自己的 agent CLI 和模型上。",

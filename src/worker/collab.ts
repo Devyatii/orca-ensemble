@@ -19,7 +19,7 @@ import { parseTeam, runtimeLabel, type Team } from "../shared/team";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { resolvePiModel, surfaceOf, type Surface } from "../shared/agents";
-import { LaunchRefused, type OrcaAdapter } from "./adapter";
+import { LaunchRefused, type LaunchNote, type OrcaAdapter } from "./adapter";
 import { asCaller, type Caller as ShellCaller } from "./caller";
 import { detectOrchestration, Orchestra, resetOrchestrationSupport } from "./orchestra";
 import { asActor, newLaunchId, type LeadSession, type SessionRole, type Store } from "./store";
@@ -250,21 +250,28 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
   const forTerminal = `[ensemble:${launchId}]\n${spec.agent === "claude" ? prompt : P.memberStartPrompt(ctx.team, spec, prompt)}`;
   const forChat = `${P.chatNote(orca().teamBin)}\n\n${P.memberStartPrompt(ctx.team, spec, prompt)}`;
   let notes: string[] = [];
-  let started: { terminalId: string; surface: Surface };
+  let started: { terminalId: string; surface: Surface; note: LaunchNote };
   try {
     // As the lead when it is the one calling: the launch then shows in its chat as a handoff to this member.
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, surface: wanted, as: leadId });
+    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
   } catch (error) {
     if (!(error instanceof LaunchRefused) || wanted !== "chat") throw error;
     notes = [lang === "zh" ? `${spec.name}：Orca 这个版本不能以图形界面打开 ${spec.agent}，改用命令行（终端）。` : `${spec.name}: this Orca cannot open ${spec.agent} as a chat here; started it in a terminal instead.`];
     started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
   }
+  if (started.note) notes.push(launchNoteText(spec.agent, started.note, lang));
   const { terminalId } = started;
   const ran = started.surface;
   if (!store.member(terminalId)) await store.setMember({ terminalId, ...member, surface: ran, createdAt: now() });
   void orca().rename(terminalId, title);
   seenWorking.delete(terminalId);
-  return { agentId: terminalId, title, continued: false, surface: ran, note: notes[0] ?? null };
+  return { agentId: terminalId, title, continued: false, surface: ran, note: notes.join(" ") || null };
+}
+
+/** What a retried launch gave up (the model, or the terminal), for the lead and the run's report. */
+function launchNoteText(agent: string, note: Exclude<LaunchNote, null>, lang: PromptLanguage): string {
+  if (note === "chat") return lang === "zh" ? `${agent}：这个智能体只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent}: this agent takes a model only as a chat; it was started as one.`;
+  return lang === "zh" ? `${agent}：这个智能体不在启动时接收模型，改用它自己配置的模型。` : `${agent}: this agent doesn't take a model at launch; it runs its configured model.`;
 }
 
 /**

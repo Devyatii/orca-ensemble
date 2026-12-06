@@ -6,12 +6,12 @@ import { excerpt, taskOf, type Run } from "../shared/collab";
 import { effectiveMode, isPromptLanguage, isTeamMode, languageFromLocale, PLUGIN_MESSAGE_PREFIX, type PromptLanguage, type TeamMode } from "../shared/modes";
 import { promptsFor } from "../shared/prompts";
 import { plannerPrompt } from "../shared/planner";
-import { teamFileName, TEAMS_DIR } from "../shared/team";
+import { teamFileName, TEAMS_DIR, KNOWN_AGENTS } from "../shared/team";
 import { blankTeam, checkTeam, newPresetId, teamTitle, type Preset, type Team } from "../shared/team";
 import type { AppState, LeadView, PendingBriefView, ProjectView, RunDetail, RunView, StartInput } from "../shared/views";
 import type { OrcaAdapter } from "./adapter";
 import { surfaceOf, type Surface } from "../shared/agents";
-import { LaunchRefused } from "./adapter";
+import { LaunchRefused, type LaunchNote } from "./adapter";
 import { advance, resolveModel } from "./collab";
 import { newLaunchId, type LeadSession, type Store, type TeamSource } from "./store";
 import { readPresets, saveTeamFile, teamFiles, teamOfLead, writePresets } from "./teams";
@@ -235,17 +235,30 @@ export function createApi(deps: ApiDeps) {
    * Starts the lead in a terminal or a chat, as its team says; a chat Orca refuses here falls back to a terminal. Orca's
    * launch takes the model; where it refuses one for an agent, the terminal launch's hook adds the CLI's own flags.
    */
-  async function startLead(input: { path: string; team: Team; prompt: string }): Promise<{ terminalId: string; surface: Surface }> {
+  async function startLead(input: { path: string; team: Team; prompt: string; chatPrompt?: string }): Promise<{ terminalId: string; surface: Surface; note: LaunchNote }> {
     const lead = input.team.lead;
     const wanted = surfaceOf(lead);
     const model = lead.model && lead.agent === "pi" ? await resolveModel(lead.model) : lead.model;
     const prompt = input.prompt;
+    let started: { terminalId: string; surface: Surface; note: LaunchNote };
     try {
-      return await adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, prompt, focus: true, surface: wanted });
+      started = await adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, prompt, chatPrompt: input.chatPrompt, focus: true, surface: wanted });
     } catch (error) {
       if (!(error instanceof LaunchRefused) || wanted !== "chat") throw error;
-      return adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, prompt, focus: true, surface: "terminal" });
+      started = await adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, prompt, focus: true, surface: "terminal" });
     }
+    await noteLaunchAdjustment(lead.agent, started.note);
+    return started;
+  }
+
+  /** Tells the user when a launch had to give up its model (or its terminal) so the lead's model was not ignored silently. */
+  async function noteLaunchAdjustment(agent: string, note: LaunchNote): Promise<void> {
+    if (!note) return;
+    const zh = deps.locale().toLowerCase().startsWith("zh");
+    const text = note === "chat"
+      ? zh ? `${agent} 只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent} takes a model only as a chat; it was started as one.`
+      : zh ? `${agent} 不在启动时接收模型，改用它自己配置的模型。` : `${agent} doesn't take a model at launch; it runs its configured model.`;
+    await adapter.notify("Ensemble", text).catch(() => undefined);
   }
 
   /** Refuses a workspace in WSL: the plugin leaves its agents' launches alone, so they have no `agent-team`. */
@@ -276,10 +289,11 @@ export function createApi(deps: ApiDeps) {
     const marked = wanted === "chat" ? chatMarked : `[ensemble:${launchId}]\n${prompt}`;
     if (input.newWorkspace && input.projectPath) {
       await store.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path: "" }, createdAt: new Date().toISOString() });
-      const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: marked, surface: wanted }).catch(async (error: unknown) => {
+      const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: marked, chatPrompt: chatMarked, surface: wanted }).catch(async (error: unknown) => {
         if (!(error instanceof LaunchRefused) || wanted !== "chat") throw error;
-        return adapter.createWorkspace({ projectPath: input.projectPath!, name: input.newWorkspace!.name, baseBranch: input.newWorkspace!.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: `[ensemble:${launchId}]\n${prompt}`, surface: "terminal" });
+        return adapter.createWorkspace({ projectPath: input.projectPath!, name: input.newWorkspace!.name, baseBranch: input.newWorkspace!.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: `[ensemble:${launchId}]\n${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
       });
+      await noteLaunchAdjustment(team.lead.agent, made.note);
       await store.updateIndex((index) => {
         const lead = index.leads[made.terminalId];
         index.leads[made.terminalId] = { ...(lead ?? { ...base, terminalId: made.terminalId, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null }), workspaceId: lead?.workspaceId ?? made.workspaceId, path: made.path, projectName: baseName(input.projectPath!) } as LeadSession;
@@ -289,7 +303,7 @@ export function createApi(deps: ApiDeps) {
     const path = input.workspacePath ?? input.projectPath;
     if (!path) throw new Error("Pick a workspace or a project.");
     await store.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path }, createdAt: new Date().toISOString() });
-    const { terminalId } = await startLead({ path, team, prompt: marked });
+    const { terminalId } = await startLead({ path, team, prompt: marked, chatPrompt: chatMarked });
     await store.updateIndex((index) => {
       const lead = index.leads[terminalId];
       index.leads[terminalId] = { ...(lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null }), path, projectName: baseName(path) } as LeadSession;
@@ -393,7 +407,7 @@ export function createApi(deps: ApiDeps) {
       let file = `${TEAMS_DIR}/${teamFileName(name || "team")}`;
       for (let index = 2; existsSync(join(root, file)); index += 1) file = `${TEAMS_DIR}/${teamFileName(`${name || "team"}-${index}`)}`;
       const launchId = newLaunchId();
-      const prompt = plannerPrompt(goal, file, lang);
+      const prompt = plannerPrompt(goal, file, lang, (await adapter.installedAgents()) ?? KNOWN_AGENTS);
       await store.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, createdAt: new Date().toISOString() });
       const { terminalId } = await adapter.launch({ path: root, agent: agent || "claude", model, prompt: `[ensemble:${launchId}]\n${prompt}`, focus: false });
       if (!store.planner(terminalId)) await store.setPlanner({ terminalId, root, file, goal, status: "planning", errors: [], startedAt: new Date().toISOString(), endedAt: null });
@@ -437,6 +451,8 @@ export function createApi(deps: ApiDeps) {
     // list yet, have it list them (as its model picker does when opened), which runs the agent's CLI.
     agentModels: async ({ agent, wait }: { agent: string; wait?: boolean }) =>
       modelChoices(agent, wait === true, { orca: (name, waiting) => orcaModels.list(name, waiting), cli: (name) => adapter.agentModels(name) }),
+    /** The agent CLIs this host has, for the editor's suggestions: null when Orca can't list them. */
+    installedAgents: async () => adapter.installedAgents(),
     validateTeam: async ({ team }: { team: unknown }) => {
       const checked = checkTeam(team);
       return checked.ok ? { ok: true as const, team: checked.team } : { ok: false as const, errors: checked.errors };

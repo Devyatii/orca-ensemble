@@ -18,8 +18,8 @@ export const TERMINAL_ONLY: ReadonlySet<string> = new Set(["pi"]);
 
 export const canChat = (agent: string): boolean => CHAT_AGENTS.has(agent.trim());
 
-/** Agents the editor offers the chat-or-terminal choice for: the ones above, and opencode (a terminal unless chosen). */
-export const CHAT_OFFERED: ReadonlySet<string> = new Set([...CHAT_AGENTS, "opencode"]);
+/** Agents the editor offers the chat-or-terminal choice for: the ones above, opencode, and dsh (a model works only in its chat). */
+export const CHAT_OFFERED: ReadonlySet<string> = new Set([...CHAT_AGENTS, "opencode", "dsh"]);
 
 /** Where an agent runs: never a chat for a terminal-only agent; else a chat when asked, else a chat when its chat works. */
 export function surfaceOf(runtime: { agent: string; surface?: Surface | null }): Surface {
@@ -85,6 +85,9 @@ export const FULL_ACCESS_ARGS: Readonly<Record<string, string>> = {
   gemini: "--yolo",
   cursor: "--yolo",
   kimi: "--auto",
+  opencode: "--auto",
+  antigravity: "--dangerously-skip-permissions",
+  zcode: "--mode yolo",
   "qwen-code": "--approval-mode yolo",
   droid: "--auto high",
   grok: "--permission-mode bypassPermissions",

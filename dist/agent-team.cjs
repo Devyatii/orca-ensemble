@@ -7,7 +7,7 @@ var import_node_path3 = require("node:path");
 
 // src/shared/agents.ts
 var CHAT_AGENTS = /* @__PURE__ */ new Set(["claude", "codex", "omp", "grok", "cursor", "kimi", "copilot"]);
-var CHAT_OFFERED = /* @__PURE__ */ new Set([...CHAT_AGENTS, "opencode"]);
+var CHAT_OFFERED = /* @__PURE__ */ new Set([...CHAT_AGENTS, "opencode", "dsh"]);
 var CHAT_HANDLE_PREFIX = "structured-agent-session-";
 function callerHandle(env) {
   if (env.ORCA_TERMINAL_HANDLE) return env.ORCA_TERMINAL_HANDLE;

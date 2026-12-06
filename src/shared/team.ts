@@ -9,9 +9,12 @@ import { PROMPT_LANGUAGES, TEAM_MODES } from "./modes";
 export const TEAMS_DIR = ".agents/teams";
 export const TEAM_SUFFIX = ".team.json";
 
-/** Agent CLIs Orca launches; a role names one, and may name a model and effort for it. */
+/**
+ * Agent CLIs Orca launches; a role names one, and may name a model and effort for it. This is the fallback list for
+ * suggestions: the worker also reads the agents the host actually has (`orca agent installed`).
+ */
 export const KNOWN_AGENTS = [
-  "claude", "codex", "omp", "gemini", "opencode", "pi", "copilot", "cursor", "kimi", "qwen-code", "droid", "grok", "kiro", "hermes", "codebuddy",
+  "claude", "claude-agent-teams", "codex", "omp", "gemini", "opencode", "pi", "copilot", "cursor", "kimi", "qwen-code", "droid", "grok", "kiro", "hermes", "codebuddy", "antigravity", "dsh", "zcode",
 ] as const;
 
 /** Model suggestions per agent; any model id the agent accepts works. */

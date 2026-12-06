@@ -2,7 +2,7 @@
 // real prompt and, for Claude, its standing instructions as an appended system prompt; and a new agent whose first
 // prompt starts with `@team` becomes a team's lead, which is how a native "new session" turns into a team session.
 import { posix, win32 } from "node:path";
-import { cliModelArgs, withFullAccess } from "../shared/agents";
+import { cliModelArgs, FULL_ACCESS_ARGS, withFullAccess } from "../shared/agents";
 import { isTeamMode, languageFromLocale, PLUGIN_MESSAGE_PREFIX, type TeamMode } from "../shared/modes";
 import { baseName, ENV, isWslPath } from "../shared/paths";
 import { promptsFor } from "../shared/prompts";
@@ -147,6 +147,9 @@ function withBinOnPath(env: Record<string, string>, bin: string, os: NodeJS.Plat
   return { ...rest, [key]: `${bin};${env[key] ?? process.env.PATH ?? ""}` };
 }
 
+/** Agents already told to have no full-access flag; one log line each, not one per member. */
+const warnedNoFullAccess = new Set<string>();
+
 const sourceText = (session: LeadSession) => (session.source.kind === "file" ? session.source.file : session.source.kind === "preset" ? `the preset "${teamTitle(session.team)}"` : "the team chosen at start");
 
 /** Rewrites an agent launch; returns the changed event, or null to leave it as it is. */
@@ -214,7 +217,15 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     at += 2;
   }
   // A member works for the lead unattended: it runs with full access, so delegated work never waits on a prompt.
-  if (member) next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
+  if (member) {
+    // Without a known full-access flag the member runs on Orca's own permission mode and may stop on a prompt: say so
+    // once per agent rather than leaving it silent.
+    if (!FULL_ACCESS_ARGS[event.agent] && !warnedNoFullAccess.has(event.agent)) {
+      warnedNoFullAccess.add(event.agent);
+      deps.orca.log(`${PLUGIN_MESSAGE_PREFIX} ${event.agent} has no known full-access flag: its members may wait on a permission prompt.`);
+    }
+    next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
+  }
   return { ...event, env, command: next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ") };
 }
 

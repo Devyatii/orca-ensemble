@@ -240,9 +240,28 @@ function modelNote(agent: string, entry: ModelEntry): string {
   return t(entry.asked ? "editor.runtime.modelsNone" : "editor.runtime.modelsSuggested", { agent: name });
 }
 
+/** The agent suggestions: the CLIs this host has (asked once per editor), merged over the built-in list. */
+function useAgentSuggestions(): readonly string[] {
+  const [list, setList] = useState<readonly string[]>(KNOWN_AGENTS);
+  useEffect(() => {
+    let live = true;
+    call("installedAgents").then(
+      (agents) => {
+        if (live && agents?.length) setList([...new Set([...agents, ...KNOWN_AGENTS])]);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  return list;
+}
+
 /** The agent CLI, model and effort an agent runs on, and for an agent Orca can open as a chat, chat or terminal. */
 export function RuntimeEditor({ runtime, field, onChange }: { runtime: RuntimeDraft; field: string; onChange(runtime: RuntimeDraft, group: string): void }) {
   const models = useModelChoices(runtime.agent);
+  const agentSuggestions = useAgentSuggestions();
   const agentIssues = useIssues(`${field}.agent`);
   const effort = runtime.effort ?? "";
   // The efforts Orca lists for the chosen model (or the agent's default model); the usual ones when it lists none.
@@ -253,7 +272,7 @@ export function RuntimeEditor({ runtime, field, onChange }: { runtime: RuntimeDr
   return (
     <div className="te-runtime">
       <Slot field={`${field}.agent`} label={t("editor.runtime.agent")}>
-        <Combo label={t("editor.runtime.agent")} value={runtime.agent} suggestions={KNOWN_AGENTS} placeholder="claude" invalid={hasError(agentIssues)} mono onChange={(agent) => onChange({ ...runtime, agent }, `${field}.agent`)} />
+        <Combo label={t("editor.runtime.agent")} value={runtime.agent} suggestions={agentSuggestions} placeholder="claude" invalid={hasError(agentIssues)} mono onChange={(agent) => onChange({ ...runtime, agent }, `${field}.agent`)} />
       </Slot>
       <Slot field={`${field}.model`} label={t("editor.runtime.model")}>
         <Combo
