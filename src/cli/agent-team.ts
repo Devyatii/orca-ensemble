@@ -6,7 +6,7 @@ import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { callerHandle } from "../shared/agents";
 import { jsonInputProblem } from "../shared/json";
-import { socketOwner, socketPath } from "../shared/paths";
+import { runningSocket, socketOwner, socketPath } from "../shared/paths";
 import { runOrca } from "./orca-cli";
 
 function pluginRoot(): string {
@@ -72,9 +72,9 @@ async function main(): Promise<number> {
     protocol: 2,
   };
   // The plugin's socket: the one the launch hook named, else this plugin folder's (an agent started by a version before
-  // 0.5.9 names the old /tmp socket). Only a socket of this user's is used: another user's may stand where the plugin's
-  // was (see socketOwner).
-  const paths = [...new Set([process.env.AGENT_TEAM_SOCKET, socketPath(pluginRoot())].filter((path): path is string => !!path))];
+  // 0.5.9 names the old /tmp socket), else the one the running worker wrote down (an update moved the plugin to another
+  // folder). Only a socket of this user's is used: another user's may stand where the plugin's was (see socketOwner).
+  const paths = [...new Set([process.env.AGENT_TEAM_SOCKET, socketPath(pluginRoot()), runningSocket()].filter((path): path is string => !!path))];
   const warned = new Set<string>();
   const reach = async (): Promise<Outcome> => {
     for (const path of paths) {

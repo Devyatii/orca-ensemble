@@ -3,7 +3,6 @@
 // src/cli/orca-ensemble.ts
 var import_node_fs2 = require("node:fs");
 var import_node_net = require("node:net");
-var import_node_os2 = require("node:os");
 var import_node_path2 = require("node:path");
 
 // src/shared/paths.ts
@@ -34,6 +33,17 @@ function socketOwner(path, uid = process.getuid?.()) {
     return "none";
   }
 }
+function currentFile(home = (0, import_node_os.homedir)()) {
+  return (0, import_node_path.join)(home, ".orca-ensemble", "current.json");
+}
+function runningSocket(home = (0, import_node_os.homedir)()) {
+  try {
+    const written = JSON.parse((0, import_node_fs.readFileSync)(currentFile(home), "utf8"));
+    return typeof written.socket === "string" ? written.socket : null;
+  } catch {
+    return null;
+  }
+}
 
 // src/cli/orca-ensemble.ts
 function pluginRoot() {
@@ -45,12 +55,7 @@ function pluginRoot() {
 }
 function socketsOf(named) {
   const root = pluginRoot();
-  let current = null;
-  try {
-    const written = JSON.parse((0, import_node_fs2.readFileSync)((0, import_node_path2.join)((0, import_node_os2.homedir)(), ".orca-ensemble", "current.json"), "utf8"));
-    if (typeof written.socket === "string") current = written.socket;
-  } catch {
-  }
+  const current = runningSocket();
   return [...new Set([named, process.env.ORCA_ENSEMBLE_SOCKET, root ? socketPath(root) : null, current].filter((path) => !!path))];
 }
 async function reach(paths, request, timeoutMs) {

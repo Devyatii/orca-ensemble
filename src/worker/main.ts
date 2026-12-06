@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { toJson } from "../shared/json";
 import { PLUGIN_MESSAGE_PREFIX } from "../shared/modes";
-import { dataDir, socketPath } from "../shared/paths";
+import { dataDir, otherVersions, socketPath, versionDataDir } from "../shared/paths";
 import type { ShimExec, ShimExecResult, ShimRequest } from "../shared/ipc";
 import type { Caller } from "./caller";
 import type { AppState } from "../shared/views";
@@ -16,7 +16,8 @@ import { CLIENT_BIN, handleClient } from "./client";
 import { installClientCommand, removeCurrent, writeCurrent } from "./client-install";
 import { handleShim, initCollaboration, lastMessage, noteAgentWorking, onAgentStatus, startSweep } from "./collab";
 import { onAgentLaunch, onAgentPrompt, type HookDeps } from "./hooks";
-import { listenRetrying, privateSocketFolder } from "./listen";
+import { listenRetrying, listenWhenFree, privateSocketFolder } from "./listen";
+import { adoptEarlierState } from "./migrate";
 import { Store } from "./store";
 import { teamOfLead } from "./teams";
 
@@ -35,6 +36,13 @@ const debugStatus = false;
 
 export default async function activate(orca: OrcaWorker): Promise<void> {
   const adapter = new OrcaAdapter(orca);
+  // An update installs the plugin in another folder: the versions Orca keeps beside this one are the ones it replaced.
+  const earlier = otherVersions(pluginRoot);
+  const adopted = await adoptEarlierState(dataDir(pluginRoot), [pluginRoot, ...earlier].map((root) => versionDataDir(root))).catch((error) => {
+    orca.log(`taking in earlier versions' state: ${String(error)}`);
+    return [] as string[];
+  });
+  if (adopted.length) orca.log(`took in the teams of earlier versions from ${adopted.join(", ")}`);
   const store = new Store(dataDir(pluginRoot));
   await store.load();
   initCollaboration(adapter, store, (lead) => teamOfLead(orca, lead), join(pluginRoot, "bin", "agent-team"));
@@ -157,12 +165,17 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   });
 
   // ----- The agents' `agent-team` command
-  const server = serveShim(socketPath(pluginRoot), (request, caller) => {
+  const serve = (request: ShimRequest, caller: Caller | null) => {
     // `orca-ensemble`, from any shell: the panel's actions, for other agents and people.
     if (request.client) return handleClient(request, { api, lastReply: lastMessage, send: (id, text) => adapter.send(id, text), state: (id) => adapter.stateOf(id), workspaces: () => adapter.listWorkspaces() });
     if (request.terminalId) noteAgentWorking(request.terminalId);
     return handleShim(request, caller);
-  }, (message) => orca.log(message));
+  };
+  const log = (message: string) => orca.log(message);
+  const ownSocket = socketPath(pluginRoot);
+  const server = serveShim(ownSocket, serve, log);
+  // Agents an earlier version started name its socket: served here too once that version's worker lets it go.
+  const bridges = [...new Set(earlier.map((root) => socketPath(root)))].filter((path) => path !== ownSocket).map((path) => serveShim(path, serve, log, { takeOver: false }));
   try {
     writeCurrent(homedir(), { socket: socketPath(pluginRoot), pluginRoot, node: process.execPath, pid: process.pid });
   } catch {
@@ -188,6 +201,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     stopSweep();
     clearInterval(liveness);
     server.close();
+    for (const bridge of bridges) bridge.close();
     removeCurrent(homedir(), process.pid);
   });
 }
@@ -204,15 +218,17 @@ export function deactivate(): void {
  * lines, which the command runs as `orca <args> --json` in its own shell and answers with `exec-result` lines; the reply
  * line ends the connection.
  */
-function serveShim(path: string, handle: (request: ShimRequest, caller: Caller | null) => Promise<{ text: string; isError: boolean; data?: unknown }>, log: (message: string) => void): Server {
+function serveShim(path: string, handle: (request: ShimRequest, caller: Caller | null) => Promise<{ text: string; isError: boolean; data?: unknown }>, log: (message: string) => void, options: { takeOver?: boolean } = {}): Server {
+  const takeOver = options.takeOver ?? true;
   // Only in a folder of this user's alone: no one else can make the socket first, or reach it.
   const problem = privateSocketFolder(path);
   if (problem) {
     log(`agent-team socket: not served at ${path}: ${problem}`);
     return createServer();
   }
-  // A pipe can't be removed (trying connects to whoever holds it), and goes away with its last holder.
-  if (process.platform !== "win32") {
+  // A pipe can't be removed (trying connects to whoever holds it), and goes away with its last holder. An earlier
+  // version's socket is taken only once it is let go (see listenWhenFree).
+  if (takeOver && process.platform !== "win32") {
     try {
       unlinkSync(path);
     } catch {
@@ -303,6 +319,7 @@ function serveShim(path: string, handle: (request: ShimRequest, caller: Caller |
       }
     });
   }
-  listenRetrying(server, path, log);
+  if (takeOver) listenRetrying(server, path, log);
+  else listenWhenFree(server, path, log);
   return server;
 }

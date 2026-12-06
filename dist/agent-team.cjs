@@ -69,6 +69,17 @@ function orcaCliName(os = process.platform) {
 function commandLineTooLong(error, os = process.platform) {
   return os === "win32" && error?.code === "ENAMETOOLONG" ? "The prompt is too long for a Windows command line (about 32,000 characters at most); shorten it." : null;
 }
+function currentFile(home = (0, import_node_os.homedir)()) {
+  return (0, import_node_path.join)(home, ".orca-ensemble", "current.json");
+}
+function runningSocket(home = (0, import_node_os.homedir)()) {
+  try {
+    const written = JSON.parse((0, import_node_fs.readFileSync)(currentFile(home), "utf8"));
+    return typeof written.socket === "string" ? written.socket : null;
+  } catch {
+    return null;
+  }
+}
 
 // src/cli/orca-cli.ts
 var import_node_child_process = require("node:child_process");
@@ -161,7 +172,7 @@ async function main() {
     // This command can run Orca's CLI for the plugin, as this agent (see runOrca).
     protocol: 2
   };
-  const paths = [...new Set([process.env.AGENT_TEAM_SOCKET, socketPath(pluginRoot())].filter((path) => !!path))];
+  const paths = [...new Set([process.env.AGENT_TEAM_SOCKET, socketPath(pluginRoot()), runningSocket()].filter((path) => !!path))];
   const warned = /* @__PURE__ */ new Set();
   const reach = async () => {
     for (const path of paths) {

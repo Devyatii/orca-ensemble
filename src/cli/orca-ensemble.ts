@@ -1,11 +1,10 @@
 // `orca-ensemble`: drives the Ensemble plugin in Orca from any shell, for other agents and people (see
 // worker/client.ts for the commands). It sends one request to the plugin's worker over its socket and prints the answer.
 //   orca-ensemble <command> [arguments] [--json]      orca-ensemble help
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { connect } from "node:net";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { socketOwner, socketPath } from "../shared/paths";
+import { runningSocket, socketOwner, socketPath } from "../shared/paths";
 
 function pluginRoot(): string | null {
   try {
@@ -21,13 +20,7 @@ function pluginRoot(): string | null {
  */
 function socketsOf(named: string | undefined): string[] {
   const root = pluginRoot();
-  let current: string | null = null;
-  try {
-    const written = JSON.parse(readFileSync(join(homedir(), ".orca-ensemble", "current.json"), "utf8")) as { socket?: unknown };
-    if (typeof written.socket === "string") current = written.socket;
-  } catch {
-    // No running plugin wrote one.
-  }
+  const current = runningSocket();
   return [...new Set([named, process.env.ORCA_ENSEMBLE_SOCKET, root ? socketPath(root) : null, current].filter((path): path is string => !!path))];
 }
 
