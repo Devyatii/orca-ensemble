@@ -470,6 +470,21 @@ export function createApi(deps: ApiDeps) {
       await writePresets(orca, list.some((item) => item.id === id) ? list.map((item) => (item.id === id ? entry : item)) : [...list, entry]);
       return { ok: true as const, id };
     },
+    /** Saves a preset edited in the team editor: same id, new team; its name must stay unique. */
+    updatePreset: async ({ id, team }: { id: string; team: unknown }) => {
+      const checked = checkTeam(team);
+      if (!checked.ok) return { ok: false as const, errors: checked.errors };
+      const list = await readPresets(orca);
+      const preset = list.find((item) => item.id === id);
+      if (!preset) return { ok: false as const, errors: ["preset: no preset has this id"] };
+      const title = teamTitle(checked.team);
+      if (list.some((item) => item.id !== id && teamTitle(item.team).toLowerCase() === title.toLowerCase())) {
+        return { ok: false as const, errors: [`name: another preset is also called "${title}"`] };
+      }
+      const entry: Preset = { ...preset, team: { ...checked.team, preset: undefined }, updatedAt: new Date().toISOString() };
+      await writePresets(orca, list.map((item) => (item.id === id ? entry : item)));
+      return { ok: true as const, preset: entry };
+    },
     renamePreset: async ({ id, name }: { id: string; name: string }) => {
       const title = name.trim();
       if (!title) return { ok: false as const, error: "empty" as const };
