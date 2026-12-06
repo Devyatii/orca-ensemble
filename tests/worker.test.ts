@@ -1,10 +1,11 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { handleShim, initCollaboration, onAgentStatus } from "../src/worker/collab";
-import { LAUNCH_MARKER, onAgentLaunch, parseDirective, shellQuote, shellWords, type HookDeps } from "../src/worker/hooks";
+import { LAUNCH_MARKER, onAgentLaunch, parseDirective, shellQuote, shellTokens, shellWords, type HookDeps } from "../src/worker/hooks";
 import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
 import { Store, type LeadSession } from "../src/worker/store";
 import { lastReplyFromScreen, typedAfter } from "../src/worker/transcripts";
@@ -710,6 +711,34 @@ describe("the launch hook", () => {
     await store.addLaunch({ id: "L0000BBBB", kind: "member", prompt: "the task", systemPrompt: "", member: { leadTerminalId: "lead1", role: "worker", agent: "pi", title: "worker#1" }, model: "fluxcode-国模/deepseek-v4.1-flash", effort: "high", createdAt: new Date().toISOString() });
     const event = await onAgentLaunch(deps(), { agent: "pi", workspaceId: "p::/repo", terminalId: "t7", command: `pi '[ensemble:L0000BBBB]\nthe task'`, env: {} });
     expect(shellWords(event.command)).toEqual(["pi", "--model", "fluxcode-国模/deepseek-v4.1-flash", "--thinking", "high", "the task"]);
+  });
+
+  it("keeps the shell syntax of Orca's compound omp launch, so omp still gets its fresh config", async () => {
+    // Orca starts omp behind a check that its fresh-session config exists, and points --config at it through the shell.
+    const check = `printenv ORCA_OMP_FRESH_CONFIG >/dev/null && test -f "$ORCA_OMP_FRESH_CONFIG"`;
+    const orca = (prompt: string) => `${check} || printf '%s\\n' 'Orca: fresh OMP settings are unavailable on this host.' >&2; ${check} && omp '--model' 'anthropic/claude-sonnet-5-5' --config "$ORCA_OMP_FRESH_CONFIG" ${shellQuote(prompt)}`;
+    await store.addLaunch({ id: "L0000FFFF", kind: "member", prompt: "the task", systemPrompt: "", member: { leadTerminalId: "lead1", role: "api", agent: "omp", title: "api#1" }, createdAt: new Date().toISOString() });
+    const event = await onAgentLaunch(deps(), { agent: "omp", workspaceId: "p::/repo", terminalId: "t10", command: orca("[ensemble:L0000FFFF]\nthe task"), env: {} });
+    expect(event.command).toBe(orca("the task"));
+    expect(store.member("t10")?.role).toBe("api");
+    if (process.platform === "win32") return;
+    // Run as a shell runs it: a stand-in omp prints the arguments it got.
+    const dir = mkdtempSync(join(tmpdir(), "oat-omp-"));
+    writeFileSync(join(dir, "omp"), `#!/bin/sh\nprintf '%s\\n' "$@"\n`);
+    chmodSync(join(dir, "omp"), 0o755);
+    writeFileSync(join(dir, "fresh-session.yml"), "autoResume: false\n");
+    const out = execFileSync("/bin/sh", ["-c", event.command], { env: { PATH: `${dir}:/usr/bin:/bin`, ORCA_OMP_FRESH_CONFIG: join(dir, "fresh-session.yml") }, encoding: "utf8" });
+    expect(out).toBe(`--model\nanthropic/claude-sonnet-5-5\n--config\n${join(dir, "fresh-session.yml")}\nthe task\n`);
+  });
+
+  it("keeps a word's source text and splits it as a shell does", () => {
+    expect(shellTokens(`omp --config "$CFG" a\\ b 'c d'`)).toEqual([
+      { value: "omp", source: "omp" },
+      { value: "--config", source: "--config" },
+      { value: "$CFG", source: `"$CFG"` },
+      { value: "a b", source: "a\\ b" },
+      { value: "c d", source: "'c d'" },
+    ]);
   });
 
   it("turns a new agent whose first prompt starts with @team into a lead", async () => {
