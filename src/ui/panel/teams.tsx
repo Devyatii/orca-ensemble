@@ -1,6 +1,6 @@
 // The Teams tab: the team files of the focused checkout (open one in the team editor, or create one) and the presets.
 import { useEffect, useState, type CSSProperties } from "react";
-import { runtimeLabel, teamTitle, type Team } from "../../shared/team";
+import { runtimeLabel, teamTitle, type Preset, type Team } from "../../shared/team";
 import type { AppState } from "../../shared/views";
 import { t } from "../i18n";
 import { Badge, Button, Empty, Icon, Spinner } from "../kit";
@@ -17,7 +17,7 @@ function Summary({ team }: { team: Team }) {
   );
 }
 
-export function TeamsTab({ state, refresh }: { state: AppState; refresh(): void }) {
+export function TeamsTab({ state, refresh, onEditPreset }: { state: AppState; refresh(): void; onEditPreset(preset: Preset): void }) {
   const root = state.focused?.path ?? null;
   const { files, reload: load } = useTeamFiles(root);
   const [name, setName] = useState("");
@@ -154,9 +154,10 @@ export function TeamsTab({ state, refresh }: { state: AppState; refresh(): void 
                 <Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>×</Button>
               </div>
             ) : (
-              <div className="row">
+              <div className="row wrap" style={{ "--gap": "6px" } as CSSProperties}>
+                <Button size="sm" icon="edit" onClick={() => onEditPreset(preset)}>{t("app.teams.edit")}</Button>
                 {root ? <Button size="sm" icon="copy" disabled={busy} onClick={() => create(preset.id, teamTitle(preset.team))}>{t("app.teams.saveToProject")}</Button> : null}
-                <Button size="sm" variant="ghost" icon="edit" title={t("app.teams.rename")} onClick={() => setRenaming({ id: preset.id, name: teamTitle(preset.team), error: null })} />
+                <Button size="sm" variant="ghost" icon="type" title={t("app.teams.rename")} onClick={() => setRenaming({ id: preset.id, name: teamTitle(preset.team), error: null })} />
                 <Button size="sm" variant="ghost" icon="trash" title={t("app.teams.delete")} onClick={() => setConfirming(preset.id)} />
               </div>
             )}

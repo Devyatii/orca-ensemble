@@ -8,8 +8,10 @@ import { Button, Icon, Segmented, Spinner } from "./kit";
 import { call, onChanged, orca } from "./orca";
 import { SessionTab } from "./panel/session";
 import { StartTab } from "./panel/start";
+import { PresetEditor } from "./panel/preset-editor";
 import { TeamsTab } from "./panel/teams";
 import { reloadTeamFiles } from "./panel/team-files";
+import type { Preset } from "../shared/team";
 
 type Tab = "session" | "start" | "teams";
 
@@ -63,6 +65,7 @@ function App() {
   const { state, error, refresh } = useAppState();
   const [tab, setTab] = useState<Tab>("session");
   const [selected, setSelected] = useState<string | null>(null);
+  const [editingPreset, setEditingPreset] = useState<Preset | null>(null);
   const focusedPath = state?.focused?.path ?? null;
   const here = useMemo(() => (state?.leads ?? []).filter((lead) => lead.path === focusedPath), [state, focusedPath]);
   // A workspace without a session opens on Start.
@@ -89,6 +92,11 @@ function App() {
         )}
       </div>
     );
+  }
+
+  // A preset fills the panel while it is edited; leaving returns to the Teams tab with the saved list.
+  if (editingPreset) {
+    return <PresetEditor preset={editingPreset} onClose={() => { setEditingPreset(null); refresh(); }} />;
   }
 
   return (
@@ -124,7 +132,7 @@ function App() {
       <div className="pad">
         {tab === "session" ? <SessionTab state={state} selected={selected} onSelect={setSelected} onStart={() => setTab("start")} refresh={refresh} /> : null}
         {tab === "start" ? <StartTab state={state} onStarted={(terminalId) => { setSelected(terminalId); setTab("session"); refresh(); }} /> : null}
-        {tab === "teams" ? <TeamsTab state={state} refresh={refresh} /> : null}
+        {tab === "teams" ? <TeamsTab state={state} refresh={refresh} onEditPreset={setEditingPreset} /> : null}
       </div>
     </div>
   );

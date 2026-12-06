@@ -17,6 +17,7 @@ const ICONS: Record<string, string> = {
   external: "M15 3h6v6|M10 14 21 3|M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
   trash: "M3 6h18|M8 6V4h8v2|M19 6l-1 14H6L5 6",
   edit: "M12 20h9|M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z",
+  type: "M4 7V4h16v3|M9 20h6|M12 4v16",
   lock: "M5 11h14v10H5z|M8 11V7a4 4 0 0 1 8 0v4",
   alert: "M12 9v4|M12 17h.01|M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z",
   refresh: "M3 12a9 9 0 0 1 15-6.7L21 8|M21 3v5h-5|M21 12a9 9 0 0 1-15 6.7L3 16|M3 21v-5h5",

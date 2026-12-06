@@ -3,6 +3,7 @@ export const STRINGS = {
  "en": {
   "editor": {
    "kind": "Team",
+   "presetKind": "Preset",
    "untitled": "Untitled team",
    "namePlaceholder": "Name this team",
    "goalPlaceholder": "Goal (optional): what this team is for. The lead reads it before anything else.",
@@ -28,6 +29,11 @@ export const STRINGS = {
    "saveKey": "Save the file (⌘S)",
    "saved": "Saved.",
    "saveFailed": "Could not save the file: {{error}}",
+   "presetSaveKey": "Save the preset (⌘S)",
+   "presetUpdated": "Preset saved.",
+   "presetUpdateFailed": "Could not save the preset: {{error}}",
+   "presetFooter": "Edits save to the preset as you type. ⌘S saves it now, ⌘Z undoes in this editor.",
+   "backToTeams": "Back to teams",
    "close": "Close",
    "cancel": "Cancel",
    "retry": "Retry",
@@ -620,6 +626,7 @@ export const STRINGS = {
  "zh": {
   "editor": {
    "kind": "团队",
+   "presetKind": "预设",
    "untitled": "未命名团队",
    "namePlaceholder": "给团队起个名字",
    "goalPlaceholder": "目标（可选）：这个团队用来做什么。协调器会最先读到它。",
@@ -645,6 +652,11 @@ export const STRINGS = {
    "saveKey": "保存文件（⌘S）",
    "saved": "已保存。",
    "saveFailed": "保存文件失败：{{error}}",
+   "presetSaveKey": "保存预设（⌘S）",
+   "presetUpdated": "预设已保存。",
+   "presetUpdateFailed": "保存预设失败：{{error}}",
+   "presetFooter": "编辑会实时保存到预设。⌘S 立即保存，⌘Z 在本编辑器内撤销。",
+   "backToTeams": "返回团队列表",
    "close": "关闭",
    "cancel": "取消",
    "retry": "重试",

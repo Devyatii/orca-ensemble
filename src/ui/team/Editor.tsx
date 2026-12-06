@@ -281,7 +281,12 @@ function EmptyBlock({ icon, text, action, field }: { icon: string; text: string;
 // ---------------------------------------------------------------------------------------------------------------------
 // The editor
 
-export function Editor({ session }: { session: DocSession }) {
+/**
+ * The team editor. `variant` "preset" edits one of the plugin's presets: the session saves it instead of a file, there
+ * is no "Save as preset", and `onBack` leaves for the Teams tab.
+ */
+export function Editor({ session, variant = "file", onBack }: { session: DocSession; variant?: "file" | "preset"; onBack?(): void }) {
+  const isPreset = variant === "preset";
   const first = session.value;
   const [broken, setBroken] = useState<BrokenDraft | null>(first.kind === "broken" ? first : null);
   const [readOnly, setReadOnly] = useState(session.readOnly);
@@ -337,10 +342,13 @@ export function Editor({ session }: { session: DocSession }) {
     return () => subscription.dispose();
   }, [session, reset, push]);
 
-  // Saves the file now: the same flush Orca runs on ⌘S, and the button next to undo/redo.
+  // Saves now: flushes the file (or the preset), the same save Orca runs on ⌘S.
   const save = useCallback(() => {
-    void session.flush().then(() => push({ text: t("editor.saved"), tone: "ok" }), (reason: unknown) => push({ text: t("editor.saveFailed", { error: String((reason as Error)?.message ?? reason) }), tone: "bad" }));
-  }, [session, push]);
+    void session.flush().then(
+      () => push({ text: t(isPreset ? "editor.presetUpdated" : "editor.saved"), tone: "ok" }),
+      (reason: unknown) => push({ text: t(isPreset ? "editor.presetUpdateFailed" : "editor.saveFailed", { error: String((reason as Error)?.message ?? reason) }), tone: "bad" }),
+    );
+  }, [session, push, isPreset]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -484,8 +492,9 @@ export function Editor({ session }: { session: DocSession }) {
         <header className="te-bar">
           <div className="te-bar-in">
             <div className="te-crumb">
-              <span className="te-logo"><Icon name="users" size={14} /></span>
-              <span className="te-crumb-kind">{t("editor.kind")}</span>
+              {isPreset && onBack ? <button type="button" className="te-tool" title={t("editor.backToTeams")} aria-label={t("editor.backToTeams")} onClick={onBack}><Icon name="arrow-left" size={14} /></button> : null}
+              <span className="te-logo"><Icon name={isPreset ? "star" : "users"} size={14} /></span>
+              <span className="te-crumb-kind">{t(isPreset ? "editor.presetKind" : "editor.kind")}</span>
               <Icon name="right" size={12} style={{ opacity: 0.5 }} />
               <span className="te-crumb-name">{title}</span>
               {readOnly ? <span className="te-ro"><Icon name="lock" size={11} />{t("editor.readOnlyBadge")}</span> : null}
@@ -495,11 +504,13 @@ export function Editor({ session }: { session: DocSession }) {
                 <button type="button" className="te-tool" disabled={!history.canUndo || readOnly} title={t("editor.undoKey")} aria-label={t("editor.undo")} onClick={undo}><Icon name="undo" size={14} /></button>
                 <button type="button" className="te-tool" disabled={!history.canRedo || readOnly} title={t("editor.redoKey")} aria-label={t("editor.redo")} onClick={redo}><Icon name="redo" size={14} /></button>
               </div>
-              <Button icon="save" onClick={save} disabled={readOnly} title={t("editor.saveKey")}>{t("editor.save")}</Button>
+              <Button icon="save" onClick={save} disabled={readOnly} title={t(isPreset ? "editor.presetSaveKey" : "editor.saveKey")}>{t("editor.save")}</Button>
               <Status check={check} team={team} onJump={jumpTo} />
-              <Button icon="star" onClick={savePreset} disabled={!check.team || saving} title={check.team ? t("editor.savePresetHint") : t("editor.fixFirst")}>
-                <span className="te-hide-sm">{t("editor.savePreset")}</span>
-              </Button>
+              {isPreset ? null : (
+                <Button icon="star" onClick={savePreset} disabled={!check.team || saving} title={check.team ? t("editor.savePresetHint") : t("editor.fixFirst")}>
+                  <span className="te-hide-sm">{t("editor.savePreset")}</span>
+                </Button>
+              )}
               <Button variant="primary" icon="play" onClick={() => setStarting(true)}>
                 {t("editor.start")}
               </Button>
@@ -614,7 +625,7 @@ export function Editor({ session }: { session: DocSession }) {
                 )}
               </Section>
             </fieldset>
-            <footer className="te-foot">{t("editor.footer")}</footer>
+            <footer className="te-foot">{t(isPreset ? "editor.presetFooter" : "editor.footer")}</footer>
           </main>
         </div>
 

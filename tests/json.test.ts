@@ -89,3 +89,46 @@ describe("renaming a preset", () => {
     expect(await api.renamePreset({ id: "p-missing", name: "x" })).toEqual({ ok: false, error: "missing" });
   });
 });
+
+describe("editing a preset", () => {
+  it("writes the new team under the same id, and refuses an invalid team, an unknown id or a name another preset has", async () => {
+    const { createApi } = await import("../src/worker/api");
+    const { OrcaAdapter } = await import("../src/worker/adapter");
+    const { Store } = await import("../src/worker/store");
+    const { mkdtempSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    let stored: unknown = null;
+    const worker = {
+      api: { major: 1, minor: 9 },
+      host: { call: async () => ({}), has: () => true },
+      commands: { register: () => ({ dispose() {} }) },
+      events: { on: () => ({ dispose() {} }) },
+      hooks: { on: () => ({ dispose() {} }) },
+      panels: { handle: () => ({ dispose() {} }), post() {} },
+      storage: {
+        get: async () => stored,
+        set: async (_key: string, value: unknown) => {
+          if (!orcaJson.safeParse(value).success) throw new Error("value: Invalid input");
+          stored = value;
+        },
+      },
+      settings: { get: async () => null },
+      log() {},
+    } as unknown as OrcaWorker;
+    const api = createApi({ adapter: new OrcaAdapter(worker), store: new Store(mkdtempSync(join(tmpdir(), "ensemble-presets-"))), settings: async () => ({ language: "auto", directive: true, defaultTeam: "" }), locale: () => "zh-CN", problems: () => [] } as never);
+    const team = (name: string, role?: string) => ({ ...draft, name, ...(role ? { roles: [{ name: role, agent: "claude", folders: [], instructions: "" }] } : {}) });
+    await api.savePreset({ preset: { team: team("common") as never } });
+    await api.savePreset({ preset: { team: team("GPT领导") as never } });
+    const [common] = await api.presets();
+    const result = await api.updatePreset({ id: common!.id, team: team("common", "reviewer") as never });
+    expect(result.ok).toBe(true);
+    const saved = (await api.presets()).find((preset) => preset.id === common!.id)!;
+    expect(saved.team.roles.map((role) => role.name)).toEqual(["reviewer"]);
+    expect(saved.updatedAt).not.toBe("");
+    expect(saved.team).not.toHaveProperty("preset");
+    expect((await api.updatePreset({ id: common!.id, team: team("GPT领导") as never })).ok).toBe(false);
+    expect((await api.updatePreset({ id: common!.id, team: { ...team("x"), lead: { agent: "" } } as never })).ok).toBe(false);
+    expect((await api.updatePreset({ id: "p-missing", team: team("x") as never })).ok).toBe(false);
+  });
+});

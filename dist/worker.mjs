@@ -11564,6 +11564,21 @@ ${prompt}`, focus: false });
       await writePresets(orca2, list.some((item) => item.id === id) ? list.map((item) => item.id === id ? entry : item) : [...list, entry]);
       return { ok: true, id };
     },
+    /** Saves a preset edited in the team editor: same id, new team; its name must stay unique. */
+    updatePreset: async ({ id, team }) => {
+      const checked = checkTeam(team);
+      if (!checked.ok) return { ok: false, errors: checked.errors };
+      const list = await readPresets(orca2);
+      const preset = list.find((item) => item.id === id);
+      if (!preset) return { ok: false, errors: ["preset: no preset has this id"] };
+      const title = teamTitle(checked.team);
+      if (list.some((item) => item.id !== id && teamTitle(item.team).toLowerCase() === title.toLowerCase())) {
+        return { ok: false, errors: [`name: another preset is also called "${title}"`] };
+      }
+      const entry = { ...preset, team: { ...checked.team, preset: void 0 }, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+      await writePresets(orca2, list.map((item) => item.id === id ? entry : item));
+      return { ok: true, preset: entry };
+    },
     renamePreset: async ({ id, name: name2 }) => {
       const title = name2.trim();
       if (!title) return { ok: false, error: "empty" };
