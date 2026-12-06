@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { rootKey, socketOwner, socketPath } from "../src/shared/paths";
+import { currentFile, rootKey, socketOwner, socketPath } from "../src/shared/paths";
 import { privateSocketFolder } from "../src/worker/listen";
 
 const uid = process.getuid?.();
@@ -112,6 +112,25 @@ describe.skipIf(uid === undefined)("the commands", () => {
     const none = await run(["status", "{}"], { HOME: home, ORCA_TERMINAL_HANDLE: "term_x", AGENT_TEAM_SOCKET: join(base, "gone.sock") });
     expect(none.code).toBe(2);
     expect(none.err).toContain("not running in Orca");
+  }, 60_000);
+
+  it("agent-team reaches the running plugin when an update moved it to another folder", async () => {
+    const root = join(base, "plugin");
+    const home = join(base, "home");
+    mkdirSync(home);
+    const run = await command("agent-team", root);
+    // The running version serves a socket of its own folder's, and writes it down.
+    const running = socketPath(join(base, "newer"), process.platform, home);
+    expect(privateSocketFolder(running, uid, home)).toBeNull();
+    mkdirSync(join(home, ".orca-ensemble"), { recursive: true });
+    writeFileSync(currentFile(home), JSON.stringify({ socket: running }));
+    const server = await serve(running, () => '{"text":"newer","isError":false}');
+    try {
+      const moved = await run(["status", "{}"], { HOME: home, ORCA_TERMINAL_HANDLE: "term_x", AGENT_TEAM_SOCKET: socketPath(root, process.platform, home) });
+      expect(moved).toMatchObject({ code: 0, out: "newer\n" });
+    } finally {
+      server.close();
+    }
   }, 60_000);
 
   it("orca-ensemble falls back from a stale socket to the plugin's own", async () => {

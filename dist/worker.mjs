@@ -6,10 +6,10 @@ var __export = (target, all) => {
 };
 
 // src/worker/main.ts
-import { chmodSync as chmodSync3, realpathSync as realpathSync2, unlinkSync as unlinkSync2 } from "node:fs";
+import { chmodSync as chmodSync3, realpathSync as realpathSync2, unlinkSync as unlinkSync3 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir as homedir5 } from "node:os";
-import { dirname as dirname4, join as join9 } from "node:path";
+import { dirname as dirname4, join as join10 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/shared/json.ts
@@ -80,8 +80,9 @@ function isPromptLanguage(value) {
 
 // src/shared/paths.ts
 import { createHash } from "node:crypto";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, posix } from "node:path";
+import { join, posix, win32 } from "node:path";
 function rootKey(pluginRoot2) {
   return createHash("sha256").update(pluginRoot2).digest("hex").slice(0, 12);
 }
@@ -94,6 +95,16 @@ function socketPath(pluginRoot2, os = process.platform, home2 = homedir(), uid =
   if (os === "win32") return `\\\\.\\pipe\\orca-ensemble-${key2}`;
   const own2 = posix.join(home2, ".orca-ensemble", `${key2}.sock`);
   return Buffer.byteLength(own2) <= SOCKET_MAX ? own2 : `/tmp/orca-ensemble-${uid ?? "user"}/${key2}.sock`;
+}
+function socketOwner(path, uid = process.getuid?.()) {
+  if (path.startsWith("\\\\")) return "own";
+  try {
+    const stat2 = lstatSync(path);
+    if (!stat2.isSocket()) return "none";
+    return uid === void 0 || stat2.uid === uid ? "own" : "foreign";
+  } catch {
+    return "none";
+  }
 }
 function orcaCliName(os = process.platform) {
   return os === "win32" ? "orca.exe" : "orca";
@@ -108,8 +119,29 @@ function baseName(path, os = process.platform) {
 function isWslPath(path) {
   return !!path && /^\\\\(?:[.?]\\UNC\\)?wsl(?:\.localhost|\$)\\/i.test(path.replace(/\//g, "\\"));
 }
+var VERSION_FOLDER = /^[0-9a-f]{64}$/;
+function versionsFolder(pluginRoot2, os = process.platform) {
+  const path = os === "win32" ? win32 : posix;
+  return VERSION_FOLDER.test(path.basename(pluginRoot2)) ? path.dirname(pluginRoot2) : null;
+}
+function otherVersions(pluginRoot2, os = process.platform) {
+  const parent = versionsFolder(pluginRoot2, os);
+  if (!parent) return [];
+  const path = os === "win32" ? win32 : posix;
+  try {
+    return readdirSync(parent).filter((name2) => VERSION_FOLDER.test(name2)).map((name2) => path.join(parent, name2)).filter((root) => root !== pluginRoot2);
+  } catch {
+    return [];
+  }
+}
 function dataDir(pluginRoot2, os = process.platform) {
+  return join(homedir(), ".orca-ensemble", folderKey(versionsFolder(pluginRoot2, os) ?? pluginRoot2, os));
+}
+function versionDataDir(pluginRoot2, os = process.platform) {
   return join(homedir(), ".orca-ensemble", folderKey(pluginRoot2, os));
+}
+function currentFile(home2 = homedir()) {
+  return join(home2, ".orca-ensemble", "current.json");
 }
 var ENV = {
   socket: "AGENT_TEAM_SOCKET",
@@ -121,7 +153,7 @@ var ENV = {
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir as homedir2, platform } from "node:os";
-import { delimiter, dirname, join as join2, posix as posix2, win32 } from "node:path";
+import { delimiter, dirname, join as join2, posix as posix2, win32 as win322 } from "node:path";
 
 // src/shared/agents.ts
 var SURFACES = ["chat", "terminal"];
@@ -318,7 +350,7 @@ function cliCommand(cli, args, profile, os = platform(), env = process.env) {
   }
   const kept = Object.fromEntries(Object.entries(env).filter(([key2, value]) => value && WINDOWS_ENV.has(key2.toUpperCase())));
   const systemRoot = windowsVar(env, "SystemRoot") ?? "C:\\Windows";
-  const path = [win32.dirname(cli), win32.join(systemRoot, "System32"), systemRoot].join(";");
+  const path = [win322.dirname(cli), win322.join(systemRoot, "System32"), systemRoot].join(";");
   return { file: cli, args, options: { env: { ...kept, PATH: path, ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
 }
 function listModelsCommand(agent, os = platform(), env = process.env, line = `${agent} --list-models`) {
@@ -2637,17 +2669,17 @@ var validateAsync = async (schema, value, _ctx) => {
   return result.issues.length === 0;
 };
 var _encode = (_Err) => {
-  const parse2 = _parse(_Err);
+  const parse3 = _parse(_Err);
   const fn = (schema, value, _ctx, _params) => {
     const ctx = _ctx ? { ..._ctx, direction: "backward" } : { direction: "backward" };
-    return parse2(schema, value, ctx, finalizeParams(fn, _params));
+    return parse3(schema, value, ctx, finalizeParams(fn, _params));
   };
   return fn;
 };
 var _decode = (_Err) => {
-  const parse2 = _parse(_Err);
+  const parse3 = _parse(_Err);
   const fn = (schema, value, _ctx, _params) => {
-    return parse2(schema, value, _ctx, finalizeParams(fn, _params));
+    return parse3(schema, value, _ctx, finalizeParams(fn, _params));
   };
   return fn;
 };
@@ -3666,7 +3698,7 @@ function capSize(inst, size) {
   if (!caps.length)
     return;
   const cap = Math.min(...caps.map((c) => c[0]));
-  const parse2 = inst._zod.parse;
+  const parse3 = inst._zod.parse;
   inst._zod.parse = (payload, ctx) => {
     const n = size(payload.value);
     if (n > cap && !ctx?.skipChecks && ctx?.direction !== "backward") {
@@ -3680,7 +3712,7 @@ function capSize(inst, size) {
         }
       }
     }
-    return parse2(payload, ctx);
+    return parse3(payload, ctx);
   };
 }
 var arraySize = (input) => Array.isArray(input) ? input.length : -1;
@@ -11857,9 +11889,8 @@ ${CLIENT_HELP}`);
 }
 
 // src/worker/client-install.ts
-import { chmodSync, mkdirSync as mkdirSync2, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname as dirname2, join as join8 } from "node:path";
-var currentFile = (home2) => join8(home2, ".orca-ensemble", "current.json");
 function writeCurrent(home2, info) {
   const file = currentFile(home2);
   mkdirSync2(dirname2(file), { recursive: true, mode: 448 });
@@ -11872,7 +11903,7 @@ function writeCurrent(home2, info) {
 function removeCurrent(home2, pid) {
   try {
     const file = currentFile(home2);
-    if (JSON.parse(readFileSync(file, "utf8")).pid === pid) unlinkSync(file);
+    if (JSON.parse(readFileSync2(file, "utf8")).pid === pid) unlinkSync(file);
   } catch {
   }
 }
@@ -11899,7 +11930,7 @@ function installClientCommand(home2) {
 }
 
 // src/worker/hooks.ts
-import { posix as posix3, win32 as win322 } from "node:path";
+import { posix as posix3, win32 as win323 } from "node:path";
 function shellTokens(command) {
   const words = [];
   let current = "";
@@ -11996,7 +12027,7 @@ var sourceText2 = (session) => session.source.kind === "file" ? session.source.f
 async function onAgentLaunch(deps, event) {
   const os = deps.platform ?? process.platform;
   if (os === "win32" && isWslPath(workspaceParts(event.workspaceId).path)) return event;
-  const bin = (os === "win32" ? win322 : posix3).join(deps.pluginRoot, "bin");
+  const bin = (os === "win32" ? win323 : posix3).join(deps.pluginRoot, "bin");
   const env = { ...withBinOnPath(event.env, bin, os), [ENV.socket]: deps.socket, [ENV.bin]: bin, [ENV.node]: deps.nodeBin };
   let tokens;
   try {
@@ -12077,7 +12108,8 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "") };
 }
 
 // src/worker/listen.ts
-import { chmodSync as chmodSync2, lstatSync, mkdirSync as mkdirSync3, statSync } from "node:fs";
+import { chmodSync as chmodSync2, existsSync as existsSync4, lstatSync as lstatSync2, mkdirSync as mkdirSync3, statSync, unlinkSync as unlinkSync2 } from "node:fs";
+import { connect } from "node:net";
 import { homedir as homedir4 } from "node:os";
 import { dirname as dirname3, sep } from "node:path";
 function privateSocketFolder(path, uid = process.getuid?.(), home2 = homedir4()) {
@@ -12085,10 +12117,10 @@ function privateSocketFolder(path, uid = process.getuid?.(), home2 = homedir4())
   const dir = dirname3(path);
   try {
     mkdirSync3(dir, { recursive: true, mode: 448 });
-    const stat = dir.startsWith(home2 + sep) ? statSync(dir) : lstatSync(dir);
-    if (!stat.isDirectory()) return `${dir} is not a folder`;
-    if (uid !== void 0 && stat.uid !== uid) return `${dir} belongs to another user`;
-    if ((stat.mode & 63) !== 0) chmodSync2(dir, 448);
+    const stat2 = dir.startsWith(home2 + sep) ? statSync(dir) : lstatSync2(dir);
+    if (!stat2.isDirectory()) return `${dir} is not a folder`;
+    if (uid !== void 0 && stat2.uid !== uid) return `${dir} belongs to another user`;
+    if ((stat2.mode & 63) !== 0) chmodSync2(dir, 448);
     return null;
   } catch (error2) {
     return String(error2);
@@ -12113,23 +12145,128 @@ function listenRetrying(server, path, log, attempts = 20, delayMs = 500) {
   });
   server.listen(path);
 }
+function listenWhenFree(server, path, log, attempts = 60, delayMs = 1e3) {
+  let tries = 0;
+  let timer;
+  let closed = false;
+  server.once("close", () => {
+    closed = true;
+    clearTimeout(timer);
+  });
+  const later = () => {
+    tries += 1;
+    if (closed) return;
+    timer = setTimeout(attempt, tries >= attempts ? delayMs * 10 : delayMs);
+    timer.unref?.();
+  };
+  server.on("error", (error2) => {
+    if (error2.code === "EADDRINUSE" && !server.listening) later();
+    else log(`agent-team socket ${path}: ${String(error2)}`);
+  });
+  const attempt = () => {
+    if (closed) return;
+    if (path.startsWith("\\\\")) return void server.listen(path);
+    const owner = socketOwner(path);
+    if (owner === "foreign") return log(`agent-team socket: ${path} belongs to another user; not serving it`);
+    if (owner === "none") {
+      if (existsSync4(path)) return log(`agent-team socket: ${path} is not a socket; not serving it`);
+      return void server.listen(path);
+    }
+    const probe = connect(path);
+    probe.once("connect", () => {
+      probe.destroy();
+      later();
+    });
+    probe.once("error", (error2) => {
+      probe.destroy();
+      if (closed) return;
+      if (error2.code !== "ECONNREFUSED" && error2.code !== "ENOENT") return later();
+      try {
+        if (socketOwner(path) === "own") unlinkSync2(path);
+      } catch {
+      }
+      server.listen(path);
+    });
+  };
+  attempt();
+}
+
+// src/worker/migrate.ts
+import { mkdirSync as mkdirSync4 } from "node:fs";
+import { readdir as readdir3, readFile as readFile5, rename as rename2, stat, writeFile as writeFile4 } from "node:fs/promises";
+import { basename, join as join9 } from "node:path";
+var SECTIONS = ["leads", "members", "launches", "planners"];
+var ADOPTED = "adopted.json";
+function parse2(text2) {
+  try {
+    return JSON.parse(text2);
+  } catch {
+    return null;
+  }
+}
+var readText = (file) => readFile5(file, "utf8").catch(() => "");
+var readJson = async (file) => parse2(await readText(file));
+async function writeAtomic2(file, text2) {
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile4(temp, text2);
+  await rename2(temp, file);
+}
+var modified = (file) => stat(file).then((info) => info.mtimeMs, () => 0);
+async function adoptEarlierState(dir, earlier) {
+  mkdirSync4(join9(dir, "runs"), { recursive: true });
+  const adopted = new Set((await readJson(join9(dir, ADOPTED)))?.folders ?? []);
+  const found = [];
+  for (const folder of earlier) {
+    if (folder === dir || adopted.has(basename(folder))) continue;
+    const at = Math.max(await modified(join9(folder, "index.json")), await modified(join9(folder, "runs")));
+    if (at) found.push({ folder, at });
+  }
+  if (!found.length) return [];
+  found.sort((a, b) => b.at - a.at);
+  const index = { leads: {}, members: {}, launches: {}, planners: {}, ...await readJson(join9(dir, "index.json")) };
+  for (const { folder } of found) {
+    const theirs = await readJson(join9(folder, "index.json"));
+    for (const section of SECTIONS) {
+      for (const [key2, value] of Object.entries(theirs?.[section] ?? {})) if (!(key2 in (index[section] ??= {}))) index[section][key2] = value;
+    }
+    for (const name2 of await readdir3(join9(folder, "runs")).catch(() => [])) {
+      if (!name2.endsWith(".json")) continue;
+      const text2 = await readText(join9(folder, "runs", name2));
+      const run = parse2(text2);
+      if (!run) continue;
+      const ours = await readJson(join9(dir, "runs", name2));
+      if (ours && (ours.updatedAt ?? "") >= (run.updatedAt ?? "")) continue;
+      await writeAtomic2(join9(dir, "runs", name2), text2);
+    }
+    adopted.add(basename(folder));
+  }
+  await writeAtomic2(join9(dir, "index.json"), JSON.stringify(index, null, 2) + "\n");
+  await writeAtomic2(join9(dir, ADOPTED), JSON.stringify({ folders: [...adopted].sort() }, null, 2) + "\n");
+  return found.map((entry) => entry.folder);
+}
 
 // src/worker/main.ts
 var pluginRoot = (() => {
   const here = dirname4(fileURLToPath(import.meta.url));
   try {
-    return realpathSync2(join9(here, ".."));
+    return realpathSync2(join10(here, ".."));
   } catch {
-    return join9(here, "..");
+    return join10(here, "..");
   }
 })();
 var locale = "en";
 var debugStatus = false;
 async function activate(orca2) {
   const adapter = new OrcaAdapter(orca2);
+  const earlier = otherVersions(pluginRoot);
+  const adopted = await adoptEarlierState(dataDir(pluginRoot), [pluginRoot, ...earlier].map((root) => versionDataDir(root))).catch((error2) => {
+    orca2.log(`taking in earlier versions' state: ${String(error2)}`);
+    return [];
+  });
+  if (adopted.length) orca2.log(`took in the teams of earlier versions from ${adopted.join(", ")}`);
   const store2 = new Store(dataDir(pluginRoot));
   await store2.load();
-  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), join9(pluginRoot, "bin", "agent-team"));
+  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), join10(pluginRoot, "bin", "agent-team"));
   const problems = [];
   if (!adapter.cliPath) problems.push("The orca CLI was not found (it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH), so members can't be started or messaged in the background.");
   const settings = async () => {
@@ -12229,11 +12366,15 @@ async function activate(orca2) {
     await orca2.host.call("commands.run", { action: "sidebar.right.toggle" }).catch(() => void 0);
     return locale.startsWith("zh") ? "在右侧「智能体团队」面板里选择团队并开始。也可以在新 agent 的第一条消息开头写 @team。" : "Pick a team in the Ensemble panel on the right and start. You can also begin a new agent's first prompt with @team.";
   });
-  const server = serveShim(socketPath(pluginRoot), (request, caller) => {
+  const serve = (request, caller) => {
     if (request.client) return handleClient(request, { api, lastReply: lastMessage, send: (id, text2) => adapter.send(id, text2), state: (id) => adapter.stateOf(id), workspaces: () => adapter.listWorkspaces() });
     if (request.terminalId) noteAgentWorking(request.terminalId);
     return handleShim(request, caller);
-  }, (message) => orca2.log(message));
+  };
+  const log = (message) => orca2.log(message);
+  const ownSocket = socketPath(pluginRoot);
+  const server = serveShim(ownSocket, serve, log);
+  const bridges = [...new Set(earlier.map((root) => socketPath(root)))].filter((path) => path !== ownSocket).map((path) => serveShim(path, serve, log, { takeOver: false }));
   try {
     writeCurrent(homedir5(), { socket: socketPath(pluginRoot), pluginRoot, node: process.execPath, pid: process.pid });
   } catch {
@@ -12255,6 +12396,7 @@ async function activate(orca2) {
     stopSweep();
     clearInterval(liveness);
     server.close();
+    for (const bridge of bridges) bridge.close();
     removeCurrent(homedir5(), process.pid);
   });
 }
@@ -12262,15 +12404,16 @@ var deactivateHandlers = [];
 function deactivate() {
   for (const handler of deactivateHandlers.splice(0)) handler();
 }
-function serveShim(path, handle, log) {
+function serveShim(path, handle, log, options = {}) {
+  const takeOver = options.takeOver ?? true;
   const problem = privateSocketFolder(path);
   if (problem) {
     log(`agent-team socket: not served at ${path}: ${problem}`);
     return createServer();
   }
-  if (process.platform !== "win32") {
+  if (takeOver && process.platform !== "win32") {
     try {
-      unlinkSync2(path);
+      unlinkSync3(path);
     } catch {
     }
   }
@@ -12352,7 +12495,8 @@ function serveShim(path, handle, log) {
       }
     });
   }
-  listenRetrying(server, path, log);
+  if (takeOver) listenRetrying(server, path, log);
+  else listenWhenFree(server, path, log);
   return server;
 }
 export {

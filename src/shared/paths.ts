@@ -1,11 +1,11 @@
 // Where the plugin keeps its state and how it reaches the agents' shell command. The worker and the `agent-team` command
 // derive the same socket and data folder from the plugin folder, so they find each other without configuration.
 import { createHash } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, posix } from "node:path";
+import { join, posix, win32 } from "node:path";
 
-/** A short stable id for a plugin folder: a dev folder and an installed copy keep separate state. */
+/** A short stable id for a plugin folder: its socket's name, and its state folder's (see dataDir). */
 export function rootKey(pluginRoot: string): string {
   return createHash("sha256").update(pluginRoot).digest("hex").slice(0, 12);
 }
@@ -86,9 +86,56 @@ export function isWslPath(path: string | null | undefined): boolean {
   return !!path && /^\\\\(?:[.?]\\UNC\\)?wsl(?:\.localhost|\$)\\/i.test(path.replace(/\//g, "\\"));
 }
 
-/** The plugin's state: sessions, runs, the agents' instruction files. */
+/** Orca installs each version of a plugin in a folder named for its content: plugins/<plugin>/<sha-256 in hex>. */
+const VERSION_FOLDER = /^[0-9a-f]{64}$/;
+
+/** The folder Orca keeps a plugin's versions in, when `pluginRoot` is one of them; null for any other folder. */
+export function versionsFolder(pluginRoot: string, os: NodeJS.Platform = process.platform): string | null {
+  const path = os === "win32" ? win32 : posix;
+  return VERSION_FOLDER.test(path.basename(pluginRoot)) ? path.dirname(pluginRoot) : null;
+}
+
+/** The other versions of the plugin Orca keeps installed beside `pluginRoot` (an update keeps the one it replaced). */
+export function otherVersions(pluginRoot: string, os: NodeJS.Platform = process.platform): string[] {
+  const parent = versionsFolder(pluginRoot, os);
+  if (!parent) return [];
+  const path = os === "win32" ? win32 : posix;
+  try {
+    return readdirSync(parent)
+      .filter((name) => VERSION_FOLDER.test(name))
+      .map((name) => path.join(parent, name))
+      .filter((root) => root !== pluginRoot);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The plugin's state: sessions, runs, the agents' instruction files. One folder for every version Orca installs, so an
+ * update finds the teams that were running; a folder the plugin runs from otherwise (a dev checkout) keeps its own.
+ */
 export function dataDir(pluginRoot: string, os: NodeJS.Platform = process.platform): string {
+  return join(homedir(), ".orca-ensemble", folderKey(versionsFolder(pluginRoot, os) ?? pluginRoot, os));
+}
+
+/** Where versions before 0.5.14 kept their state: a folder per plugin folder, so per installed version. */
+export function versionDataDir(pluginRoot: string, os: NodeJS.Platform = process.platform): string {
   return join(homedir(), ".orca-ensemble", folderKey(pluginRoot, os));
+}
+
+/** Where the running worker writes its socket and folder down, for commands that can't derive them (current.json). */
+export function currentFile(home: string = homedir()): string {
+  return join(home, ".orca-ensemble", "current.json");
+}
+
+/** The socket the running worker wrote down, or null. */
+export function runningSocket(home: string = homedir()): string | null {
+  try {
+    const written = JSON.parse(readFileSync(currentFile(home), "utf8")) as { socket?: unknown };
+    return typeof written.socket === "string" ? written.socket : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Environment the plugin gives every agent Orca launches, so `agent-team` works in its shell. */

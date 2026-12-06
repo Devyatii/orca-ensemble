@@ -2,9 +2,10 @@
 // the command installed in ~/.local/bin reads it, so it keeps working when an update moves the plugin's folder.
 import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { currentFile } from "../shared/paths";
 import { CLIENT_BIN } from "./client";
 
-export const currentFile = (home: string) => join(home, ".orca-ensemble", "current.json");
+export { currentFile };
 
 /** Records the running plugin: its socket, its `orca-ensemble` and a Node to run it with (Orca's own, as Node). */
 export function writeCurrent(home: string, info: { socket: string; pluginRoot: string; node: string; pid: number }): void {
