@@ -11,7 +11,6 @@ import { cliBeside, cliCommand, cliFromEnv, cliOnPath, listModelsCommand, OrcaAd
 import { createApi } from "../src/worker/api";
 import { onAgentLaunch, onAgentPrompt, type HookDeps } from "../src/worker/hooks";
 import { listenRetrying } from "../src/worker/listen";
-import { runtimeOf, RUNTIME_FILE } from "../src/worker/orca-models";
 import { Store } from "../src/worker/store";
 import { baseName, commandLineTooLong, dataDir, isWslPath, orcaCliName, rootKey, socketPath } from "../src/shared/paths";
 import type { AppState, ProjectView } from "../src/shared/views";
@@ -185,44 +184,6 @@ describe("the Orca profile the worker aims at", () => {
     const adapter = new OrcaAdapter(worker);
     adapter.learnProfile(join(root, "reported"));
     expect(adapter.profilePath).toBe(join(root, "reported"));
-  });
-});
-
-describe("Orca's model catalog on Windows", () => {
-  it("sends the token only to a pipe on this machine, never a pipe on another host", () => {
-    const write = (endpoint: string) => writeFileSync(join(root, RUNTIME_FILE), JSON.stringify({ transports: [{ kind: "named-pipe", endpoint }], authToken: "t" }));
-    write("\\\\.\\pipe\\orca-1-a");
-    expect(runtimeOf(root, () => true, "win32")).toEqual({ endpoint: "\\\\.\\pipe\\orca-1-a", token: "t" });
-    write("\\\\?\\pipe\\orca-1-a");
-    expect(runtimeOf(root, () => true, "win32")).toEqual({ endpoint: "\\\\?\\pipe\\orca-1-a", token: "t" });
-    write("\\\\fileserver\\pipe\\orca-1-a");
-    expect(runtimeOf(root, () => true, "win32")).toBeNull();
-    write("//fileserver/pipe/orca-1-a");
-    expect(runtimeOf(root, () => true, "win32")).toBeNull();
-    // Windows resolves `..` in a `\\.\` path before it opens it: this one is a pipe on fileserver.
-    write("\\\\.\\pipe\\..\\UNC\\fileserver\\pipe\\orca-1-a");
-    expect(runtimeOf(root, () => true, "win32")).toBeNull();
-    write("\\\\.\\pipe\\../UNC/fileserver/pipe/orca-1-a");
-    expect(runtimeOf(root, () => true, "win32")).toBeNull();
-    write("\\\\.\\pipe\\..");
-    expect(runtimeOf(root, () => true, "win32")).toBeNull();
-  });
-
-  it("takes only a named pipe on Windows, whatever else the runtime file names", () => {
-    const write = (kind: string, endpoint: string) => writeFileSync(join(root, RUNTIME_FILE), JSON.stringify({ transports: [{ kind, endpoint }], authToken: "t" }));
-    write("unix", "\\\\fileserver\\pipe\\orca-1-a");
-    expect(runtimeOf(root, () => true, "win32")).toBeNull();
-    write("unix", "\\\\.\\pipe\\orca-1-a");
-    expect(runtimeOf(root, () => true, "win32")).toBeNull();
-  });
-
-  it("takes only a Unix socket that passes the ownership check on macOS and Linux", () => {
-    const write = (kind: string) => writeFileSync(join(root, RUNTIME_FILE), JSON.stringify({ transports: [{ kind, endpoint: "/tmp/orca.sock" }], authToken: "t" }));
-    write("named-pipe");
-    expect(runtimeOf(root, () => true, "linux")).toBeNull();
-    write("unix");
-    expect(runtimeOf(root, () => false, "linux")).toBeNull();
-    expect(runtimeOf(root, () => true, "linux")).toEqual({ endpoint: "/tmp/orca.sock", token: "t" });
   });
 });
 

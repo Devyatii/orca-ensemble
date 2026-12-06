@@ -147,7 +147,7 @@ const toLanguage = (value: unknown, fallback: PromptLanguage): PromptLanguage =>
 export function createApi(deps: ApiDeps) {
   const { adapter, store } = deps;
   const orca = adapter.orca;
-  const orcaModels = deps.models ?? new OrcaModels(() => adapter.profilePath);
+  const orcaModels = deps.models ?? new OrcaModels((args, timeoutMs) => adapter.runCli(args, timeoutMs));
 
   async function projects(): Promise<ProjectView[]> {
     const [list, workspaces] = await Promise.all([

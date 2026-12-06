@@ -9,7 +9,7 @@ var __export = (target, all) => {
 import { chmodSync as chmodSync3, realpathSync as realpathSync2, unlinkSync as unlinkSync2 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir as homedir5 } from "node:os";
-import { dirname as dirname5, join as join10 } from "node:path";
+import { dirname as dirname4, join as join9 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/shared/json.ts
@@ -733,7 +733,7 @@ var OrcaAdapter = class _OrcaAdapter {
 // src/worker/api.ts
 import { existsSync as existsSync3 } from "node:fs";
 import { mkdir as mkdir2, writeFile as writeFile3 } from "node:fs/promises";
-import { join as join8 } from "node:path";
+import { join as join7 } from "node:path";
 
 // src/shared/collab.ts
 var MEMBER_POST_KINDS = ["update", "finding", "question", "answer", "done"];
@@ -11039,90 +11039,7 @@ async function modelChoices(agent, wait, sources) {
 }
 
 // src/worker/orca-models.ts
-import { randomUUID } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
-import { createConnection } from "node:net";
-import { dirname as dirname2, join as join7 } from "node:path";
-var RUNTIME_FILE = "orca-runtime.json";
-var SHORT_SOCKET_DIR = "/tmp/.orca-daemon-";
-var LOCAL_PIPE = /^\\\\[.?]\\pipe\\(?!\.\.?$)[^\\/]+$/i;
-var MAX_ANSWER = 8 * 1024 * 1024;
-var LISTING_WAIT_MS = 4e4;
-var READ_MS = 1e4;
-function socketTrusted(endpoint, uid = process.getuid?.()) {
-  if (uid === void 0) return true;
-  try {
-    const socket = lstatSync(endpoint);
-    if (!socket.isSocket() || socket.uid !== uid) return false;
-    if (endpoint.startsWith(`${SHORT_SOCKET_DIR}${uid}/`)) {
-      for (const dir of [dirname2(endpoint), dirname2(dirname2(endpoint))]) {
-        const entry = lstatSync(dir);
-        if (!entry.isDirectory() || entry.uid !== uid || (entry.mode & 63) !== 0) return false;
-      }
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-function runtimeOf(profile, trusted = socketTrusted, os = process.platform) {
-  let meta2;
-  try {
-    meta2 = JSON.parse(readFileSync(join7(profile, RUNTIME_FILE), "utf8"));
-  } catch {
-    return null;
-  }
-  const kind = os === "win32" ? "named-pipe" : "unix";
-  const transports = Array.isArray(meta2?.transports) ? meta2.transports : meta2?.transport ? [meta2.transport] : [];
-  const local = transports.find((entry) => {
-    const transport = entry;
-    return transport?.kind === kind && typeof transport.endpoint === "string" && transport.endpoint.length > 0 && (os !== "win32" || LOCAL_PIPE.test(transport.endpoint));
-  });
-  if (!local || typeof meta2?.authToken !== "string" || !meta2.authToken) return null;
-  if (os !== "win32" && !trusted(local.endpoint)) return null;
-  return { endpoint: local.endpoint, token: meta2.authToken };
-}
-function readCatalog(runtime, params, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const id = randomUUID();
-    const socket = createConnection(runtime.endpoint);
-    let buffer = "";
-    let done = false;
-    const finish = (error2, value) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      socket.destroy();
-      if (error2) reject(error2);
-      else resolve(value);
-    };
-    const timer = setTimeout(() => finish(new Error("Orca did not answer in time.")), timeoutMs);
-    socket.setEncoding("utf8");
-    socket.on("data", (chunk) => {
-      buffer += chunk;
-      if (buffer.length > MAX_ANSWER) return finish(new Error("Orca's answer was too large."));
-      for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
-        const line = buffer.slice(0, at);
-        buffer = buffer.slice(at + 1);
-        if (!line.trim()) continue;
-        let frame;
-        try {
-          frame = JSON.parse(line);
-        } catch {
-          return finish(new Error("Orca sent an answer that is not JSON."));
-        }
-        if (frame._keepalive === true || frame.id !== id) continue;
-        if (frame.ok === true) return finish(null, frame.result);
-        const message = typeof frame.error?.message === "string" ? frame.error.message : "Orca refused the request.";
-        return finish(Object.assign(new Error(message), { code: typeof frame.error?.code === "string" ? frame.error.code : void 0 }));
-      }
-    });
-    socket.on("error", (error2) => finish(error2));
-    socket.on("close", () => finish(new Error("Orca closed the connection.")));
-    socket.write(`${JSON.stringify({ id, authToken: runtime.token, method: "agentSession.modelCatalog", params })}
-`);
-  });
-}
+var AGENT_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 function modelListOf(answer) {
   if (!answer || typeof answer !== "object") return null;
   const raw = answer;
@@ -11141,25 +11058,32 @@ function modelListOf(answer) {
   }
   return { models, listing };
 }
-var AGENT_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+function noModelCommand(error2) {
+  const code = String(error2?.code ?? "");
+  const message = error2 instanceof Error ? error2.message : String(error2);
+  return /unknown command|unknown option|incompatible_runtime|method_not_found/i.test(`${code} ${message}`);
+}
 var OrcaModels = class {
-  constructor(profile, read = readCatalog, runtime = runtimeOf) {
-    this.profile = profile;
-    this.read = read;
-    this.runtime = runtime;
+  constructor(run, now2 = Date.now) {
+    this.run = run;
+    this.now = now2;
   }
   lists = /* @__PURE__ */ new Map();
+  /** Set once the CLI says it has no `agent models` command: no reason to keep asking an older Orca. */
+  missing = false;
   async list(agent, wait = false) {
     const name2 = agent.trim();
-    if (!AGENT_ID.test(name2)) return null;
+    if (!AGENT_ID.test(name2) || this.missing) return null;
     const kept = this.lists.get(name2);
-    if (kept && kept.list.models.length && !kept.list.listing && Date.now() - kept.at < 6e4) return kept.list;
-    const runtime = this.runtime(this.profile());
-    if (!runtime) return null;
-    const ask = (params, timeoutMs) => this.read(runtime, { agent: name2, ...params }, timeoutMs).then(modelListOf, () => null);
-    let list = await ask({ savedOnly: true }, READ_MS) ?? await ask({}, READ_MS);
-    if (wait && (!list || !list.models.length || list.listing)) list = await ask({ waitForListing: true }, LISTING_WAIT_MS) ?? list;
-    if (list) this.lists.set(name2, { at: Date.now(), list });
+    if (kept && kept.list.models.length && !kept.list.listing && this.now() - kept.at < 6e4) return kept.list;
+    let list = null;
+    try {
+      list = modelListOf(await this.run(["agent", "models", "--agent", name2], wait ? 9e4 : 6e4));
+    } catch (error2) {
+      if (noModelCommand(error2)) this.missing = true;
+      list = null;
+    }
+    if (list) this.lists.set(name2, { at: this.now(), list });
     return list;
   }
 };
@@ -11261,17 +11185,17 @@ async function leadView(deps, lead) {
 }
 async function runReportFile(lead, runId) {
   const relative = `.agents/runs/${runId}.team-run.json`;
-  await mkdir2(join8(lead.path, ".agents", "runs"), { recursive: true });
-  const ignore = join8(lead.path, ".agents", ".gitignore");
+  await mkdir2(join7(lead.path, ".agents", "runs"), { recursive: true });
+  const ignore = join7(lead.path, ".agents", ".gitignore");
   if (!existsSync3(ignore)) await writeFile3(ignore, "# Ensemble plugin: run report links are local; team files are shared.\nruns/\n").catch(() => void 0);
-  await writeFile3(join8(lead.path, relative), JSON.stringify({ agentTeamRun: runId, note: "Opens the Ensemble run report. The run itself is kept by the plugin." }, null, 2) + "\n");
+  await writeFile3(join7(lead.path, relative), JSON.stringify({ agentTeamRun: runId, note: "Opens the Ensemble run report. The run itself is kept by the plugin." }, null, 2) + "\n");
   return relative;
 }
 var toLanguage = (value, fallback) => isPromptLanguage(value) ? value : fallback;
 function createApi(deps) {
   const { adapter, store: store2 } = deps;
   const orca2 = adapter.orca;
-  const orcaModels = deps.models ?? new OrcaModels(() => adapter.profilePath);
+  const orcaModels = deps.models ?? new OrcaModels((args, timeoutMs) => adapter.runCli(args, timeoutMs));
   async function projects() {
     const [list, workspaces] = await Promise.all([
       orca2.host.call("project.list", {}).then((result) => result.projects).catch(() => []),
@@ -11500,7 +11424,7 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
       const settings = await deps.settings();
       const lang = toLanguage(language, settings.language === "auto" ? languageFromLocale(deps.locale()) : settings.language);
       let file = `${TEAMS_DIR}/${teamFileName(name2 || "team")}`;
-      for (let index = 2; existsSync3(join8(root, file)); index += 1) file = `${TEAMS_DIR}/${teamFileName(`${name2 || "team"}-${index}`)}`;
+      for (let index = 2; existsSync3(join7(root, file)); index += 1) file = `${TEAMS_DIR}/${teamFileName(`${name2 || "team"}-${index}`)}`;
       const launchId = newLaunchId();
       const prompt = plannerPrompt(goal, file, lang, await adapter.installedAgents() ?? KNOWN_AGENTS);
       await store2.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
@@ -11933,14 +11857,14 @@ ${CLIENT_HELP}`);
 }
 
 // src/worker/client-install.ts
-import { chmodSync, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname as dirname3, join as join9 } from "node:path";
-var currentFile = (home2) => join9(home2, ".orca-ensemble", "current.json");
+import { chmodSync, mkdirSync as mkdirSync2, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname as dirname2, join as join8 } from "node:path";
+var currentFile = (home2) => join8(home2, ".orca-ensemble", "current.json");
 function writeCurrent(home2, info) {
   const file = currentFile(home2);
-  mkdirSync2(dirname3(file), { recursive: true, mode: 448 });
+  mkdirSync2(dirname2(file), { recursive: true, mode: 448 });
   const temporary = `${file}.${info.pid}.tmp`;
-  const record = { socket: info.socket, bin: join9(info.pluginRoot, "bin", CLIENT_BIN), node: info.node, pluginRoot: info.pluginRoot, pid: info.pid, startedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  const record = { socket: info.socket, bin: join8(info.pluginRoot, "bin", CLIENT_BIN), node: info.node, pluginRoot: info.pluginRoot, pid: info.pid, startedAt: (/* @__PURE__ */ new Date()).toISOString() };
   writeFileSync(temporary, `${JSON.stringify(record, null, 2)}
 `, { mode: 384 });
   renameSync(temporary, file);
@@ -11948,7 +11872,7 @@ function writeCurrent(home2, info) {
 function removeCurrent(home2, pid) {
   try {
     const file = currentFile(home2);
-    if (JSON.parse(readFileSync2(file, "utf8")).pid === pid) unlinkSync(file);
+    if (JSON.parse(readFileSync(file, "utf8")).pid === pid) unlinkSync(file);
   } catch {
   }
 }
@@ -11966,9 +11890,9 @@ var CLIENT_SCRIPT = [
   ""
 ].join("\n");
 function installClientCommand(home2) {
-  const dir = join9(home2, ".local", "bin");
+  const dir = join8(home2, ".local", "bin");
   mkdirSync2(dir, { recursive: true });
-  const path = join9(dir, CLIENT_BIN);
+  const path = join8(dir, CLIENT_BIN);
   writeFileSync(path, CLIENT_SCRIPT, { mode: 493 });
   chmodSync(path, 493);
   return path;
@@ -12153,15 +12077,15 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "") };
 }
 
 // src/worker/listen.ts
-import { chmodSync as chmodSync2, lstatSync as lstatSync2, mkdirSync as mkdirSync3, statSync } from "node:fs";
+import { chmodSync as chmodSync2, lstatSync, mkdirSync as mkdirSync3, statSync } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { dirname as dirname4, sep } from "node:path";
+import { dirname as dirname3, sep } from "node:path";
 function privateSocketFolder(path, uid = process.getuid?.(), home2 = homedir4()) {
   if (path.startsWith("\\\\")) return null;
-  const dir = dirname4(path);
+  const dir = dirname3(path);
   try {
     mkdirSync3(dir, { recursive: true, mode: 448 });
-    const stat = dir.startsWith(home2 + sep) ? statSync(dir) : lstatSync2(dir);
+    const stat = dir.startsWith(home2 + sep) ? statSync(dir) : lstatSync(dir);
     if (!stat.isDirectory()) return `${dir} is not a folder`;
     if (uid !== void 0 && stat.uid !== uid) return `${dir} belongs to another user`;
     if ((stat.mode & 63) !== 0) chmodSync2(dir, 448);
@@ -12192,11 +12116,11 @@ function listenRetrying(server, path, log, attempts = 20, delayMs = 500) {
 
 // src/worker/main.ts
 var pluginRoot = (() => {
-  const here = dirname5(fileURLToPath(import.meta.url));
+  const here = dirname4(fileURLToPath(import.meta.url));
   try {
-    return realpathSync2(join10(here, ".."));
+    return realpathSync2(join9(here, ".."));
   } catch {
-    return join10(here, "..");
+    return join9(here, "..");
   }
 })();
 var locale = "en";
@@ -12205,7 +12129,7 @@ async function activate(orca2) {
   const adapter = new OrcaAdapter(orca2);
   const store2 = new Store(dataDir(pluginRoot));
   await store2.load();
-  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), join10(pluginRoot, "bin", "agent-team"));
+  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), join9(pluginRoot, "bin", "agent-team"));
   const problems = [];
   if (!adapter.cliPath) problems.push("The orca CLI was not found (it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH), so members can't be started or messaged in the background.");
   const settings = async () => {
