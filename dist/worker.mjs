@@ -592,8 +592,9 @@ var OrcaAdapter = class _OrcaAdapter {
   async launchOnce(input) {
     const surface = input.surface ?? "terminal";
     const args = ["agent", "launch", "--agent", input.agent, "--worktree", `path:${input.path}`, "--surface", surface, "--prompt", input.prompt];
-    if (input.model) args.push("--model", input.model);
-    if (input.model && input.effort) args.push("--effort", input.effort);
+    const hookModel = platform() !== "win32" && input.agent === "opencode2" && (input.surface ?? "terminal") === "terminal" && /^\[ensemble:L[0-9A-F]{8}\]/.test(input.prompt);
+    if (input.model && !hookModel) args.push("--model", input.model);
+    if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     if (input.focus) args.push("--focus");
     const result = await this.launchCli(args, 12e4, input.as);
     const terminalId = result.outcome?.handle ?? result.agentTerminalHandle;
@@ -635,8 +636,9 @@ var OrcaAdapter = class _OrcaAdapter {
   /** A worktree and its lead exactly as asked; a model Orca won't pass is LaunchRefused, for the retry above. */
   async createWorkspaceOnce(input) {
     const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", input.surface ?? "terminal", "--prompt", input.prompt, "--activate"];
-    if (input.model) args.push("--model", input.model);
-    if (input.model && input.effort) args.push("--effort", input.effort);
+    const hookModel = platform() !== "win32" && input.agent === "opencode2" && (input.surface ?? "terminal") === "terminal" && /^\[ensemble:L[0-9A-F]{8}\]/.test(input.prompt);
+    if (input.model && !hookModel) args.push("--model", input.model);
+    if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     if (input.baseBranch) args.push("--base-branch", input.baseBranch);
     const result = await this.launchCli(args, 18e4, input.as);
     const terminalId = result.launch?.outcome?.handle ?? result.agentTerminalHandle;
@@ -12026,6 +12028,18 @@ function withBinOnPath(env, bin, os) {
 }
 var warnedNoFullAccess = /* @__PURE__ */ new Set();
 var sourceText2 = (session) => session.source.kind === "file" ? session.source.file : session.source.kind === "preset" ? `the preset "${teamTitle(session.team)}"` : "the team chosen at start";
+function openCodeSessionCommand(executable, model, prompt, auto, original) {
+  const slash = model.indexOf("/");
+  if (slash <= 0 || slash === model.length - 1) return original;
+  const providerID = model.slice(0, slash);
+  const [id, variant] = model.slice(slash + 1).split("#", 2);
+  const create = JSON.stringify({ model: { providerID, id, variant } });
+  const readID = 'const id = JSON.parse(require("node:fs").readFileSync(0, "utf8")).data?.id; if (!id) process.exit(1); process.stdout.write(id)';
+  const cli = shellQuote(executable);
+  const access = auto ? " --auto" : "";
+  const seed = `${cli} api POST /api/session --data ${shellQuote(create)} | node -e ${shellQuote(readID)}`;
+  return `if ${cli} --version | grep -Eq '^(opencode v)?2[.]'; then ensemble_session=$(${seed}) && { ${cli} run --session "$ensemble_session" --model ${shellQuote(model)}${access} -- ${shellQuote(prompt)}; exec ${cli} --session "$ensemble_session"${access}; }; else ${original}; fi`;
+}
 async function onAgentLaunch(deps, event) {
   const os = deps.platform ?? process.platform;
   if (os === "win32" && isWslPath(workspaceParts(event.workspaceId).path)) return event;
@@ -12046,10 +12060,12 @@ async function onAgentLaunch(deps, event) {
   const marker = word.match(LAUNCH_MARKER);
   let cliArgs = [];
   let member = false;
+  let selectedModel;
   if (marker) {
     const launch = deps.store.takeLaunch(marker[1]);
     prompt = word.replace(LAUNCH_MARKER, "");
     cliArgs = cliModelArgs(event.agent, launch?.model, launch?.effort) ?? [];
+    selectedModel = launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
     member = launch?.kind === "member";
     if (launch) {
       systemPrompt = launch.systemPrompt;
@@ -12091,7 +12107,11 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
     }
     next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
   }
-  return { ...event, env, command: next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ") };
+  const command = next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ");
+  if (os !== "win32" && selectedModel && (event.agent === "opencode" || event.agent === "opencode2") && /^opencode2?$/.test(posix3.basename(words[0] ?? ""))) {
+    return { ...event, env, command: openCodeSessionCommand(words[0], selectedModel, prompt, member || words.includes("--auto"), command) };
+  }
+  return { ...event, env, command };
 }
 async function onAgentPrompt(deps, event, lookup) {
   if (deps.store.lead(event.terminalId) || deps.store.member(event.terminalId)) return null;

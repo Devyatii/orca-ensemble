@@ -152,6 +152,20 @@ const warnedNoFullAccess = new Set<string>();
 
 const sourceText = (session: LeadSession) => (session.source.kind === "file" ? session.source.file : session.source.kind === "preset" ? `the preset "${teamTitle(session.team)}"` : "the team chosen at start");
 
+/** OpenCode 2's terminal can pick a different model for a fresh prompt. Start the session with an explicit model. */
+function openCodeSessionCommand(executable: string, model: string, prompt: string, auto: boolean, original: string): string {
+  const slash = model.indexOf("/");
+  if (slash <= 0 || slash === model.length - 1) return original;
+  const providerID = model.slice(0, slash);
+  const [id, variant] = model.slice(slash + 1).split("#", 2);
+  const create = JSON.stringify({ model: { providerID, id, variant } });
+  const readID = 'const id = JSON.parse(require("node:fs").readFileSync(0, "utf8")).data?.id; if (!id) process.exit(1); process.stdout.write(id)';
+  const cli = shellQuote(executable);
+  const access = auto ? " --auto" : "";
+  const seed = `${cli} api POST /api/session --data ${shellQuote(create)} | node -e ${shellQuote(readID)}`;
+  return `if ${cli} --version | grep -Eq '^(opencode v)?2[.]'; then ensemble_session=$(${seed}) && { ${cli} run --session "$ensemble_session" --model ${shellQuote(model)}${access} -- ${shellQuote(prompt)}; exec ${cli} --session "$ensemble_session"${access}; }; else ${original}; fi`;
+}
+
 /** Rewrites an agent launch; returns the changed event, or null to leave it as it is. */
 export async function onAgentLaunch(deps: HookDeps, event: { agent: string; workspaceId: string | null; terminalId?: string; command: string; env: Record<string, string> }): Promise<typeof event> {
   const os = deps.platform ?? process.platform;
@@ -174,12 +188,14 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   const marker = word.match(LAUNCH_MARKER);
   let cliArgs: string[] = [];
   let member = false;
+  let selectedModel: string | undefined;
   if (marker) {
     const launch = deps.store.takeLaunch(marker[1]!);
     prompt = word.replace(LAUNCH_MARKER, "");
     // Orca passes most agents their model; for one whose CLI flags are known (pi), the model goes on its command line
     // here when a launch couldn't take it there.
     cliArgs = cliModelArgs(event.agent, launch?.model, launch?.effort) ?? [];
+    selectedModel = launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
     member = launch?.kind === "member";
     if (launch) {
       systemPrompt = launch.systemPrompt;
@@ -226,7 +242,11 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     }
     next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
   }
-  return { ...event, env, command: next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ") };
+  const command = next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ");
+  if (os !== "win32" && selectedModel && (event.agent === "opencode" || event.agent === "opencode2") && /^opencode2?$/.test(posix.basename(words[0] ?? ""))) {
+    return { ...event, env, command: openCodeSessionCommand(words[0]!, selectedModel, prompt, member || words.includes("--auto"), command) };
+  }
+  return { ...event, env, command };
 }
 
 /** A prompt to an agent that starts with `@team` (a native launch whose prompt came after start). */

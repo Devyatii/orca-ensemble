@@ -676,6 +676,19 @@ describe("the launch hook", () => {
     expect(event.env.AGENT_TEAM_SOCKET).toBe("/tmp/s.sock");
   });
 
+  it.each(["opencode", "opencode2"])("pins the session and first turn to the selected model for %s", async (agent) => {
+    const model = "protei/qwen#high";
+    await store.addLaunch({ id: "L0000ABCD", kind: "member", prompt: "the task", systemPrompt: "", model, createdAt: new Date().toISOString() });
+    const event = await onAgentLaunch({ ...deps(), platform: "darwin" }, {
+      agent, workspaceId: "p::/repo", terminalId: "t9", command: `${agent} --prompt ${shellQuote("[ensemble:L0000ABCD]\nthe task")}`, env: {},
+    });
+    expect(event.command).toContain('api POST /api/session');
+    expect(event.command).toContain('"providerID":"protei","id":"qwen","variant":"high"');
+    expect(event.command).toContain(`--model ${shellQuote(model)} --auto -- 'the task'`);
+    expect(event.command).toContain('exec');
+    expect(event.command).not.toContain("[ensemble:");
+  });
+
   it("ties a launch to its terminal, drops the marker, and gives Claude its standing instructions", async () => {
     await store.addLaunch({ id: "L0000ABCD", kind: "member", prompt: "the task", systemPrompt: "You are writer", member: { leadTerminalId: "lead1", role: "writer", agent: "claude", model: "haiku", title: "writer#1" }, createdAt: new Date().toISOString() });
     const event = await onAgentLaunch(deps(), { agent: "claude", workspaceId: "p::/repo", terminalId: "t9", command: `claude '--model' 'haiku' '[ensemble:L0000ABCD]\nthe task'`, env: {} });
