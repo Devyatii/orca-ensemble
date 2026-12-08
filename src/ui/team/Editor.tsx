@@ -342,13 +342,13 @@ export function Editor({ session, variant = "file", onBack }: { session: DocSess
     return () => subscription.dispose();
   }, [session, reset, push]);
 
-  // Saves now: flushes the file (or the preset), the same save Orca runs on ⌘S.
-  const save = useCallback(() => {
+  // Presets belong to Ensemble. Orca owns file persistence and handles the file save shortcut.
+  const savePresetNow = useCallback(() => {
     void session.flush().then(
-      () => push({ text: t(isPreset ? "editor.presetUpdated" : "editor.saved"), tone: "ok" }),
-      (reason: unknown) => push({ text: t(isPreset ? "editor.presetUpdateFailed" : "editor.saveFailed", { error: String((reason as Error)?.message ?? reason) }), tone: "bad" }),
+      () => push({ text: t("editor.presetUpdated"), tone: "ok" }),
+      (reason: unknown) => push({ text: t("editor.presetUpdateFailed", { error: String((reason as Error)?.message ?? reason) }), tone: "bad" }),
     );
-  }, [session, push, isPreset]);
+  }, [session, push]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -357,8 +357,9 @@ export function Editor({ session, variant = "file", onBack }: { session: DocSess
       if ((event.target as Element | null)?.closest?.(".te-modal")) return;
       const key = event.key.toLowerCase();
       if (key === "s" || event.code === "KeyS") {
+        if (!isPreset) return;
         event.preventDefault();
-        save();
+        savePresetNow();
       } else if (key === "z" || event.code === "KeyZ") {
         event.preventDefault();
         if (event.shiftKey) redo();
@@ -370,7 +371,7 @@ export function Editor({ session, variant = "file", onBack }: { session: DocSess
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, save]);
+  }, [undo, redo, isPreset, savePresetNow]);
 
   // The section in view, for the side navigation.
   useEffect(() => {
@@ -504,7 +505,7 @@ export function Editor({ session, variant = "file", onBack }: { session: DocSess
                 <button type="button" className="te-tool" disabled={!history.canUndo || readOnly} title={t("editor.undoKey")} aria-label={t("editor.undo")} onClick={undo}><Icon name="undo" size={14} /></button>
                 <button type="button" className="te-tool" disabled={!history.canRedo || readOnly} title={t("editor.redoKey")} aria-label={t("editor.redo")} onClick={redo}><Icon name="redo" size={14} /></button>
               </div>
-              <Button icon="save" onClick={save} disabled={readOnly} title={t(isPreset ? "editor.presetSaveKey" : "editor.saveKey")}>{t("editor.save")}</Button>
+              {isPreset ? <Button icon="save" onClick={savePresetNow} disabled={readOnly} title={t("editor.presetSaveKey")}>{t("editor.save")}</Button> : null}
               <Status check={check} team={team} onJump={jumpTo} />
               {isPreset ? null : (
                 <Button icon="star" onClick={savePreset} disabled={!check.team || saving} title={check.team ? t("editor.savePresetHint") : t("editor.fixFirst")}>

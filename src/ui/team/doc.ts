@@ -7,7 +7,7 @@ export interface DocSession {
   readonly value: Draft;
   readonly readOnly: boolean;
   change(value: Draft): void;
-  /** Saves now: edits waiting for a save go to the file instead of waiting for Orca's next one. */
+  /** Sends pending file edits to Orca's buffer or writes a preset to storage. */
   flush(): Promise<void>;
   onReplace(handler: (value: Draft) => void): { dispose(): void };
 }
@@ -68,6 +68,13 @@ async function fallbackSession(doc: NonNullable<ReturnType<typeof orca>["documen
     return attempt;
   }
 
+  async function flush(): Promise<void> {
+    while (inFlight) await inFlight;
+    await send();
+  }
+
+  orca().on("editor.flush", flush);
+
   return {
     get value() {
       return value;
@@ -85,10 +92,7 @@ async function fallbackSession(doc: NonNullable<ReturnType<typeof orca>["documen
         if (!inFlight) void send().catch(() => undefined);
       }, 250);
     },
-    async flush() {
-      if (inFlight) await inFlight;
-      await send();
-    },
+    flush,
     onReplace(handler) {
       replaced.add(handler);
       return { dispose: () => replaced.delete(handler) };
