@@ -428,8 +428,7 @@ export class OrcaAdapter {
 
   /**
    * Starts an agent in the workspace at `path`, as a chat or in a terminal, with an optional model, effort and first
-   * prompt. When Orca refuses the model, the launch is retried where the model works (an agent that takes one only as a
-   * chat) or without it, and `note` says which. Throws LaunchRefused when Orca refuses the surface before starting.
+   * prompt. Model refusals may retry in chat. For OpenCode, an explicit model is required on every attempt. Throws LaunchRefused when Orca refuses the surface before starting.
    */
   async launch(input: { path: string; agent: string; model?: string; effort?: string; prompt: string; chatPrompt?: string; focus?: boolean; surface?: Surface; as?: string | null }): Promise<{ terminalId: string; surface: Surface; note: LaunchNote }> {
     return this.withModelFallback(input, (reduced) => this.launchOnce({ ...input, ...reduced }));
@@ -456,12 +455,13 @@ export class OrcaAdapter {
    * chat (`"chat"`); any other agent Orca won't give a model is started without it (`"model"`), and its own configured
    * model applies. A chat refusal stays a LaunchRefused for the caller, which retries in a terminal.
    */
-  private async withModelFallback<R extends { terminalId: string; surface: Surface }>(input: { model?: string; effort?: string; surface?: Surface; chatPrompt?: string }, run: (input: { model?: string; effort?: string; surface?: Surface; prompt?: string }) => Promise<R>): Promise<R & { note: LaunchNote }> {
+  private async withModelFallback<R extends { terminalId: string; surface: Surface }>(input: { agent: string; model?: string; effort?: string; surface?: Surface; chatPrompt?: string }, run: (input: { model?: string; effort?: string; surface?: Surface; prompt?: string }) => Promise<R>): Promise<R & { note: LaunchNote }> {
     const surface = input.surface ?? "terminal";
     try {
       return { ...(await run(input)), note: null };
     } catch (error) {
       if (!(error instanceof LaunchRefused) || !input.model) throw error;
+      const requireSelectedModel = input.agent === "opencode" || input.agent === "opencode2";
       // A chat gets a chat's prompt: the marker means nothing there, and the member needs the plugin's path in it.
       if (error.reason === "model-chat" && surface !== "chat" && input.chatPrompt) {
         try {
@@ -469,8 +469,10 @@ export class OrcaAdapter {
         } catch (again) {
           if (!(again instanceof LaunchRefused) || again.reason !== "chat") throw again;
         }
+        if (requireSelectedModel) throw error;
         return { ...(await run({ ...input, model: undefined, effort: undefined, surface: "terminal" })), note: "model" };
       }
+      if (requireSelectedModel) throw error;
       if (error.reason === "model" || error.reason === "model-chat") return { ...(await run({ ...input, model: undefined, effort: undefined })), note: "model" };
       throw error;
     }

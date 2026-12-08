@@ -62,6 +62,14 @@ describe("launch refusals", () => {
     expect(calls[0]).toContain("terminal");
   });
 
+  it.each(["opencode", "opencode2"])("keeps the explicit model on every %s launch attempt", async (agent) => {
+    const refusal = `Agent ${agent} does not support launch-time model selection. Omit --model to run the model from its own config.`;
+    const { adapter, calls } = launchOrca((args) => (args.includes("--model") ? refusal : null));
+    await expect(adapter.launch({ path: "/repo", agent, model: "local/qwen", prompt: "the task" })).rejects.toThrow(refusal);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain("local/qwen");
+  });
+
   it("starts zcode without its model and says so", async () => {
     const { adapter, calls } = launchOrca((args) => (args.includes("--model") ? zcodeRefusal : null));
     const started = await adapter.launch({ path: "/repo", agent: "zcode", model: "glm-5.4", effort: "high", prompt: "the task" });

@@ -583,8 +583,7 @@ var OrcaAdapter = class _OrcaAdapter {
   }
   /**
    * Starts an agent in the workspace at `path`, as a chat or in a terminal, with an optional model, effort and first
-   * prompt. When Orca refuses the model, the launch is retried where the model works (an agent that takes one only as a
-   * chat) or without it, and `note` says which. Throws LaunchRefused when Orca refuses the surface before starting.
+   * prompt. Model refusals may retry in chat. For OpenCode, an explicit model is required on every attempt. Throws LaunchRefused when Orca refuses the surface before starting.
    */
   async launch(input) {
     return this.withModelFallback(input, (reduced) => this.launchOnce({ ...input, ...reduced }));
@@ -614,14 +613,17 @@ var OrcaAdapter = class _OrcaAdapter {
       return { ...await run(input), note: null };
     } catch (error2) {
       if (!(error2 instanceof LaunchRefused) || !input.model) throw error2;
+      const requireSelectedModel = input.agent === "opencode" || input.agent === "opencode2";
       if (error2.reason === "model-chat" && surface !== "chat" && input.chatPrompt) {
         try {
           return { ...await run({ ...input, surface: "chat", prompt: input.chatPrompt }), note: "chat" };
         } catch (again) {
           if (!(again instanceof LaunchRefused) || again.reason !== "chat") throw again;
         }
+        if (requireSelectedModel) throw error2;
         return { ...await run({ ...input, model: void 0, effort: void 0, surface: "terminal" }), note: "model" };
       }
+      if (requireSelectedModel) throw error2;
       if (error2.reason === "model" || error2.reason === "model-chat") return { ...await run({ ...input, model: void 0, effort: void 0 }), note: "model" };
       throw error2;
     }
