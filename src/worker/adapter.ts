@@ -434,10 +434,22 @@ export class OrcaAdapter {
     return this.withModelFallback(input, (reduced) => this.launchOnce({ ...input, ...reduced }));
   }
 
+  /**
+   * Orca drops `--prompt` from `agent.launch.before`'s command for OpenCode once the prompt passes its inline threshold,
+   * so the launch hook never sees the `[ensemble:L…]` marker. Passing only the marker keeps the CLI prompt short and
+   * lets `onAgentLaunch` restore the full prompt from the launch store.
+   */
+  private launchPrompt(agent: string, surface: Surface, prompt: string): string {
+    if (platform() === "win32" || surface !== "terminal") return prompt;
+    if (agent !== "opencode" && agent !== "opencode2") return prompt;
+    const marker = prompt.match(/^(\[ensemble:L[0-9A-F]{8}\])(?:\n|$)/);
+    return marker ? marker[1]! : prompt;
+  }
+
   /** A launch exactly as asked; a model Orca won't pass is LaunchRefused, for `launch` to retry. */
   private async launchOnce(input: { path: string; agent: string; model?: string; effort?: string; prompt: string; focus?: boolean; surface?: Surface; as?: string | null }): Promise<{ terminalId: string; surface: Surface }> {
     const surface = input.surface ?? "terminal";
-    const args = ["agent", "launch", "--agent", input.agent, "--worktree", `path:${input.path}`, "--surface", surface, "--prompt", input.prompt];
+    const args = ["agent", "launch", "--agent", input.agent, "--worktree", `path:${input.path}`, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt)];
     const hookModel = platform() !== "win32" && input.agent === "opencode2" && (input.surface ?? "terminal") === "terminal" && /^\[ensemble:L[0-9A-F]{8}\]/.test(input.prompt);
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
@@ -486,7 +498,8 @@ export class OrcaAdapter {
 
   /** A worktree and its lead exactly as asked; a model Orca won't pass is LaunchRefused, for the retry above. */
   private async createWorkspaceOnce(input: { projectPath: string; name: string; agent: string; model?: string; effort?: string; prompt: string; baseBranch?: string; surface?: Surface; as?: string | null }): Promise<{ terminalId: string; workspaceId: string; path: string; surface: Surface }> {
-    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", input.surface ?? "terminal", "--prompt", input.prompt, "--activate"];
+    const surface = input.surface ?? "terminal";
+    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt), "--activate"];
     const hookModel = platform() !== "win32" && input.agent === "opencode2" && (input.surface ?? "terminal") === "terminal" && /^\[ensemble:L[0-9A-F]{8}\]/.test(input.prompt);
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);

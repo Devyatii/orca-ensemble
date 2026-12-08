@@ -588,10 +588,21 @@ var OrcaAdapter = class _OrcaAdapter {
   async launch(input) {
     return this.withModelFallback(input, (reduced) => this.launchOnce({ ...input, ...reduced }));
   }
+  /**
+   * Orca drops `--prompt` from `agent.launch.before`'s command for OpenCode once the prompt passes its inline threshold,
+   * so the launch hook never sees the `[ensemble:L…]` marker. Passing only the marker keeps the CLI prompt short and
+   * lets `onAgentLaunch` restore the full prompt from the launch store.
+   */
+  launchPrompt(agent, surface, prompt) {
+    if (platform() === "win32" || surface !== "terminal") return prompt;
+    if (agent !== "opencode" && agent !== "opencode2") return prompt;
+    const marker = prompt.match(/^(\[ensemble:L[0-9A-F]{8}\])(?:\n|$)/);
+    return marker ? marker[1] : prompt;
+  }
   /** A launch exactly as asked; a model Orca won't pass is LaunchRefused, for `launch` to retry. */
   async launchOnce(input) {
     const surface = input.surface ?? "terminal";
-    const args = ["agent", "launch", "--agent", input.agent, "--worktree", `path:${input.path}`, "--surface", surface, "--prompt", input.prompt];
+    const args = ["agent", "launch", "--agent", input.agent, "--worktree", `path:${input.path}`, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt)];
     const hookModel = platform() !== "win32" && input.agent === "opencode2" && (input.surface ?? "terminal") === "terminal" && /^\[ensemble:L[0-9A-F]{8}\]/.test(input.prompt);
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
@@ -635,7 +646,8 @@ var OrcaAdapter = class _OrcaAdapter {
   }
   /** A worktree and its lead exactly as asked; a model Orca won't pass is LaunchRefused, for the retry above. */
   async createWorkspaceOnce(input) {
-    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", input.surface ?? "terminal", "--prompt", input.prompt, "--activate"];
+    const surface = input.surface ?? "terminal";
+    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt), "--activate"];
     const hookModel = platform() !== "win32" && input.agent === "opencode2" && (input.surface ?? "terminal") === "terminal" && /^\[ensemble:L[0-9A-F]{8}\]/.test(input.prompt);
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
@@ -9326,9 +9338,10 @@ async function dispatch(ctx, leadId, spec, prompt, lang) {
   const wanted = surfaceOf(spec);
   const model = spec.model && spec.agent === "pi" ? await resolveModel(spec.model) : spec.model;
   const member = { leadTerminalId: leadId, role: spec.name, agent: spec.agent, model: spec.model, effort: spec.effort, surface: wanted, title };
-  await store.addLaunch({ id: launchId, kind: "member", prompt, systemPrompt, member, model, effort: spec.effort, createdAt: now() });
+  const terminalBody = spec.agent === "claude" ? prompt : P.memberStartPrompt(ctx.team, spec, prompt);
+  await store.addLaunch({ id: launchId, kind: "member", prompt: terminalBody, systemPrompt, member, model, effort: spec.effort, createdAt: now() });
   const forTerminal = `[ensemble:${launchId}]
-${spec.agent === "claude" ? prompt : P.memberStartPrompt(ctx.team, spec, prompt)}`;
+${terminalBody}`;
   const forChat = `${P.chatNote(orca().teamBin)}
 
 ${P.memberStartPrompt(ctx.team, spec, prompt)}`;
@@ -12063,7 +12076,8 @@ async function onAgentLaunch(deps, event) {
   let selectedModel;
   if (marker) {
     const launch = deps.store.takeLaunch(marker[1]);
-    prompt = word.replace(LAUNCH_MARKER, "");
+    const inlinePrompt = word.replace(LAUNCH_MARKER, "");
+    prompt = inlinePrompt || launch?.prompt || "";
     cliArgs = cliModelArgs(event.agent, launch?.model, launch?.effort) ?? [];
     selectedModel = launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
     member = launch?.kind === "member";

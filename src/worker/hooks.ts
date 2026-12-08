@@ -191,7 +191,8 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   let selectedModel: string | undefined;
   if (marker) {
     const launch = deps.store.takeLaunch(marker[1]!);
-    prompt = word.replace(LAUNCH_MARKER, "");
+    const inlinePrompt = word.replace(LAUNCH_MARKER, "");
+    prompt = inlinePrompt || launch?.prompt || "";
     // Orca passes most agents their model; for one whose CLI flags are known (pi), the model goes on its command line
     // here when a launch couldn't take it there.
     cliArgs = cliModelArgs(event.agent, launch?.model, launch?.effort) ?? [];

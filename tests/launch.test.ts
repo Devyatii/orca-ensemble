@@ -70,6 +70,16 @@ describe("launch refusals", () => {
     expect(calls[0]).toContain("local/qwen");
   });
 
+  it.each(["opencode", "opencode2"])("sends only the launch marker in %s terminal CLI args so Orca does not drop --prompt", async (agent) => {
+    if (process.platform === "win32") return;
+    const { adapter, calls } = launchOrca(() => null);
+    await adapter.launch({ path: "/repo", agent, model: "protei/qwen3.8-flash-next-fp8", prompt: "[ensemble:L0000ABCD]\n" + "x".repeat(1000), surface: "terminal" });
+    expect(calls).toHaveLength(1);
+    const promptAt = calls[0]!.indexOf("--prompt");
+    expect(promptAt).toBeGreaterThan(-1);
+    expect(calls[0]![promptAt + 1]).toBe("[ensemble:L0000ABCD]");
+  });
+
   it("starts zcode without its model and says so", async () => {
     const { adapter, calls } = launchOrca((args) => (args.includes("--model") ? zcodeRefusal : null));
     const started = await adapter.launch({ path: "/repo", agent: "zcode", model: "glm-5.4", effort: "high", prompt: "the task" });
