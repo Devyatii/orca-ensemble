@@ -289,26 +289,34 @@ export function createApi(deps: ApiDeps) {
     const marked = wanted === "chat" ? chatMarked : `[ensemble:${launchId}]\n${prompt}`;
     if (input.newWorkspace && input.projectPath) {
       await store.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path: "" }, createdAt: new Date().toISOString() });
-      const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: marked, chatPrompt: chatMarked, surface: wanted }).catch(async (error: unknown) => {
-        if (!(error instanceof LaunchRefused) || wanted !== "chat") throw error;
-        return adapter.createWorkspace({ projectPath: input.projectPath!, name: input.newWorkspace!.name, baseBranch: input.newWorkspace!.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: `[ensemble:${launchId}]\n${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
-      });
-      await noteLaunchAdjustment(team.lead.agent, made.note);
-      await store.updateIndex((index) => {
-        const lead = index.leads[made.terminalId];
-        index.leads[made.terminalId] = { ...(lead ?? { ...base, terminalId: made.terminalId, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null }), workspaceId: lead?.workspaceId ?? made.workspaceId, path: made.path, projectName: baseName(input.projectPath!) } as LeadSession;
-      });
-      return { terminalId: made.terminalId, workspaceId: made.workspaceId, path: made.path };
+      try {
+        const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: marked, chatPrompt: chatMarked, surface: wanted }).catch(async (error: unknown) => {
+          if (!(error instanceof LaunchRefused) || wanted !== "chat") throw error;
+          return adapter.createWorkspace({ projectPath: input.projectPath!, name: input.newWorkspace!.name, baseBranch: input.newWorkspace!.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: `[ensemble:${launchId}]\n${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
+        });
+        await noteLaunchAdjustment(team.lead.agent, made.note);
+        await store.updateIndex((index) => {
+          const lead = index.leads[made.terminalId];
+          index.leads[made.terminalId] = { ...(lead ?? { ...base, terminalId: made.terminalId, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null }), workspaceId: lead?.workspaceId ?? made.workspaceId, path: made.path, projectName: baseName(input.projectPath!) } as LeadSession;
+        });
+        return { terminalId: made.terminalId, workspaceId: made.workspaceId, path: made.path };
+      } finally {
+        await store.deleteLaunch(launchId);
+      }
     }
     const path = input.workspacePath ?? input.projectPath;
     if (!path) throw new Error("Pick a workspace or a project.");
     await store.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path }, createdAt: new Date().toISOString() });
-    const { terminalId } = await startLead({ path, team, prompt: marked, chatPrompt: chatMarked });
-    await store.updateIndex((index) => {
-      const lead = index.leads[terminalId];
-      index.leads[terminalId] = { ...(lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null }), path, projectName: baseName(path) } as LeadSession;
-    });
-    return { terminalId, workspaceId: store.lead(terminalId)?.workspaceId ?? null, path };
+    try {
+      const { terminalId } = await startLead({ path, team, prompt: marked, chatPrompt: chatMarked });
+      await store.updateIndex((index) => {
+        const lead = index.leads[terminalId];
+        index.leads[terminalId] = { ...(lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null }), path, projectName: baseName(path) } as LeadSession;
+      });
+      return { terminalId, workspaceId: store.lead(terminalId)?.workspaceId ?? null, path };
+    } finally {
+      await store.deleteLaunch(launchId);
+    }
   }
 
   /** Makes an agent already running in the focused workspace a team's lead. */
@@ -409,9 +417,13 @@ export function createApi(deps: ApiDeps) {
       const launchId = newLaunchId();
       const prompt = plannerPrompt(goal, file, lang, (await adapter.installedAgents()) ?? KNOWN_AGENTS);
       await store.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, createdAt: new Date().toISOString() });
-      const { terminalId } = await adapter.launch({ path: root, agent: agent || "claude", model, prompt: `[ensemble:${launchId}]\n${prompt}`, focus: false });
-      if (!store.planner(terminalId)) await store.setPlanner({ terminalId, root, file, goal, status: "planning", errors: [], startedAt: new Date().toISOString(), endedAt: null });
-      return { terminalId, file };
+      try {
+        const { terminalId } = await adapter.launch({ path: root, agent: agent || "claude", model, prompt: `[ensemble:${launchId}]\n${prompt}`, focus: false });
+        if (!store.planner(terminalId)) await store.setPlanner({ terminalId, root, file, goal, status: "planning", errors: [], startedAt: new Date().toISOString(), endedAt: null });
+        return { terminalId, file };
+      } finally {
+        await store.deleteLaunch(launchId);
+      }
     },
     createTeam: async ({ root, name, presetId }: { root: string; name: string; presetId?: string }) => {
       const preset = presetId ? (await readPresets(orca)).find((entry) => entry.id === presetId) : undefined;

@@ -163,7 +163,7 @@ function openCodeSessionCommand(executable: string, model: string, prompt: strin
   const cli = shellQuote(executable);
   const access = auto ? " --auto" : "";
   const seed = `${cli} api POST /api/session --data ${shellQuote(create)} | node -e ${shellQuote(readID)}`;
-  return `if ${cli} --version | grep -Eq '^(opencode v)?2[.]'; then ensemble_session=$(${seed}) && { ${cli} run --session "$ensemble_session" --model ${shellQuote(model)}${access} -- ${shellQuote(prompt)}; exec ${cli} --session "$ensemble_session"${access}; }; else ${original}; fi`;
+  return `if ${cli} --version | grep -Eq '^(opencode v)?2[.]' && ensemble_session=$(${seed}) && [ -n "$ensemble_session" ]; then ${cli} run --session "$ensemble_session" --model ${shellQuote(model)}${access} -- ${shellQuote(prompt)}; exec ${cli} --session "$ensemble_session"${access}; else ${original}; fi`;
 }
 
 /** Rewrites an agent launch; returns the changed event, or null to leave it as it is. */
@@ -190,7 +190,7 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   let member = false;
   let selectedModel: string | undefined;
   if (marker) {
-    const launch = deps.store.takeLaunch(marker[1]!);
+    const launch = deps.store.launch(marker[1]!);
     const inlinePrompt = word.replace(LAUNCH_MARKER, "");
     prompt = inlinePrompt || launch?.prompt || "";
     // Orca passes most agents their model; for one whose CLI flags are known (pi), the model goes on its command line

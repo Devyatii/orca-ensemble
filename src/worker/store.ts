@@ -297,6 +297,17 @@ export class Store {
     });
   }
 
+  hasPendingLaunches(): boolean {
+    return Object.keys(this.index.launches).length > 0;
+  }
+
+  deleteLaunch(id: string): Promise<void> {
+    if (!this.index.launches[id]) return Promise.resolve();
+    return this.updateIndex((index) => {
+      delete index.launches[id];
+    });
+  }
+
   takeLaunch(id: string): PendingLaunch | undefined {
     const launch = this.index.launches[id];
     if (launch) void this.updateIndex((index) => void delete index.launches[id]);

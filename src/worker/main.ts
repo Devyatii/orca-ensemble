@@ -137,7 +137,10 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
       const workspaceId = row?.workspaceId ?? context?.workspaceId ?? null;
       const path = workspaceId?.includes("::") ? workspaceId.slice(workspaceId.indexOf("::") + 2) : null;
       return path ? { workspaceId, path } : null;
-    }).catch(() => null);
+    }).catch((error) => {
+      orca.log(`prompt hook: ${String(error)}`);
+      return null;
+    });
     return next(changedPrompt ?? event);
   });
 

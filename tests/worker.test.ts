@@ -860,3 +860,48 @@ describe("team members whose turn ends before their work does", () => {
     expect(member(runId, writer).state).toBe("working");
   });
 });
+
+describe("audit stability fixes", () => {
+  const deps = (): HookDeps => ({ orca: worker, store, pluginRoot: "/plugins/agent-team", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" });
+
+  it("falls back to original command when OpenCode session seeding fails", async () => {
+    const model = "protei/qwen#high";
+    await store.addLaunch({ id: "L0000ABCD", kind: "member", prompt: "the task", systemPrompt: "", model, createdAt: new Date().toISOString() });
+    const event = await onAgentLaunch({ ...deps(), platform: "darwin" }, {
+      agent: "opencode2", workspaceId: "p::/repo", terminalId: "t9", command: `opencode2 --prompt ${shellQuote("[ensemble:L0000ABCD]\nthe task")}`, env: {},
+    });
+    expect(event.command).toContain('[ -n "$ensemble_session" ]; then');
+    expect(event.command).toContain("; else opencode2 --prompt");
+  });
+
+  it("keeps PendingLaunch available across launch retries", async () => {
+    await store.addLaunch({ id: "L0000BEEF", kind: "member", prompt: "full task prompt", systemPrompt: "", model: "protei/qwen", createdAt: new Date().toISOString() });
+    const first = await onAgentLaunch({ ...deps(), platform: "darwin" }, {
+      agent: "opencode2", workspaceId: "p::/repo", terminalId: "t1", command: "opencode2 --prompt '[ensemble:L0000BEEF]'", env: {},
+    });
+    const second = await onAgentLaunch({ ...deps(), platform: "darwin" }, {
+      agent: "opencode2", workspaceId: "p::/repo", terminalId: "t2", command: "opencode2 --prompt '[ensemble:L0000BEEF]'", env: {},
+    });
+    expect(first.command).toContain("full task prompt");
+    expect(second.command).toContain("full task prompt");
+    await store.deleteLaunch("L0000BEEF");
+    expect(store.launch("L0000BEEF")).toBeUndefined();
+  });
+
+  it("allows brief confirmation in non-Claude chat leads once their brief turn ends", async () => {
+    const chatId = "structured-agent-session-chat-1";
+    await store.setLead({ ...lead("team"), terminalId: chatId });
+    const recorded = await shim(chatId, "brief", {
+      brief: { title: "Chat Brief", goal: "g", requirements: ["r"], acceptance: ["a"], constraints: [], outOfScope: [] },
+      roles: ["writer"],
+    });
+    expect(recorded.isError).toBe(false);
+    // Same turn before the lead goes idle: rejected.
+    expect((await shim(chatId, "kickoff", { userConfirmation: "ok go ahead" })).isError).toBe(true);
+    // Lead finishes its brief turn, user replies in chat, lead calls kickoff.
+    await onAgentStatus({ terminalId: chatId, state: "done" });
+    const started = await shim(chatId, "kickoff", { userConfirmation: "ok go ahead" });
+    expect(started.isError).toBe(false);
+    expect(started.text).toContain("started");
+  });
+});

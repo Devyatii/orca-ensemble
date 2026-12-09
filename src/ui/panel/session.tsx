@@ -104,7 +104,10 @@ function BriefCallout({ lead, refresh }: { lead: LeadView; refresh(): void }) {
         <>
           <Button variant="primary" icon="play" block disabled={state === "busy" || lead.ended} onClick={() => {
             setState("busy");
-            void call("confirmBrief", { terminalId: lead.terminalId }).then(() => { setState("done"); refresh(); }, () => setState("idle"));
+            void call("confirmBrief", { terminalId: lead.terminalId }).then((res) => {
+              setState(res.ok && res.notified ? "done" : "idle");
+              refresh();
+            }, () => setState("idle"));
           }}>{t("app.confirm")}</Button>
           <span className="tiny muted">{t("app.confirmHint")}</span>
         </>

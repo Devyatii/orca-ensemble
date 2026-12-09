@@ -18,7 +18,7 @@ import type { ShimRequest, ShimResponse } from "../shared/ipc";
 import { parseTeam, runtimeLabel, type Team } from "../shared/team";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { resolvePiModel, surfaceOf, type Surface } from "../shared/agents";
+import { isChatHandle, resolvePiModel, surfaceOf, type Surface } from "../shared/agents";
 import { LaunchRefused, type LaunchNote, type OrcaAdapter } from "./adapter";
 import { asCaller, type Caller as ShellCaller } from "./caller";
 import { detectOrchestration, Orchestra, resetOrchestrationSupport } from "./orchestra";
@@ -72,6 +72,7 @@ export function initCollaboration(adapter: OrcaAdapter, runs: Store, readTeam: t
   adapterRef = adapter;
   store = runs;
   readTeamRef = readTeam;
+  leadIdleAt.clear();
   orchestra = new Orchestra(adapter, (leadId) => store.lead(leadId)?.terminalId ?? null);
   // A probe belongs to the Orca it asked: a second init (another Orca, or a test) asks again.
   resetOrchestrationSupport();
@@ -119,6 +120,10 @@ async function userConfirmed(leadId: string, pending: PendingBrief & { confirmed
   if (transcript) {
     const messages = transcript.filter((message) => message.role === "user").map((message) => ({ role: "user" as const, text: message.text, seq: message.at }));
     if (confirmsBrief(messages, after, quote)) return true;
+  }
+  if (isChatHandle(leadId) && !transcript) {
+    // Non-Claude chats have no terminal screen or local transcript; allow confirmation once the lead finished its brief turn.
+    return quote.trim().length > 0 && (leadIdleAt.get(leadId) ?? 0) >= after;
   }
   const screen = await orca().readTerminal(leadId, 400);
   return confirmsBrief(typedAfter(screen, pending.transcript ?? []), 0, quote);
@@ -200,6 +205,8 @@ async function isIdleAgent(terminalId: string, workspaceId: string | null): Prom
 
 /** When each member was last seen working since it was given work; a "done" before that is the idle start, not an end. */
 const seenWorking = new Map<string, number>();
+/** When each lead last finished a turn (done/waiting), used to verify a chat user had a chance to reply to a brief. */
+const leadIdleAt = new Map<string, number>();
 
 export function noteAgentWorking(terminalId: string): void {
   seenWorking.set(terminalId, Date.now());
@@ -253,20 +260,24 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
   let notes: string[] = [];
   let started: { terminalId: string; surface: Surface; note: LaunchNote };
   try {
-    // As the lead when it is the one calling: the launch then shows in its chat as a handoff to this member.
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
-  } catch (error) {
-    if (!(error instanceof LaunchRefused) || wanted !== "chat") throw error;
-    notes = [lang === "zh" ? `${spec.name}：Orca 这个版本不能以图形界面打开 ${spec.agent}，改用命令行（终端）。` : `${spec.name}: this Orca cannot open ${spec.agent} as a chat here; started it in a terminal instead.`];
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
+    try {
+      // As the lead when it is the one calling: the launch then shows in its chat as a handoff to this member.
+      started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
+    } catch (error) {
+      if (!(error instanceof LaunchRefused) || wanted !== "chat") throw error;
+      notes = [lang === "zh" ? `${spec.name}：Orca 这个版本不能以图形界面打开 ${spec.agent}，改用命令行（终端）。` : `${spec.name}: this Orca cannot open ${spec.agent} as a chat here; started it in a terminal instead.`];
+      started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
+    }
+    if (started.note) notes.push(launchNoteText(spec.agent, started.note, lang));
+    const { terminalId } = started;
+    const ran = started.surface;
+    if (!store.member(terminalId)) await store.setMember({ terminalId, ...member, surface: ran, createdAt: now() });
+    void orca().rename(terminalId, title);
+    seenWorking.delete(terminalId);
+    return { agentId: terminalId, title, continued: false, surface: ran, note: notes.join(" ") || null };
+  } finally {
+    await store.deleteLaunch(launchId);
   }
-  if (started.note) notes.push(launchNoteText(spec.agent, started.note, lang));
-  const { terminalId } = started;
-  const ran = started.surface;
-  if (!store.member(terminalId)) await store.setMember({ terminalId, ...member, surface: ran, createdAt: now() });
-  void orca().rename(terminalId, title);
-  seenWorking.delete(terminalId);
-  return { agentId: terminalId, title, continued: false, surface: ran, note: notes.join(" ") || null };
 }
 
 /** What a retried launch gave up (the model, or the terminal), for the lead and the run's report. */
@@ -808,6 +819,7 @@ export async function onAgentStatus(payload: { terminalId?: string; state: strin
   await store.load();
   if (payload.state === "working") seenWorking.set(terminalId, Date.now());
   const lead = store.lead(terminalId);
+  if (lead && (payload.state === "done" || payload.state === "waiting")) leadIdleAt.set(terminalId, Date.now());
   if (lead && payload.sessionId && lead.agentSessionId !== payload.sessionId) await store.patchLead(terminalId, { agentSessionId: payload.sessionId });
   const run = store.memberRun(terminalId);
   const member = run ? memberOf(run, terminalId) : undefined;
@@ -1391,6 +1403,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const recorded = { title: brief.title.trim(), goal: brief.goal.trim(), requirements: brief.requirements, acceptance: brief.acceptance, constraints: brief.constraints, outOfScope: brief.outOfScope };
       const pending: PendingBrief & { transcript?: string[] } = { brief: recorded, roles: specs.map((spec) => spec.name), rounds: rounds ?? DEFAULT_TEAM_ROUNDS, reason: reason?.trim() ?? "", tasks: plan, planApproval: planApproval === true, seq: 0, at: now(), transcript: tail };
       if (resolved.formed.length) await store.setSessionRoles(agent.id, resolved.ctx.sessionRoles);
+      leadIdleAt.delete(agent.id);
       await store.setPendingBrief(agent.id, pending);
       return ok([
         tr("Brief recorded. Show it to the user as below, with the task plan and the roles taking part, ask them to confirm or correct it, and end your turn. Don't start members yet.", "需求简报已记录。请把下面的简报、任务计划和参与角色展示给用户，请对方确认或修改，然后结束本轮。先不要启动成员。"),
@@ -2092,6 +2105,10 @@ export async function handleShim(request: ShimRequest, caller: ShellCaller | nul
     const path = isAbsolute(given) ? given : join(request.cwd, given);
     const parsed = parseTeam(await readFile(path, "utf8").catch(() => ""));
     return parsed.ok ? { isError: false, text: `OK: ${given} is a valid team (${parsed.team.roles.length} roles, ${parsed.team.candidates.length} candidates, mode ${parsed.team.mode}).` } : { isError: true, text: `${given} has problems:\n${parsed.errors.map((error) => `- ${error}`).join("\n")}` };
+  }
+  // A newly started chat may call `agent-team` while `api.start` / `dispatch` is still finishing `updateIndex`.
+  for (let wait = 0; wait < 20 && !store.lead(terminalId) && !store.member(terminalId) && store.hasPendingLaunches(); wait += 1) {
+    await sleep(100);
   }
   const lead = store.lead(terminalId);
   const member = store.member(terminalId);

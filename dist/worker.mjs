@@ -9061,6 +9061,15 @@ var Store = class {
       for (const [id, entry] of Object.entries(index.launches)) if (Date.parse(entry.createdAt) < old) delete index.launches[id];
     });
   }
+  hasPendingLaunches() {
+    return Object.keys(this.index.launches).length > 0;
+  }
+  deleteLaunch(id) {
+    if (!this.index.launches[id]) return Promise.resolve();
+    return this.updateIndex((index) => {
+      delete index.launches[id];
+    });
+  }
   takeLaunch(id) {
     const launch = this.index.launches[id];
     if (launch) void this.updateIndex((index) => void delete index.launches[id]);
@@ -9232,6 +9241,7 @@ function initCollaboration(adapter, runs, readTeam, teamBin = "agent-team") {
   adapterRef = adapter;
   store = runs;
   readTeamRef = readTeam;
+  leadIdleAt.clear();
   orchestra = new Orchestra(adapter, (leadId) => store.lead(leadId)?.terminalId ?? null);
   resetOrchestrationSupport();
   void detectOrchestration(adapter).then((on) => adapter.orca.log(`[ensemble] Orca orchestration ${on ? "on: members ride Orca's Runs" : "not available: members are dispatched by the plugin"}`)).catch(() => void 0);
@@ -9259,6 +9269,9 @@ async function userConfirmed(leadId, pending, quote) {
   if (transcript) {
     const messages = transcript.filter((message) => message.role === "user").map((message) => ({ role: "user", text: message.text, seq: message.at }));
     if (confirmsBrief(messages, after, quote)) return true;
+  }
+  if (isChatHandle(leadId) && !transcript) {
+    return quote.trim().length > 0 && (leadIdleAt.get(leadId) ?? 0) >= after;
   }
   const screen = await orca().readTerminal(leadId, 400);
   return confirmsBrief(typedAfter(screen, pending.transcript ?? []), 0, quote);
@@ -9307,6 +9320,7 @@ async function isIdleAgent(terminalId, workspaceId) {
   return orca().isIdle(terminalId);
 }
 var seenWorking = /* @__PURE__ */ new Map();
+var leadIdleAt = /* @__PURE__ */ new Map();
 function noteAgentWorking(terminalId) {
   seenWorking.set(terminalId, Date.now());
   orca().noteWorking(terminalId);
@@ -9348,19 +9362,23 @@ ${P.memberStartPrompt(ctx.team, spec, prompt)}`;
   let notes = [];
   let started;
   try {
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
-  } catch (error2) {
-    if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
-    notes = [lang === "zh" ? `${spec.name}：Orca 这个版本不能以图形界面打开 ${spec.agent}，改用命令行（终端）。` : `${spec.name}: this Orca cannot open ${spec.agent} as a chat here; started it in a terminal instead.`];
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
+    try {
+      started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
+    } catch (error2) {
+      if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
+      notes = [lang === "zh" ? `${spec.name}：Orca 这个版本不能以图形界面打开 ${spec.agent}，改用命令行（终端）。` : `${spec.name}: this Orca cannot open ${spec.agent} as a chat here; started it in a terminal instead.`];
+      started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
+    }
+    if (started.note) notes.push(launchNoteText(spec.agent, started.note, lang));
+    const { terminalId } = started;
+    const ran = started.surface;
+    if (!store.member(terminalId)) await store.setMember({ terminalId, ...member, surface: ran, createdAt: now() });
+    void orca().rename(terminalId, title);
+    seenWorking.delete(terminalId);
+    return { agentId: terminalId, title, continued: false, surface: ran, note: notes.join(" ") || null };
+  } finally {
+    await store.deleteLaunch(launchId);
   }
-  if (started.note) notes.push(launchNoteText(spec.agent, started.note, lang));
-  const { terminalId } = started;
-  const ran = started.surface;
-  if (!store.member(terminalId)) await store.setMember({ terminalId, ...member, surface: ran, createdAt: now() });
-  void orca().rename(terminalId, title);
-  seenWorking.delete(terminalId);
-  return { agentId: terminalId, title, continued: false, surface: ran, note: notes.join(" ") || null };
 }
 function launchNoteText(agent, note, lang) {
   if (note === "chat") return lang === "zh" ? `${agent}：这个智能体只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent}: this agent takes a model only as a chat; it was started as one.`;
@@ -9783,6 +9801,7 @@ async function onAgentStatus(payload) {
   await store.load();
   if (payload.state === "working") seenWorking.set(terminalId, Date.now());
   const lead = store.lead(terminalId);
+  if (lead && (payload.state === "done" || payload.state === "waiting")) leadIdleAt.set(terminalId, Date.now());
   if (lead && payload.sessionId && lead.agentSessionId !== payload.sessionId) await store.patchLead(terminalId, { agentSessionId: payload.sessionId });
   const run = store.memberRun(terminalId);
   const member = run ? memberOf(run, terminalId) : void 0;
@@ -10287,6 +10306,7 @@ ${check.errors.map((error2) => `- ${error2}`).join("\n")}`);
       const recorded = { title: brief.title.trim(), goal: brief.goal.trim(), requirements: brief.requirements, acceptance: brief.acceptance, constraints: brief.constraints, outOfScope: brief.outOfScope };
       const pending = { brief: recorded, roles: specs.map((spec) => spec.name), rounds: rounds ?? DEFAULT_TEAM_ROUNDS, reason: reason?.trim() ?? "", tasks: plan, planApproval: planApproval === true, seq: 0, at: now(), transcript: tail };
       if (resolved.formed.length) await store.setSessionRoles(agent.id, resolved.ctx.sessionRoles);
+      leadIdleAt.delete(agent.id);
       await store.setPendingBrief(agent.id, pending);
       return ok([
         tr("Brief recorded. Show it to the user as below, with the task plan and the roles taking part, ask them to confirm or correct it, and end your turn. Don't start members yet.", "需求简报已记录。请把下面的简报、任务计划和参与角色展示给用户，请对方确认或修改，然后结束本轮。先不要启动成员。"),
@@ -10952,6 +10972,9 @@ async function handleShim(request, caller = null) {
     return parsed2.ok ? { isError: false, text: `OK: ${given} is a valid team (${parsed2.team.roles.length} roles, ${parsed2.team.candidates.length} candidates, mode ${parsed2.team.mode}).` } : { isError: true, text: `${given} has problems:
 ${parsed2.errors.map((error2) => `- ${error2}`).join("\n")}` };
   }
+  for (let wait = 0; wait < 20 && !store.lead(terminalId) && !store.member(terminalId) && store.hasPendingLaunches(); wait += 1) {
+    await sleep(100);
+  }
   const lead = store.lead(terminalId);
   const member = store.member(terminalId);
   const memberLead = member ? store.lead(member.leadTerminalId) : void 0;
@@ -11368,27 +11391,35 @@ ${prompt}`;
 ${prompt}`;
     if (input.newWorkspace && input.projectPath) {
       await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path: "" }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
-      const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: marked, chatPrompt: chatMarked, surface: wanted }).catch(async (error2) => {
-        if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
-        return adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: `[ensemble:${launchId}]
+      try {
+        const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: marked, chatPrompt: chatMarked, surface: wanted }).catch(async (error2) => {
+          if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
+          return adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: `[ensemble:${launchId}]
 ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
-      });
-      await noteLaunchAdjustment(team.lead.agent, made.note);
-      await store2.updateIndex((index) => {
-        const lead = index.leads[made.terminalId];
-        index.leads[made.terminalId] = { ...lead ?? { ...base, terminalId: made.terminalId, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, workspaceId: lead?.workspaceId ?? made.workspaceId, path: made.path, projectName: baseName(input.projectPath) };
-      });
-      return { terminalId: made.terminalId, workspaceId: made.workspaceId, path: made.path };
+        });
+        await noteLaunchAdjustment(team.lead.agent, made.note);
+        await store2.updateIndex((index) => {
+          const lead = index.leads[made.terminalId];
+          index.leads[made.terminalId] = { ...lead ?? { ...base, terminalId: made.terminalId, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, workspaceId: lead?.workspaceId ?? made.workspaceId, path: made.path, projectName: baseName(input.projectPath) };
+        });
+        return { terminalId: made.terminalId, workspaceId: made.workspaceId, path: made.path };
+      } finally {
+        await store2.deleteLaunch(launchId);
+      }
     }
     const path = input.workspacePath ?? input.projectPath;
     if (!path) throw new Error("Pick a workspace or a project.");
     await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
-    const { terminalId } = await startLead({ path, team, prompt: marked, chatPrompt: chatMarked });
-    await store2.updateIndex((index) => {
-      const lead = index.leads[terminalId];
-      index.leads[terminalId] = { ...lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, path, projectName: baseName(path) };
-    });
-    return { terminalId, workspaceId: store2.lead(terminalId)?.workspaceId ?? null, path };
+    try {
+      const { terminalId } = await startLead({ path, team, prompt: marked, chatPrompt: chatMarked });
+      await store2.updateIndex((index) => {
+        const lead = index.leads[terminalId];
+        index.leads[terminalId] = { ...lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, path, projectName: baseName(path) };
+      });
+      return { terminalId, workspaceId: store2.lead(terminalId)?.workspaceId ?? null, path };
+    } finally {
+      await store2.deleteLaunch(launchId);
+    }
   }
   async function adopt(input) {
     notInWsl(input.path);
@@ -11477,10 +11508,14 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
       const launchId = newLaunchId();
       const prompt = plannerPrompt(goal, file, lang, await adapter.installedAgents() ?? KNOWN_AGENTS);
       await store2.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
-      const { terminalId } = await adapter.launch({ path: root, agent: agent || "claude", model, prompt: `[ensemble:${launchId}]
+      try {
+        const { terminalId } = await adapter.launch({ path: root, agent: agent || "claude", model, prompt: `[ensemble:${launchId}]
 ${prompt}`, focus: false });
-      if (!store2.planner(terminalId)) await store2.setPlanner({ terminalId, root, file, goal, status: "planning", errors: [], startedAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
-      return { terminalId, file };
+        if (!store2.planner(terminalId)) await store2.setPlanner({ terminalId, root, file, goal, status: "planning", errors: [], startedAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
+        return { terminalId, file };
+      } finally {
+        await store2.deleteLaunch(launchId);
+      }
     },
     createTeam: async ({ root, name: name2, presetId }) => {
       const preset = presetId ? (await readPresets(orca2)).find((entry) => entry.id === presetId) : void 0;
@@ -12051,7 +12086,7 @@ function openCodeSessionCommand(executable, model, prompt, auto, original) {
   const cli = shellQuote(executable);
   const access = auto ? " --auto" : "";
   const seed = `${cli} api POST /api/session --data ${shellQuote(create)} | node -e ${shellQuote(readID)}`;
-  return `if ${cli} --version | grep -Eq '^(opencode v)?2[.]'; then ensemble_session=$(${seed}) && { ${cli} run --session "$ensemble_session" --model ${shellQuote(model)}${access} -- ${shellQuote(prompt)}; exec ${cli} --session "$ensemble_session"${access}; }; else ${original}; fi`;
+  return `if ${cli} --version | grep -Eq '^(opencode v)?2[.]' && ensemble_session=$(${seed}) && [ -n "$ensemble_session" ]; then ${cli} run --session "$ensemble_session" --model ${shellQuote(model)}${access} -- ${shellQuote(prompt)}; exec ${cli} --session "$ensemble_session"${access}; else ${original}; fi`;
 }
 async function onAgentLaunch(deps, event) {
   const os = deps.platform ?? process.platform;
@@ -12075,7 +12110,7 @@ async function onAgentLaunch(deps, event) {
   let member = false;
   let selectedModel;
   if (marker) {
-    const launch = deps.store.takeLaunch(marker[1]);
+    const launch = deps.store.launch(marker[1]);
     const inlinePrompt = word.replace(LAUNCH_MARKER, "");
     prompt = inlinePrompt || launch?.prompt || "";
     cliArgs = cliModelArgs(event.agent, launch?.model, launch?.effort) ?? [];
@@ -12380,7 +12415,10 @@ async function activate(orca2) {
       const workspaceId = row?.workspaceId ?? context?.workspaceId ?? null;
       const path = workspaceId?.includes("::") ? workspaceId.slice(workspaceId.indexOf("::") + 2) : null;
       return path ? { workspaceId, path } : null;
-    }).catch(() => null);
+    }).catch((error2) => {
+      orca2.log(`prompt hook: ${String(error2)}`);
+      return null;
+    });
     return next(changedPrompt ?? event);
   });
   orca2.commands.register("ensemble.openLatestReport", async () => {
