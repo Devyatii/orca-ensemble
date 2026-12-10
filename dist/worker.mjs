@@ -8170,16 +8170,15 @@ async function nativeLead(deps, input) {
   };
   return { session, note };
 }
-var SHIM_DIR = "ORCA_AGENT_TEAMS_SHIM_DIR";
 function withBinOnPath(env, bin, os) {
+  const hookEnv = Object.fromEntries(Object.entries(env).filter(([key3]) => !key3.toUpperCase().startsWith("ORCA_")));
   if (os !== "win32") {
-    const shims = env[SHIM_DIR] ? `${bin}:${env[SHIM_DIR]}` : bin;
-    return { ...env, PATH: `${bin}:${env.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`, [SHIM_DIR]: shims };
+    return { ...hookEnv, PATH: `${bin}:${hookEnv.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}` };
   }
-  const keys = Object.keys(env).filter((key3) => key3.toUpperCase() === "PATH");
+  const keys = Object.keys(hookEnv).filter((key3) => key3.toUpperCase() === "PATH");
   const key2 = keys[0] ?? "PATH";
-  const rest = Object.fromEntries(Object.entries(env).filter(([name2]) => name2.toUpperCase() !== "PATH"));
-  return { ...rest, [key2]: `${bin};${env[key2] ?? process.env.PATH ?? ""}` };
+  const rest = Object.fromEntries(Object.entries(hookEnv).filter(([name2]) => name2.toUpperCase() !== "PATH"));
+  return { ...rest, [key2]: `${bin};${hookEnv[key2] ?? process.env.PATH ?? ""}` };
 }
 var warnedNoFullAccess = /* @__PURE__ */ new Set();
 var sourceText = (session) => session.source.kind === "file" ? session.source.file : session.source.kind === "preset" ? `the preset "${teamTitle(session.team)}"` : "the team chosen at start";

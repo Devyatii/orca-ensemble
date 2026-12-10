@@ -705,12 +705,14 @@ describe("the launch hook", () => {
     expect(event.env.AGENT_TEAM_SOCKET).toBe("/tmp/s.sock");
   });
 
-  it("names agent-team's folder for Orca's shell wrapper to restore after a login profile rebuilds PATH", async () => {
+  it("keeps agent-team on PATH without returning env keys reserved by Orca", async () => {
     const bin = join("/plugins/agent-team", "bin");
-    const plain = await onAgentLaunch(deps(), { agent: "codex", workspaceId: "p::/repo", terminalId: "t1", command: "codex", env: {} });
-    expect(plain.env.ORCA_AGENT_TEAMS_SHIM_DIR).toBe(bin);
-    const shared = await onAgentLaunch(deps(), { agent: "claude", workspaceId: "p::/repo", terminalId: "t1", command: "claude", env: { ORCA_AGENT_TEAMS_SHIM_DIR: "/orca/shims" } });
-    expect(shared.env.ORCA_AGENT_TEAMS_SHIM_DIR).toBe(`${bin}:/orca/shims`);
+    const event = await onAgentLaunch({ ...deps(), platform: "darwin" }, {
+      agent: "opencode2", workspaceId: "p::/repo", terminalId: "t1", command: "opencode2",
+      env: { PATH: "/usr/bin", ORCA_AGENT_TEAMS_SHIM_DIR: "/orca/shims", orca_context: "reserved", CUSTOM: "kept" },
+    });
+    expect(event.env).toMatchObject({ PATH: `${bin}:/usr/bin`, CUSTOM: "kept", AGENT_TEAM_SOCKET: "/tmp/s.sock" });
+    expect(Object.keys(event.env).some((key) => key.toUpperCase().startsWith("ORCA_"))).toBe(false);
   });
 
   it("ties a launch to its terminal, drops the marker, and gives Claude its standing instructions", async () => {
