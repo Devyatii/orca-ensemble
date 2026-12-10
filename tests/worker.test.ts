@@ -678,25 +678,27 @@ describe("the launch hook", () => {
 
   it.each(["opencode", "opencode2"])("pins the session and opens the TUI directly with the selected model for %s", async (agent) => {
     const model = "protei/qwen#high";
+    const seedOpenCodeSession = vi.fn(async () => "ses_123");
     await store.addLaunch({ id: "L0000ABCD", kind: "member", prompt: "the task", systemPrompt: "", model, createdAt: new Date().toISOString() });
-    const event = await onAgentLaunch({ ...deps(), platform: "darwin" }, {
+    const event = await onAgentLaunch({ ...deps(), platform: "darwin", seedOpenCodeSession }, {
       agent, workspaceId: "p::/repo", terminalId: "t9", command: `${agent} --prompt ${shellQuote("[ensemble:L0000ABCD]\nthe task")}`, env: {},
     });
-    expect(event.command).toContain('api POST /api/session');
-    expect(event.command).toContain('"providerID":"protei","id":"qwen","variant":"high"');
-    expect(event.command).toContain(`exec ${shellQuote(agent)} --session "$ensemble_session" --auto --prompt 'the task'`);
+    expect(seedOpenCodeSession).toHaveBeenCalledWith(expect.objectContaining({ executable: agent, cwd: "/repo", model }));
+    expect(shellWords(event.command)).toEqual([agent, "--session", "ses_123", "--auto", "--prompt", "the task"]);
+    expect(event.command).not.toContain("if ");
     expect(event.command).not.toContain(" run ");
     expect(event.command).not.toContain("[ensemble:");
   });
 
-  it.each(["opencode", "opencode2"])("restores the full stored prompt when %s launches with only the marker", async (agent) => {
+  it.each(["opencode", "opencode2"])("restores the full stored prompt and preserves flags when %s launches with only the marker", async (agent) => {
     const model = "protei/qwen3.8-flash-next-fp8";
     const fullPrompt = "Long task\nwith Cyrillic: Прочитай спеку 05";
+    const seedOpenCodeSession = vi.fn(async () => "ses_456");
     await store.addLaunch({ id: "L0000ABCE", kind: "member", prompt: fullPrompt, systemPrompt: "", model, createdAt: new Date().toISOString() });
-    const event = await onAgentLaunch({ ...deps(), platform: "darwin" }, {
+    const event = await onAgentLaunch({ ...deps(), platform: "darwin", seedOpenCodeSession }, {
       agent, workspaceId: "p::/repo", terminalId: "t10", command: `${agent} '--standalone' --prompt '[ensemble:L0000ABCE]'`, env: {},
     });
-    expect(event.command).toContain(`exec ${shellQuote(agent)} --session "$ensemble_session" --auto --prompt ${shellQuote(fullPrompt)}`);
+    expect(shellWords(event.command)).toEqual([agent, "--standalone", "--session", "ses_456", "--auto", "--prompt", fullPrompt]);
     expect(event.command).not.toContain("[ensemble:");
     expect(store.member("t10")).toBeUndefined();
   });
@@ -864,14 +866,15 @@ describe("team members whose turn ends before their work does", () => {
 describe("audit stability fixes", () => {
   const deps = (): HookDeps => ({ orca: worker, store, pluginRoot: "/plugins/agent-team", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" });
 
-  it("falls back to original command when OpenCode session seeding fails", async () => {
+  it("falls back to clean TUI command when OpenCode session seeding fails", async () => {
     const model = "protei/qwen#high";
+    const seedOpenCodeSession = vi.fn(async () => null);
     await store.addLaunch({ id: "L0000ABCD", kind: "member", prompt: "the task", systemPrompt: "", model, createdAt: new Date().toISOString() });
-    const event = await onAgentLaunch({ ...deps(), platform: "darwin" }, {
-      agent: "opencode2", workspaceId: "p::/repo", terminalId: "t9", command: `opencode2 --prompt ${shellQuote("[ensemble:L0000ABCD]\nthe task")}`, env: {},
+    const event = await onAgentLaunch({ ...deps(), platform: "darwin", seedOpenCodeSession }, {
+      agent: "opencode2", workspaceId: "p::/repo", terminalId: "t9", command: `opencode2 --standalone --prompt ${shellQuote("[ensemble:L0000ABCD]\nthe task")}`, env: {},
     });
-    expect(event.command).toContain('[ -n "$ensemble_session" ]; then');
-    expect(event.command).toContain("; else opencode2 --prompt");
+    expect(shellWords(event.command)).toEqual(["opencode2", "--standalone", "--auto", "--prompt", "the task"]);
+    expect(event.command).not.toContain("if ");
   });
 
   it("keeps PendingLaunch available across launch retries", async () => {

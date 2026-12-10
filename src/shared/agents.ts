@@ -92,6 +92,7 @@ export const FULL_ACCESS_ARGS: Readonly<Record<string, string>> = {
   cursor: "--yolo",
   kimi: "--auto",
   opencode: "--auto",
+  opencode2: "--auto",
   antigravity: "--dangerously-skip-permissions",
   zcode: "--mode yolo",
   "qwen-code": "--approval-mode yolo",

@@ -198,6 +198,7 @@ var FULL_ACCESS_ARGS = {
   cursor: "--yolo",
   kimi: "--auto",
   opencode: "--auto",
+  opencode2: "--auto",
   antigravity: "--dangerously-skip-permissions",
   zcode: "--mode yolo",
   "qwen-code": "--approval-mode yolo",
@@ -11763,7 +11764,7 @@ function reportLines(run) {
 }
 async function handleClient(request, deps) {
   const { api } = deps;
-  const sleep2 = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const sleep3 = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const now2 = deps.now ?? Date.now;
   const command = request.command.trim().toLowerCase();
   const { words, flags } = parseArgs(request.input);
@@ -11805,7 +11806,7 @@ async function handleClient(request, deps) {
         }[outcome];
         return ok2([head, "", ...statusLines(view, reply)], { outcome, session: view, lastReply: reply });
       }
-      await sleep2(2e3);
+      await sleep3(2e3);
     }
   };
   switch (command) {
@@ -11988,7 +11989,9 @@ function installClientCommand(home2) {
 }
 
 // src/worker/hooks.ts
+import { execFile as execFile2 } from "node:child_process";
 import { posix as posix3, win32 as win323 } from "node:path";
+import { promisify } from "node:util";
 function shellTokens(command) {
   const words = [];
   let current = "";
@@ -12082,17 +12085,28 @@ function withBinOnPath(env, bin, os) {
 }
 var warnedNoFullAccess = /* @__PURE__ */ new Set();
 var sourceText2 = (session) => session.source.kind === "file" ? session.source.file : session.source.kind === "preset" ? `the preset "${teamTitle(session.team)}"` : "the team chosen at start";
-function openCodeSessionCommand(executable, model, prompt, auto, original) {
-  const slash = model.indexOf("/");
-  if (slash <= 0 || slash === model.length - 1) return original;
-  const providerID = model.slice(0, slash);
-  const [id, variant] = model.slice(slash + 1).split("#", 2);
+var execFileAsync = promisify(execFile2);
+var OPENCODE_SEED_TIMEOUT_MS = 5e3;
+var OPENCODE_SETTLE_DELAY_MS = 200;
+var sleep2 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function defaultSeedOpenCodeSession(input) {
+  const slash = input.model.indexOf("/");
+  if (slash <= 0 || slash === input.model.length - 1) return null;
+  const providerID = input.model.slice(0, slash);
+  const [id, variant] = input.model.slice(slash + 1).split("#", 2);
   const create = JSON.stringify({ model: { providerID, id, variant } });
-  const readID = 'const id = JSON.parse(require("node:fs").readFileSync(0, "utf8")).data?.id; if (!id) process.exit(1); process.stdout.write(id)';
-  const cli = shellQuote(executable);
-  const access = auto ? " --auto" : "";
-  const seed = `${cli} api POST /api/session --data ${shellQuote(create)} | node -e ${shellQuote(readID)}`;
-  return `if ${cli} --version | grep -Eq '^(opencode v)?2[.]' && ensemble_session=$(${seed}) && [ -n "$ensemble_session" ]; then exec ${cli} --session "$ensemble_session"${access} --prompt ${shellQuote(prompt)}; else ${original}; fi`;
+  const options = { cwd: input.cwd ?? void 0, env: input.env, timeout: OPENCODE_SEED_TIMEOUT_MS };
+  try {
+    const version2 = await execFileAsync(input.executable, ["--version"], options);
+    if (!/^(opencode v)?2[.]/m.test(version2.stdout.trim())) return null;
+    const created = await execFileAsync(input.executable, ["api", "POST", "/api/session", "--data", create], options);
+    const sessionId = JSON.parse(created.stdout)?.data?.id;
+    if (typeof sessionId !== "string" || !sessionId) return null;
+    await sleep2(OPENCODE_SETTLE_DELAY_MS);
+    return sessionId;
+  } catch {
+    return null;
+  }
 }
 async function onAgentLaunch(deps, event) {
   const os = deps.platform ?? process.platform;
@@ -12145,7 +12159,8 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
     }
   }
   const dashes = words.indexOf("--", 1);
-  const optionsEnd = dashes > 0 && dashes < promptIndex ? dashes : promptIndex;
+  const promptFlag = promptIndex > 1 && (words[promptIndex - 1] === "--prompt" || words[promptIndex - 1] === "-p");
+  const optionsEnd = dashes > 0 && dashes < promptIndex ? dashes : promptFlag ? promptIndex - 1 : promptIndex;
   const added = (...values) => values.map((value) => ({ value }));
   let next = [...tokens];
   next[promptIndex] = { value: prompt };
@@ -12162,10 +12177,12 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
     }
     next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
   }
-  const command = next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ");
-  if (os !== "win32" && selectedModel && (event.agent === "opencode" || event.agent === "opencode2") && /^opencode2?$/.test(posix3.basename(words[0] ?? ""))) {
-    return { ...event, env, command: openCodeSessionCommand(words[0], selectedModel, prompt, member || words.includes("--auto"), command) };
+  if (os !== "win32" && selectedModel && (event.agent === "opencode" || event.agent === "opencode2") && /^opencode2?$/.test(posix3.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
+    const seed = deps.seedOpenCodeSession ?? defaultSeedOpenCodeSession;
+    const sessionId = await seed({ executable: words[0], cwd: workspaceParts(event.workspaceId).path, env, model: selectedModel });
+    if (sessionId) next.splice(optionsEnd, 0, ...added("--session", sessionId));
   }
+  const command = next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ");
   return { ...event, env, command };
 }
 async function onAgentPrompt(deps, event, lookup) {

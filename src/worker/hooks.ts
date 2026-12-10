@@ -1,7 +1,9 @@
 // Orca's hooks: every agent Orca starts gets the `agent-team` command on its PATH; a launch the plugin started gets its
 // real prompt and, for Claude, its standing instructions as an appended system prompt; and a new agent whose first
 // prompt starts with `@team` becomes a team's lead, which is how a native "new session" turns into a team session.
+import { execFile } from "node:child_process";
 import { posix, win32 } from "node:path";
+import { promisify } from "node:util";
 import { cliModelArgs, FULL_ACCESS_ARGS, withFullAccess } from "../shared/agents";
 import { isTeamMode, languageFromLocale, PLUGIN_MESSAGE_PREFIX, type TeamMode } from "../shared/modes";
 import { baseName, ENV, isWslPath } from "../shared/paths";
@@ -86,6 +88,8 @@ export interface HookDeps {
   locale(): string;
   /** The platform the worker and its agents run on; the worker's own unless a test sets it. */
   platform?: NodeJS.Platform;
+  /** Seeds an OpenCode 2 session with the selected model before the TUI starts; returns the session id, or null to fall back. */
+  seedOpenCodeSession?: (input: { executable: string; cwd: string | null; env: Record<string, string>; model: string }) => Promise<string | null>;
 }
 
 /** A workspace id from a hook (`<projectId>::<path>`) as its parts. */
@@ -152,18 +156,31 @@ const warnedNoFullAccess = new Set<string>();
 
 const sourceText = (session: LeadSession) => (session.source.kind === "file" ? session.source.file : session.source.kind === "preset" ? `the preset "${teamTitle(session.team)}"` : "the team chosen at start");
 
+const execFileAsync = promisify(execFile);
+const OPENCODE_SEED_TIMEOUT_MS = 5_000;
+const OPENCODE_SETTLE_DELAY_MS = 200;
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 /** OpenCode 2's terminal can pick a different model for a fresh prompt. Seed the session with the model, then open the TUI directly. */
-function openCodeSessionCommand(executable: string, model: string, prompt: string, auto: boolean, original: string): string {
-  const slash = model.indexOf("/");
-  if (slash <= 0 || slash === model.length - 1) return original;
-  const providerID = model.slice(0, slash);
-  const [id, variant] = model.slice(slash + 1).split("#", 2);
+async function defaultSeedOpenCodeSession(input: { executable: string; cwd: string | null; env: Record<string, string>; model: string }): Promise<string | null> {
+  const slash = input.model.indexOf("/");
+  if (slash <= 0 || slash === input.model.length - 1) return null;
+  const providerID = input.model.slice(0, slash);
+  const [id, variant] = input.model.slice(slash + 1).split("#", 2);
   const create = JSON.stringify({ model: { providerID, id, variant } });
-  const readID = 'const id = JSON.parse(require("node:fs").readFileSync(0, "utf8")).data?.id; if (!id) process.exit(1); process.stdout.write(id)';
-  const cli = shellQuote(executable);
-  const access = auto ? " --auto" : "";
-  const seed = `${cli} api POST /api/session --data ${shellQuote(create)} | node -e ${shellQuote(readID)}`;
-  return `if ${cli} --version | grep -Eq '^(opencode v)?2[.]' && ensemble_session=$(${seed}) && [ -n "$ensemble_session" ]; then exec ${cli} --session "$ensemble_session"${access} --prompt ${shellQuote(prompt)}; else ${original}; fi`;
+  const options = { cwd: input.cwd ?? undefined, env: input.env, timeout: OPENCODE_SEED_TIMEOUT_MS };
+  try {
+    const version = await execFileAsync(input.executable, ["--version"], options);
+    if (!/^(opencode v)?2[.]/m.test(version.stdout.trim())) return null;
+    const created = await execFileAsync(input.executable, ["api", "POST", "/api/session", "--data", create], options);
+    const sessionId = JSON.parse(created.stdout)?.data?.id;
+    if (typeof sessionId !== "string" || !sessionId) return null;
+    // Brief settle window so OpenCode's session store flushes before the TUI attaches with --session.
+    await sleep(OPENCODE_SETTLE_DELAY_MS);
+    return sessionId;
+  } catch {
+    return null;
+  }
 }
 
 /** Rewrites an agent launch; returns the changed event, or null to leave it as it is. */
@@ -218,10 +235,11 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
       }
     }
   }
-  // Orca can end the options with `--` before the prompt (Claude's agent view: `claude --plugin-dir <dir> -- <prompt>`).
-  // Every flag goes before it: after it, Claude reads the flags as its prompt and starts without them.
+  // Orca can end the options with `--` before the prompt (Claude's agent view: `claude --plugin-dir <dir> -- <prompt>`),
+  // or pass `--prompt <prompt>` (OpenCode). Every added flag goes before that boundary so it isn't read as the prompt.
   const dashes = words.indexOf("--", 1);
-  const optionsEnd = dashes > 0 && dashes < promptIndex ? dashes : promptIndex;
+  const promptFlag = promptIndex > 1 && (words[promptIndex - 1] === "--prompt" || words[promptIndex - 1] === "-p");
+  const optionsEnd = dashes > 0 && dashes < promptIndex ? dashes : promptFlag ? promptIndex - 1 : promptIndex;
   // Words the plugin adds or changes are quoted; every other word keeps the text it was written as.
   const added = (...values: string[]): ShellWord[] => values.map((value) => ({ value }));
   let next = [...tokens];
@@ -243,10 +261,12 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     }
     next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
   }
-  const command = next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ");
-  if (os !== "win32" && selectedModel && (event.agent === "opencode" || event.agent === "opencode2") && /^opencode2?$/.test(posix.basename(words[0] ?? ""))) {
-    return { ...event, env, command: openCodeSessionCommand(words[0]!, selectedModel, prompt, member || words.includes("--auto"), command) };
+  if (os !== "win32" && selectedModel && (event.agent === "opencode" || event.agent === "opencode2") && /^opencode2?$/.test(posix.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
+    const seed = deps.seedOpenCodeSession ?? defaultSeedOpenCodeSession;
+    const sessionId = await seed({ executable: words[0]!, cwd: workspaceParts(event.workspaceId).path, env, model: selectedModel });
+    if (sessionId) next.splice(optionsEnd, 0, ...added("--session", sessionId));
   }
+  const command = next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ");
   return { ...event, env, command };
 }
 
