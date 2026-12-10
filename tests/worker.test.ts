@@ -676,7 +676,7 @@ describe("the launch hook", () => {
     expect(event.env.AGENT_TEAM_SOCKET).toBe("/tmp/s.sock");
   });
 
-  it.each(["opencode", "opencode2"])("pins the session and first turn to the selected model for %s", async (agent) => {
+  it.each(["opencode", "opencode2"])("pins the session and opens the TUI directly with the selected model for %s", async (agent) => {
     const model = "protei/qwen#high";
     await store.addLaunch({ id: "L0000ABCD", kind: "member", prompt: "the task", systemPrompt: "", model, createdAt: new Date().toISOString() });
     const event = await onAgentLaunch({ ...deps(), platform: "darwin" }, {
@@ -684,8 +684,8 @@ describe("the launch hook", () => {
     });
     expect(event.command).toContain('api POST /api/session');
     expect(event.command).toContain('"providerID":"protei","id":"qwen","variant":"high"');
-    expect(event.command).toContain(`--model ${shellQuote(model)} --auto -- 'the task'`);
-    expect(event.command).toContain('exec');
+    expect(event.command).toContain(`exec ${shellQuote(agent)} --session "$ensemble_session" --auto --prompt 'the task'`);
+    expect(event.command).not.toContain(" run ");
     expect(event.command).not.toContain("[ensemble:");
   });
 
@@ -696,7 +696,7 @@ describe("the launch hook", () => {
     const event = await onAgentLaunch({ ...deps(), platform: "darwin" }, {
       agent, workspaceId: "p::/repo", terminalId: "t10", command: `${agent} '--standalone' --prompt '[ensemble:L0000ABCE]'`, env: {},
     });
-    expect(event.command).toContain(`--model ${shellQuote(model)} --auto -- ${shellQuote(fullPrompt)}`);
+    expect(event.command).toContain(`exec ${shellQuote(agent)} --session "$ensemble_session" --auto --prompt ${shellQuote(fullPrompt)}`);
     expect(event.command).not.toContain("[ensemble:");
     expect(store.member("t10")).toBeUndefined();
   });
@@ -886,6 +886,16 @@ describe("audit stability fixes", () => {
     expect(second.command).toContain("full task prompt");
     await store.deleteLaunch("L0000BEEF");
     expect(store.launch("L0000BEEF")).toBeUndefined();
+  });
+
+  it("adds claude and codex model flags in the launch hook when Orca could not pass them, without duplicating existing ones", async () => {
+    await store.addLaunch({ id: "L0000C1D1", kind: "member", prompt: "long prompt", systemPrompt: "You are writer", member: { leadTerminalId: "lead1", role: "writer", agent: "claude", model: "claude-sonnet-4-6", effort: "high", title: "writer#1" }, model: "claude-sonnet-4-6", effort: "high", createdAt: new Date().toISOString() });
+    const claudeEvent = await onAgentLaunch(deps(), { agent: "claude", workspaceId: "p::/repo", terminalId: "t11", command: "claude '[ensemble:L0000C1D1]'", env: {} });
+    expect(shellWords(claudeEvent.command)).toEqual(["claude", "--append-system-prompt", "You are writer", "--model", "claude-sonnet-4-6", "--effort", "high", "--dangerously-skip-permissions", "long prompt"]);
+
+    await store.addLaunch({ id: "L0000CD01", kind: "member", prompt: "codex prompt", systemPrompt: "", member: { leadTerminalId: "lead1", role: "reviewer", agent: "codex", model: "gpt-5.4", title: "reviewer#1" }, model: "gpt-5.4", createdAt: new Date().toISOString() });
+    const codexEvent = await onAgentLaunch(deps(), { agent: "codex", workspaceId: "p::/repo", terminalId: "t12", command: "codex '[ensemble:L0000CD01]'", env: {} });
+    expect(shellWords(codexEvent.command)).toEqual(["codex", "--model", "gpt-5.4", "--dangerously-bypass-approvals-and-sandbox", "codex prompt"]);
   });
 
   it("allows brief confirmation in non-Claude chat leads once their brief turn ends", async () => {

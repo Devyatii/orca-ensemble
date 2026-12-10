@@ -152,7 +152,7 @@ const warnedNoFullAccess = new Set<string>();
 
 const sourceText = (session: LeadSession) => (session.source.kind === "file" ? session.source.file : session.source.kind === "preset" ? `the preset "${teamTitle(session.team)}"` : "the team chosen at start");
 
-/** OpenCode 2's terminal can pick a different model for a fresh prompt. Start the session with an explicit model. */
+/** OpenCode 2's terminal can pick a different model for a fresh prompt. Seed the session with the model, then open the TUI directly. */
 function openCodeSessionCommand(executable: string, model: string, prompt: string, auto: boolean, original: string): string {
   const slash = model.indexOf("/");
   if (slash <= 0 || slash === model.length - 1) return original;
@@ -163,7 +163,7 @@ function openCodeSessionCommand(executable: string, model: string, prompt: strin
   const cli = shellQuote(executable);
   const access = auto ? " --auto" : "";
   const seed = `${cli} api POST /api/session --data ${shellQuote(create)} | node -e ${shellQuote(readID)}`;
-  return `if ${cli} --version | grep -Eq '^(opencode v)?2[.]' && ensemble_session=$(${seed}) && [ -n "$ensemble_session" ]; then ${cli} run --session "$ensemble_session" --model ${shellQuote(model)}${access} -- ${shellQuote(prompt)}; exec ${cli} --session "$ensemble_session"${access}; else ${original}; fi`;
+  return `if ${cli} --version | grep -Eq '^(opencode v)?2[.]' && ensemble_session=$(${seed}) && [ -n "$ensemble_session" ]; then exec ${cli} --session "$ensemble_session"${access} --prompt ${shellQuote(prompt)}; else ${original}; fi`;
 }
 
 /** Rewrites an agent launch; returns the changed event, or null to leave it as it is. */
@@ -193,9 +193,9 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     const launch = deps.store.launch(marker[1]!);
     const inlinePrompt = word.replace(LAUNCH_MARKER, "");
     prompt = inlinePrompt || launch?.prompt || "";
-    // Orca passes most agents their model; for one whose CLI flags are known (pi), the model goes on its command line
-    // here when a launch couldn't take it there.
-    cliArgs = cliModelArgs(event.agent, launch?.model, launch?.effort) ?? [];
+    // Orca passes most agents their model; when a launch couldn't take it (pi, or a terminal fallback for claude/codex),
+    // add the CLI's own flags unless Orca already put them on the command line.
+    cliArgs = cliModelArgs(event.agent, launch?.model, launch?.effort, words) ?? [];
     selectedModel = launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
     member = launch?.kind === "member";
     if (launch) {

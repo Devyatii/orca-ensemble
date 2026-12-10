@@ -435,13 +435,13 @@ export class OrcaAdapter {
   }
 
   /**
-   * Orca drops `--prompt` from `agent.launch.before`'s command for OpenCode once the prompt passes its inline threshold,
+   * Orca drops `--prompt` from `agent.launch.before`'s command once the prompt passes its inline threshold,
    * so the launch hook never sees the `[ensemble:L…]` marker. Passing only the marker keeps the CLI prompt short and
    * lets `onAgentLaunch` restore the full prompt from the launch store.
    */
   private launchPrompt(agent: string, surface: Surface, prompt: string): string {
     if (platform() === "win32" || surface !== "terminal") return prompt;
-    if (agent !== "opencode" && agent !== "opencode2") return prompt;
+    if (agent !== "opencode" && agent !== "opencode2" && agent !== "claude" && agent !== "codex") return prompt;
     const marker = prompt.match(/^(\[ensemble:L[0-9A-F]{8}\])(?:\n|$)/);
     return marker ? marker[1]! : prompt;
   }

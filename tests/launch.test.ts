@@ -70,7 +70,7 @@ describe("launch refusals", () => {
     expect(calls[0]).toContain("local/qwen");
   });
 
-  it.each(["opencode", "opencode2"])("sends only the launch marker in %s terminal CLI args so Orca does not drop --prompt", async (agent) => {
+  it.each(["opencode", "opencode2", "claude", "codex"])("sends only the launch marker in %s terminal CLI args so Orca does not drop --prompt", async (agent) => {
     if (process.platform === "win32") return;
     const { adapter, calls } = launchOrca(() => null);
     await adapter.launch({ path: "/repo", agent, model: "protei/qwen3.8-flash-next-fp8", prompt: "[ensemble:L0000ABCD]\n" + "x".repeat(1000), surface: "terminal" });

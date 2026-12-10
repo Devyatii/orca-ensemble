@@ -177,12 +177,18 @@ function chatHandleFromPaneKey(paneKey) {
   return at < 0 ? paneKey : paneKey.slice(0, at);
 }
 var CLI_MODEL_FLAGS = {
-  pi: { model: "--model", effort: "--thinking" }
+  pi: { model: "--model", effort: "--thinking" },
+  claude: { model: "--model", effort: "--effort" },
+  codex: { model: "--model" }
 };
-function cliModelArgs(agent, model, effort) {
+function cliModelArgs(agent, model, effort, existing = []) {
   const flags = CLI_MODEL_FLAGS[agent.trim()];
   if (!flags || !model) return null;
-  return [flags.model, model, ...effort && flags.effort ? [flags.effort, effort] : []];
+  const has = (flag) => existing.some((word) => word === flag || flag === "--model" && word === "-m" || word.startsWith(`${flag}=`));
+  const args = [];
+  if (!has(flags.model)) args.push(flags.model, model);
+  if (effort && flags.effort && !has(flags.effort)) args.push(flags.effort, effort);
+  return args.length ? args : null;
 }
 var FULL_ACCESS_ARGS = {
   claude: "--dangerously-skip-permissions",
@@ -589,13 +595,13 @@ var OrcaAdapter = class _OrcaAdapter {
     return this.withModelFallback(input, (reduced) => this.launchOnce({ ...input, ...reduced }));
   }
   /**
-   * Orca drops `--prompt` from `agent.launch.before`'s command for OpenCode once the prompt passes its inline threshold,
+   * Orca drops `--prompt` from `agent.launch.before`'s command once the prompt passes its inline threshold,
    * so the launch hook never sees the `[ensemble:L…]` marker. Passing only the marker keeps the CLI prompt short and
    * lets `onAgentLaunch` restore the full prompt from the launch store.
    */
   launchPrompt(agent, surface, prompt) {
     if (platform() === "win32" || surface !== "terminal") return prompt;
-    if (agent !== "opencode" && agent !== "opencode2") return prompt;
+    if (agent !== "opencode" && agent !== "opencode2" && agent !== "claude" && agent !== "codex") return prompt;
     const marker = prompt.match(/^(\[ensemble:L[0-9A-F]{8}\])(?:\n|$)/);
     return marker ? marker[1] : prompt;
   }
@@ -11390,7 +11396,7 @@ ${prompt}`;
     const marked = wanted === "chat" ? chatMarked : `[ensemble:${launchId}]
 ${prompt}`;
     if (input.newWorkspace && input.projectPath) {
-      await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path: "" }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
+      await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path: "" }, model, effort: team.lead.effort, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
       try {
         const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: marked, chatPrompt: chatMarked, surface: wanted }).catch(async (error2) => {
           if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
@@ -11409,7 +11415,7 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
     }
     const path = input.workspacePath ?? input.projectPath;
     if (!path) throw new Error("Pick a workspace or a project.");
-    await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
+    await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path }, model, effort: team.lead.effort, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
     try {
       const { terminalId } = await startLead({ path, team, prompt: marked, chatPrompt: chatMarked });
       await store2.updateIndex((index) => {
@@ -12086,7 +12092,7 @@ function openCodeSessionCommand(executable, model, prompt, auto, original) {
   const cli = shellQuote(executable);
   const access = auto ? " --auto" : "";
   const seed = `${cli} api POST /api/session --data ${shellQuote(create)} | node -e ${shellQuote(readID)}`;
-  return `if ${cli} --version | grep -Eq '^(opencode v)?2[.]' && ensemble_session=$(${seed}) && [ -n "$ensemble_session" ]; then ${cli} run --session "$ensemble_session" --model ${shellQuote(model)}${access} -- ${shellQuote(prompt)}; exec ${cli} --session "$ensemble_session"${access}; else ${original}; fi`;
+  return `if ${cli} --version | grep -Eq '^(opencode v)?2[.]' && ensemble_session=$(${seed}) && [ -n "$ensemble_session" ]; then exec ${cli} --session "$ensemble_session"${access} --prompt ${shellQuote(prompt)}; else ${original}; fi`;
 }
 async function onAgentLaunch(deps, event) {
   const os = deps.platform ?? process.platform;
@@ -12113,7 +12119,7 @@ async function onAgentLaunch(deps, event) {
     const launch = deps.store.launch(marker[1]);
     const inlinePrompt = word.replace(LAUNCH_MARKER, "");
     prompt = inlinePrompt || launch?.prompt || "";
-    cliArgs = cliModelArgs(event.agent, launch?.model, launch?.effort) ?? [];
+    cliArgs = cliModelArgs(event.agent, launch?.model, launch?.effort, words) ?? [];
     selectedModel = launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
     member = launch?.kind === "member";
     if (launch) {
