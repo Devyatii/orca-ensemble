@@ -1,13 +1,15 @@
 // Orca's hooks: every agent Orca starts gets the `agent-team` command on its PATH; a launch the plugin started gets its
 // real prompt and, for Claude, its standing instructions as an appended system prompt; and a new agent whose first
 // prompt starts with `@team` becomes a team's lead, which is how a native "new session" turns into a team session.
+import { execFile } from "node:child_process";
 import { posix, win32 } from "node:path";
+import { promisify } from "node:util";
 import { cliModelArgs, FULL_ACCESS_ARGS, withFullAccess } from "../shared/agents";
 import { isTeamMode, languageFromLocale, PLUGIN_MESSAGE_PREFIX, type TeamMode } from "../shared/modes";
 import { baseName, ENV, isWslPath } from "../shared/paths";
 import { promptsFor } from "../shared/prompts";
 import { blankTeam, teamTitle, type Team } from "../shared/team";
-import type { OrcaWorker } from "./adapter";
+import type { LaunchNote, OrcaWorker } from "./adapter";
 import type { LeadSession, Store, TeamSource } from "./store";
 import { resolveNamedTeam } from "./teams";
 
@@ -76,6 +78,8 @@ export function parseDirective(prompt: string): { name: string; mode: TeamMode |
   return { name: words.join(" "), mode, request: prompt.slice(match[0].length).trim() };
 }
 
+export type OpenCodeSeedResult = string | { sessionId: string | null; note?: LaunchNote; error?: string } | null;
+
 export interface HookDeps {
   orca: OrcaWorker;
   store: Store;
@@ -86,6 +90,8 @@ export interface HookDeps {
   locale(): string;
   /** The platform the worker and its agents run on; the worker's own unless a test sets it. */
   platform?: NodeJS.Platform;
+  /** Seeds an OpenCode 2 session within the launch hook's budget; returns the session id (or details), or null to continue without it. */
+  seedOpenCodeSession?: (input: { executable: string; cwd: string | null; env: Record<string, string>; model: string; effort?: string; timeoutMs?: number }) => Promise<OpenCodeSeedResult>;
 }
 
 /** A workspace id from a hook (`<projectId>::<path>`) as its parts. */
@@ -161,6 +167,88 @@ const warnedNoFullAccess = new Set<string>();
 
 const sourceText = (session: LeadSession) => (session.source.kind === "file" ? session.source.file : session.source.kind === "preset" ? `the preset "${teamTitle(session.team)}"` : "the team chosen at start");
 
+const execFileAsync = promisify(execFile);
+/** Orca's `agent.launch.before` hook times out at 2 s; keep OpenCode 2 session seeding safely under it. */
+export const OPENCODE_HOOK_BUDGET_MS = 1_400;
+
+const hookLaunchNotes = new Map<string, { note: Exclude<LaunchNote, null>; at: number }>();
+
+function recordHookLaunchNote(launchId: string, note: Exclude<LaunchNote, null>): void {
+  const cutoff = Date.now() - 5 * 60_000;
+  for (const [id, entry] of hookLaunchNotes) if (entry.at < cutoff) hookLaunchNotes.delete(id);
+  hookLaunchNotes.set(launchId, { note, at: Date.now() });
+}
+
+/** Returns and clears any unapplied-setting note recorded by `onAgentLaunch` for `launchId`. */
+export function takeHookLaunchNote(launchId: string | null | undefined): LaunchNote {
+  if (!launchId) return null;
+  const entry = hookLaunchNotes.get(launchId);
+  if (!entry) return null;
+  hookLaunchNotes.delete(launchId);
+  return entry.note;
+}
+
+async function defaultSeedOpenCodeSession(input: { executable: string; cwd: string | null; env: Record<string, string>; model: string; effort?: string; timeoutMs?: number }): Promise<{ sessionId: string | null; note?: LaunchNote; error?: string }> {
+  const slash = input.model.indexOf("/");
+  if (slash <= 0 || slash === input.model.length - 1) {
+    return { sessionId: null, note: "model", error: `model "${input.model}" is not in provider/id format` };
+  }
+  const providerID = input.model.slice(0, slash);
+  const [id, rawVariant] = input.model.slice(slash + 1).split("#", 2);
+  const variant = rawVariant || input.effort || undefined;
+  const deadline = Date.now() + Math.max(200, input.timeoutMs ?? OPENCODE_HOOK_BUDGET_MS);
+  const remaining = () => Math.max(100, deadline - Date.now());
+  const baseOptions = { cwd: input.cwd ?? undefined, env: input.env };
+  const postSession = async (withVariant: string | undefined) => {
+    const create = JSON.stringify({ model: { providerID, id, ...(withVariant ? { variant: withVariant } : {}) } });
+    const created = await execFileAsync(input.executable, ["api", "POST", "/api/session", "--data", create], { ...baseOptions, timeout: remaining() });
+    const sessionId = JSON.parse(created.stdout)?.data?.id;
+    return typeof sessionId === "string" && sessionId ? sessionId : null;
+  };
+  try {
+    if (posix.basename(input.executable) !== "opencode2") {
+      const version = await execFileAsync(input.executable, ["--version"], { ...baseOptions, timeout: remaining() });
+      if (!/^(opencode v)?2[.]/m.test(version.stdout.trim())) {
+        return { sessionId: null, note: "model", error: "executable is not OpenCode 2" };
+      }
+    }
+    try {
+      const sessionId = await postSession(variant);
+      return sessionId ? { sessionId, note: null } : { sessionId: null, note: "model", error: "session response had no id" };
+    } catch (error) {
+      if (!rawVariant && input.effort && remaining() >= 400) {
+        const sessionId = await postSession(undefined).catch(() => null);
+        if (sessionId) return { sessionId, note: "effort", error: `effort "${input.effort}" rejected: ${error instanceof Error ? error.message : String(error)}` };
+      }
+      return { sessionId: null, note: "model", error: error instanceof Error ? error.message : String(error) };
+    }
+  } catch (error) {
+    return { sessionId: null, note: "model", error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function seedWithBudget(
+  seed: NonNullable<HookDeps["seedOpenCodeSession"]>,
+  input: { executable: string; cwd: string | null; env: Record<string, string>; model: string; effort?: string },
+): Promise<{ sessionId: string | null; note: LaunchNote; error?: string }> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const raw = await Promise.race([
+      seed({ ...input, timeoutMs: OPENCODE_HOOK_BUDGET_MS }),
+      new Promise<OpenCodeSeedResult>((resolve) => {
+        timer = setTimeout(() => resolve({ sessionId: null, note: "model", error: `timed out after ${OPENCODE_HOOK_BUDGET_MS}ms` }), OPENCODE_HOOK_BUDGET_MS);
+      }),
+    ]);
+    if (typeof raw === "string") return raw ? { sessionId: raw, note: null } : { sessionId: null, note: "model" };
+    if (!raw) return { sessionId: null, note: "model" };
+    return { sessionId: raw.sessionId || null, note: raw.sessionId ? (raw.note ?? null) : (raw.note ?? "model"), ...(raw.error ? { error: raw.error } : {}) };
+  } catch (error) {
+    return { sessionId: null, note: "model", error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /** Rewrites an agent launch; returns the changed event, or null to leave it as it is. */
 export async function onAgentLaunch(deps: HookDeps, event: { agent: string; workspaceId: string | null; terminalId?: string; command: string; env: Record<string, string> }): Promise<typeof event> {
   const os = deps.platform ?? process.platform;
@@ -183,12 +271,16 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   const marker = word.match(LAUNCH_MARKER);
   let cliArgs: string[] = [];
   let member = false;
+  let selectedModel: string | undefined;
+  let selectedEffort: string | undefined;
   if (marker) {
     const launch = deps.store.takeLaunch(marker[1]!);
     prompt = word.replace(LAUNCH_MARKER, "");
     // Orca passes most agents their model; for one whose CLI flags are known (pi), the model goes on its command line
     // here when a launch couldn't take it there.
     cliArgs = cliModelArgs(event.agent, launch?.model, launch?.effort) ?? [];
+    selectedModel = launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
+    selectedEffort = launch?.effort ?? launch?.lead?.team.lead.effort ?? launch?.member?.effort;
     member = launch?.kind === "member";
     if (launch) {
       systemPrompt = launch.systemPrompt;
@@ -210,10 +302,11 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
       }
     }
   }
-  // Orca can end the options with `--` before the prompt (Claude's agent view: `claude --plugin-dir <dir> -- <prompt>`).
-  // Every flag goes before it: after it, Claude reads the flags as its prompt and starts without them.
+  // Orca can end the options with `--` before the prompt (Claude's agent view: `claude --plugin-dir <dir> -- <prompt>`),
+  // or pass `--prompt <prompt>` / `-p <prompt>` (OpenCode). Every added flag goes before that boundary so it isn't read as the prompt.
   const dashes = words.indexOf("--", 1);
-  const optionsEnd = dashes > 0 && dashes < promptIndex ? dashes : promptIndex;
+  const promptFlag = promptIndex > 1 && (words[promptIndex - 1] === "--prompt" || words[promptIndex - 1] === "-p");
+  const optionsEnd = dashes > 0 && dashes < promptIndex ? dashes : promptFlag ? promptIndex - 1 : promptIndex;
   // Words the plugin adds or changes are quoted; every other word keeps the text it was written as.
   const added = (...values: string[]): ShellWord[] => values.map((value) => ({ value }));
   let next = [...tokens];
@@ -224,6 +317,24 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   if (systemPrompt && event.agent === "claude" && !next.some((token) => token.value === "--append-system-prompt")) {
     next.splice(optionsEnd, 0, ...added("--append-system-prompt", systemPrompt));
     at += 2;
+  }
+  if (os !== "win32" && event.agent === "opencode2" && /^opencode2?$/.test(posix.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
+    if (selectedModel) {
+      const seed = deps.seedOpenCodeSession ?? defaultSeedOpenCodeSession;
+      const seeded = await seedWithBudget(seed, { executable: words[0]!, cwd: workspaceParts(event.workspaceId).path, env, model: selectedModel, effort: selectedEffort });
+      if (seeded.sessionId) {
+        next.splice(optionsEnd, 0, ...added("--session", seeded.sessionId));
+        at += 2;
+      }
+      if (seeded.note) {
+        const dropped = seeded.note === "effort" ? `effort=${selectedEffort}` : [`model=${selectedModel}`, ...(selectedEffort ? [`effort=${selectedEffort}`] : [])].join(", ");
+        deps.orca.log(`${PLUGIN_MESSAGE_PREFIX} opencode2: could not apply ${dropped}${seeded.error ? ` (${seeded.error})` : ""}; continuing launch with defaults.`);
+        if (marker) recordHookLaunchNote(marker[1]!, seeded.note);
+      }
+    } else if (selectedEffort) {
+      deps.orca.log(`${PLUGIN_MESSAGE_PREFIX} opencode2: could not apply effort=${selectedEffort} without a model; continuing launch with default effort.`);
+      if (marker) recordHookLaunchNote(marker[1]!, "effort");
+    }
   }
   // A member works for the lead unattended: it runs with full access, so delegated work never waits on a prompt.
   if (member) {

@@ -3,6 +3,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { plannerPrompt } from "../src/shared/planner";
 import { OrcaAdapter, launchRefusal, type OrcaWorker } from "../src/worker/adapter";
+import { onAgentLaunch, type HookDeps } from "../src/worker/hooks";
+import { Store } from "../src/worker/store";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const worker: OrcaWorker = {
   api: { major: 1, minor: 9 },
@@ -90,6 +95,68 @@ describe("launch refusals", () => {
   it("keeps a chat refusal for the caller, which retries in a terminal", async () => {
     const { adapter } = launchOrca((args) => (args.includes("chat") ? chatRefusal : null));
     await expect(adapter.launch({ path: "/repo", agent: "claude", prompt: "x", surface: "chat" })).rejects.toMatchObject({ reason: "chat" });
+  });
+
+  it("recognizes opencode2 and empty-catalog model refusals", () => {
+    expect(launchRefusal("Agent opencode2 does not support --model at launch.")).toBe("model");
+    expect(launchRefusal("Model protei/qwen is not available: model catalog is empty.")).toBe("model");
+    expect(launchRefusal("Unknown model protei/qwen for agent opencode.", "model_not_found")).toBe("model");
+  });
+
+  it("retries opencode with the same model without effort when effort is refused", async () => {
+    const { adapter, calls } = launchOrca((args) => (args.includes("--effort") ? "Agent opencode model protei/qwen does not support effort xhigh." : null));
+    const started = await adapter.launch({ path: "/repo", agent: "opencode", model: "protei/qwen", effort: "xhigh", prompt: "the task" });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toContain("--model");
+    expect(calls[1]).toContain("protei/qwen");
+    expect(calls[1]).not.toContain("--effort");
+    expect(started.note).toBe("effort");
+  });
+
+  it("launches opencode with its default model when Orca refuses the model or catalog is empty", async () => {
+    const { adapter, calls } = launchOrca((args) => (args.includes("--model") ? "Model protei/qwen is not available: model catalog is empty." : null));
+    const started = await adapter.launch({ path: "/repo", agent: "opencode", model: "protei/qwen", effort: "high", prompt: "the task" });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).not.toContain("--model");
+    expect(calls[1]).not.toContain("--effort");
+    expect(started.note).toBe("model");
+  });
+
+  it("omits --model for opencode2 terminal launches and reports unapplied settings when session seeding fails", async () => {
+    if (process.platform === "win32") return;
+    const dir = mkdtempSync(join(tmpdir(), "oat-launch-"));
+    try {
+      const store = new Store(dir);
+      await store.load();
+      await store.addLaunch({ id: "L0000ABCD", kind: "member", prompt: "the task", systemPrompt: "", member: { leadTerminalId: "lead1", role: "writer", agent: "opencode2", title: "writer#1" }, model: "protei/qwen", effort: "high", createdAt: new Date().toISOString() });
+      const logs: string[] = [];
+      const hookDeps: HookDeps = {
+        orca: { ...worker, log: (m) => logs.push(m) },
+        store,
+        pluginRoot: "/plugins/ensemble",
+        socket: "/tmp/s.sock",
+        nodeBin: "/bin/node",
+        settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }),
+        locale: () => "en",
+        platform: "darwin",
+        seedOpenCodeSession: async () => null,
+      };
+      const adapter = new OrcaAdapter(worker);
+      const calls: string[][] = [];
+      vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+        calls.push(args);
+        await onAgentLaunch(hookDeps, { agent: "opencode2", workspaceId: "p::/repo", terminalId: "term_oc2", command: "opencode2 --prompt '[ensemble:L0000ABCD]\nthe task'", env: {} });
+        return { outcome: { kind: "terminal", handle: "term_oc2" } };
+      }) as never);
+      const started = await adapter.launch({ path: "/repo", agent: "opencode2", model: "protei/qwen", effort: "high", prompt: "[ensemble:L0000ABCD]\nthe task", surface: "terminal" });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).not.toContain("--model");
+      expect(calls[0]).not.toContain("--effort");
+      expect(started.note).toBe("model");
+      expect(logs.some((line) => line.includes("protei/qwen") && line.includes("high"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
