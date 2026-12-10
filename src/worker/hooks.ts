@@ -91,7 +91,7 @@ export interface HookDeps {
   /** The platform the worker and its agents run on; the worker's own unless a test sets it. */
   platform?: NodeJS.Platform;
   /** Seeds an OpenCode 2 session within the launch hook's budget; returns the session id (or details), or null to continue without it. */
-  seedOpenCodeSession?: (input: { executable: string; cwd: string | null; env: Record<string, string>; model: string; effort?: string; timeoutMs?: number }) => Promise<OpenCodeSeedResult>;
+  seedOpenCodeSession?: (input: { executable: string; cwd: string | null; env: Record<string, string>; model?: string; effort?: string; timeoutMs?: number }) => Promise<OpenCodeSeedResult>;
 }
 
 /** A workspace id from a hook (`<projectId>::<path>`) as its parts. */
@@ -183,35 +183,55 @@ export function takeHookLaunchNote(launchId: string | null | undefined): LaunchN
   return entry.note;
 }
 
-async function defaultSeedOpenCodeSession(input: { executable: string; cwd: string | null; env: Record<string, string>; model: string; effort?: string; timeoutMs?: number }): Promise<{ sessionId: string | null; note?: LaunchNote; error?: string }> {
-  const slash = input.model.indexOf("/");
-  if (slash <= 0 || slash === input.model.length - 1) {
-    return { sessionId: null, note: "model", error: `model "${input.model}" is not in provider/id format` };
-  }
-  const providerID = input.model.slice(0, slash);
-  const [id, rawVariant] = input.model.slice(slash + 1).split("#", 2);
-  const variant = rawVariant || input.effort || undefined;
+async function defaultSeedOpenCodeSession(input: { executable: string; cwd: string | null; env: Record<string, string>; model?: string; effort?: string; timeoutMs?: number }): Promise<{ sessionId: string | null; note?: LaunchNote; error?: string }> {
   const deadline = Date.now() + Math.max(200, input.timeoutMs ?? OPENCODE_HOOK_BUDGET_MS);
   const remaining = () => Math.max(100, deadline - Date.now());
-  const baseOptions = { cwd: input.cwd ?? undefined, env: input.env };
-  const postSession = async (withVariant: string | undefined) => {
-    const create = JSON.stringify({ model: { providerID, id, ...(withVariant ? { variant: withVariant } : {}) } });
-    const created = await execFileAsync(input.executable, ["api", "POST", "/api/session", "--data", create], { ...baseOptions, timeout: remaining() });
-    const sessionId = JSON.parse(created.stdout)?.data?.id;
-    return typeof sessionId === "string" && sessionId ? sessionId : null;
+  const baseOptions = { cwd: input.cwd ?? undefined, env: { ...process.env, ...input.env } };
+  const api = async (method: string, path: string, data?: object): Promise<unknown> => {
+    const args = ["api", method, path, ...(data ? ["--data", JSON.stringify(data)] : [])];
+    const result = await execFileAsync(input.executable, args, { ...baseOptions, timeout: remaining() });
+    return JSON.parse(result.stdout);
   };
   try {
     if (posix.basename(input.executable) !== "opencode2") {
       const version = await execFileAsync(input.executable, ["--version"], { ...baseOptions, timeout: remaining() });
-      if (!/^(opencode v)?2[.]/m.test(version.stdout.trim())) {
-        return { sessionId: null, note: "model", error: "executable is not OpenCode 2" };
-      }
+      if (!/^(opencode v)?2[.]/m.test(version.stdout.trim())) return { sessionId: null };
     }
+    const [requested, rawVariant] = input.model?.split("#", 2) ?? [];
+    const getRows = async <T>(path: string): Promise<T[]> => {
+      const query = input.cwd ? `?${new URLSearchParams({ "location[directory]": input.cwd })}` : "";
+      const result = await api("GET", path + query) as T[] | { data?: T[] };
+      const rows = Array.isArray(result) ? result : result?.data;
+      if (!Array.isArray(rows)) throw new Error(`unexpected OpenCode response from ${path}`);
+      return rows;
+    };
+    const catalog = await getRows<{ providerID: string; id: string }>("/api/model");
+    const available = (model: string | undefined): model is string => !!model && catalog.some(({ providerID, id }) => model === `${providerID}/${id}`);
+    let selected: string | undefined = requested;
+    if (!available(selected)) {
+      const config = await getRows<{ info?: { model?: { providerID?: string; model?: string } } }>("/api/config");
+      const model = [...config].reverse().find((source) => source.info?.model)?.info?.model;
+      selected = model?.providerID && model.model ? `${model.providerID}/${model.model}` : undefined;
+      if (!selected || !available(selected)) return { sessionId: null, note: "model", error: "no available configured default model" };
+    }
+    const slash = selected.indexOf("/");
+    const providerID = selected.slice(0, slash);
+    const id = selected.slice(slash + 1);
+    const note = requested && selected !== requested ? "model" : null;
+    const variant = note ? undefined : rawVariant || input.effort;
+    const postSession = async (withVariant: string | undefined) => {
+      const created = await api("POST", "/api/session", {
+        ...(input.cwd ? { location: { directory: input.cwd } } : {}),
+        model: { providerID, id, ...(withVariant ? { variant: withVariant } : {}) },
+      }) as { id?: string; data?: { id?: string } };
+      const sessionId = created?.data?.id ?? created?.id;
+      return typeof sessionId === "string" && sessionId ? sessionId : null;
+    };
     try {
       const sessionId = await postSession(variant);
-      return sessionId ? { sessionId, note: null } : { sessionId: null, note: "model", error: "session response had no id" };
+      return sessionId ? { sessionId, ...(note ? { note } : {}) } : { sessionId: null, note: "model", error: "session response had no id" };
     } catch (error) {
-      if (!rawVariant && input.effort && remaining() >= 400) {
+      if (!note && !rawVariant && input.effort && remaining() >= 400) {
         const sessionId = await postSession(undefined).catch(() => null);
         if (sessionId) return { sessionId, note: "effort", error: `effort "${input.effort}" rejected: ${error instanceof Error ? error.message : String(error)}` };
       }
@@ -224,7 +244,7 @@ async function defaultSeedOpenCodeSession(input: { executable: string; cwd: stri
 
 async function seedWithBudget(
   seed: NonNullable<HookDeps["seedOpenCodeSession"]>,
-  input: { executable: string; cwd: string | null; env: Record<string, string>; model: string; effort?: string },
+  input: { executable: string; cwd: string | null; env: Record<string, string>; model?: string; effort?: string },
 ): Promise<{ sessionId: string | null; note: LaunchNote; error?: string }> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
@@ -294,6 +314,8 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
         const P = promptsFor(made.session.language);
         prompt = P.leadStartPrompt(made.session.team, sourceText(made.session), directive.request) + (made.note ? `\n\n${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
         systemPrompt = P.orchestratorPrompt(made.session.team, sourceText(made.session));
+        selectedModel = made.session.team.lead.model;
+        selectedEffort = made.session.team.lead.effort;
       }
     }
   }
@@ -313,22 +335,17 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     next.splice(optionsEnd, 0, ...added("--append-system-prompt", systemPrompt));
     at += 2;
   }
-  if (os !== "win32" && event.agent === "opencode2" && /^opencode2?$/.test(posix.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
-    if (selectedModel) {
-      const seed = deps.seedOpenCodeSession ?? defaultSeedOpenCodeSession;
-      const seeded = await seedWithBudget(seed, { executable: words[0]!, cwd: workspaceParts(event.workspaceId).path, env, model: selectedModel, effort: selectedEffort });
-      if (seeded.sessionId) {
-        next.splice(optionsEnd, 0, ...added("--session", seeded.sessionId));
-        at += 2;
-      }
-      if (seeded.note) {
-        const dropped = seeded.note === "effort" ? `effort=${selectedEffort}` : [`model=${selectedModel}`, ...(selectedEffort ? [`effort=${selectedEffort}`] : [])].join(", ");
-        deps.orca.log(`${PLUGIN_MESSAGE_PREFIX} opencode2: could not apply ${dropped}${seeded.error ? ` (${seeded.error})` : ""}; continuing launch with defaults.`);
-        if (marker) recordHookLaunchNote(marker[1]!, seeded.note);
-      }
-    } else if (selectedEffort) {
-      deps.orca.log(`${PLUGIN_MESSAGE_PREFIX} opencode2: could not apply effort=${selectedEffort} without a model; continuing launch with default effort.`);
-      if (marker) recordHookLaunchNote(marker[1]!, "effort");
+  if (os !== "win32" && (event.agent === "opencode2" || event.agent === "opencode") && (marker || systemPrompt) && /^opencode2?$/.test(posix.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
+    const seed = deps.seedOpenCodeSession ?? defaultSeedOpenCodeSession;
+    const seeded = await seedWithBudget(seed, { executable: words[0]!, cwd: workspaceParts(event.workspaceId).path, env, model: selectedModel, effort: selectedEffort });
+    if (seeded.sessionId) {
+      next.splice(optionsEnd, 0, ...added("--session", seeded.sessionId));
+      at += 2;
+    }
+    if (seeded.note && (selectedModel || selectedEffort)) {
+      const dropped = !selectedModel || seeded.note === "effort" ? `effort=${selectedEffort}` : [`model=${selectedModel}`, ...(selectedEffort ? [`effort=${selectedEffort}`] : [])].join(", ");
+      deps.orca.log(`${PLUGIN_MESSAGE_PREFIX} ${event.agent}: could not apply ${dropped}${seeded.error ? ` (${seeded.error})` : ""}; continuing launch with available settings.`);
+      if (marker) recordHookLaunchNote(marker[1]!, seeded.note);
     }
   }
   // A member works for the lead unattended: it runs with full access, so delegated work never waits on a prompt.

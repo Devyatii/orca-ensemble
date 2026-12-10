@@ -890,6 +890,16 @@ describe("OpenCode 2 launch hook", () => {
     expect(takeHookLaunchNote("L0000AC01")).toBeNull();
   });
 
+  it("prepares a default session when Orca launches the v2 binary as opencode", async () => {
+    const seedOpenCodeSession = vi.fn(async () => "ses_default");
+    await store.addLaunch({ id: "L0000AC05", kind: "lead", prompt: "the task", systemPrompt: "", createdAt: new Date().toISOString() });
+    const event = await onAgentLaunch({ ...deps(), platform: "darwin", seedOpenCodeSession }, {
+      agent: "opencode", workspaceId: "p::/repo", terminalId: "t_oc", command: `opencode --standalone --prompt ${shellQuote("[ensemble:L0000AC05]\nthe task")}`, env: {},
+    });
+    expect(seedOpenCodeSession).toHaveBeenCalledWith(expect.objectContaining({ executable: "opencode", model: undefined }));
+    expect(event.command).toContain("'--session' 'ses_default'");
+  });
+
   it("continues launch and reports unapplied settings when OpenCode 2 session seeding fails or times out", async () => {
     const logs: string[] = [];
     const customDeps = (): HookDeps => ({ ...deps(), orca: { ...worker, log: (m) => logs.push(m) }, platform: "darwin" });
