@@ -677,14 +677,14 @@ describe("the launch hook", () => {
   });
 
   it.each(["opencode", "opencode2"])("pins the session and opens the TUI directly with the selected model for %s", async (agent) => {
-    const model = "protei/qwen#high";
-    const seedOpenCodeSession = vi.fn(async () => "ses_123");
+    const model = "protei/Qwen/Qwen3.5-122B-A10B-FP8#high";
+    const seedOpenCodeSession = vi.fn(async () => ({ id: "ses_123", submitted: true }));
     await store.addLaunch({ id: "L0000ABCD", kind: "member", prompt: "the task", systemPrompt: "", model, createdAt: new Date().toISOString() });
     const event = await onAgentLaunch({ ...deps(), platform: "darwin", seedOpenCodeSession }, {
       agent, workspaceId: "p::/repo", terminalId: "t9", command: `${agent} --prompt ${shellQuote("[ensemble:L0000ABCD]\nthe task")}`, env: {},
     });
-    expect(seedOpenCodeSession).toHaveBeenCalledWith(expect.objectContaining({ executable: agent, cwd: "/repo", model }));
-    expect(shellWords(event.command)).toEqual([agent, "--session", "ses_123", "--auto", "--prompt", "the task"]);
+    expect(seedOpenCodeSession).toHaveBeenCalledWith(expect.objectContaining({ executable: agent, cwd: "/repo", model, prompt: "the task" }));
+    expect(shellWords(event.command)).toEqual([agent, "--auto", "--session", "ses_123"]);
     expect(event.command).not.toContain("if ");
     expect(event.command).not.toContain(" run ");
     expect(event.command).not.toContain("[ensemble:");
@@ -693,12 +693,13 @@ describe("the launch hook", () => {
   it.each(["opencode", "opencode2"])("restores the full stored prompt and preserves flags when %s launches with only the marker", async (agent) => {
     const model = "protei/qwen3.8-flash-next-fp8";
     const fullPrompt = "Long task\nwith Cyrillic: Прочитай спеку 05";
-    const seedOpenCodeSession = vi.fn(async () => "ses_456");
+    const seedOpenCodeSession = vi.fn(async () => ({ id: "ses_456", submitted: true }));
     await store.addLaunch({ id: "L0000ABCE", kind: "member", prompt: fullPrompt, systemPrompt: "", model, createdAt: new Date().toISOString() });
     const event = await onAgentLaunch({ ...deps(), platform: "darwin", seedOpenCodeSession }, {
       agent, workspaceId: "p::/repo", terminalId: "t10", command: `${agent} '--standalone' --prompt '[ensemble:L0000ABCE]'`, env: {},
     });
-    expect(shellWords(event.command)).toEqual([agent, "--standalone", "--session", "ses_456", "--auto", "--prompt", fullPrompt]);
+    expect(seedOpenCodeSession).toHaveBeenCalledWith(expect.objectContaining({ prompt: fullPrompt }));
+    expect(shellWords(event.command)).toEqual([agent, "--standalone", "--auto", "--session", "ses_456"]);
     expect(event.command).not.toContain("[ensemble:");
     expect(store.member("t10")).toBeUndefined();
   });
@@ -866,14 +867,17 @@ describe("team members whose turn ends before their work does", () => {
 describe("audit stability fixes", () => {
   const deps = (): HookDeps => ({ orca: worker, store, pluginRoot: "/plugins/agent-team", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" });
 
-  it("falls back to clean TUI command when OpenCode session seeding fails", async () => {
+  it.each([
+    { name: "session creation fails", session: null, args: [] },
+    { name: "prompt submission fails", session: { id: "ses_123", submitted: false }, args: ["--session", "ses_123"] },
+  ])("keeps the prompt in the TUI when OpenCode $name", async ({ session, args }) => {
     const model = "protei/qwen#high";
-    const seedOpenCodeSession = vi.fn(async () => null);
+    const seedOpenCodeSession = vi.fn(async () => session);
     await store.addLaunch({ id: "L0000ABCD", kind: "member", prompt: "the task", systemPrompt: "", model, createdAt: new Date().toISOString() });
     const event = await onAgentLaunch({ ...deps(), platform: "darwin", seedOpenCodeSession }, {
       agent: "opencode2", workspaceId: "p::/repo", terminalId: "t9", command: `opencode2 --standalone --prompt ${shellQuote("[ensemble:L0000ABCD]\nthe task")}`, env: {},
     });
-    expect(shellWords(event.command)).toEqual(["opencode2", "--standalone", "--auto", "--prompt", "the task"]);
+    expect(shellWords(event.command)).toEqual(["opencode2", "--standalone", "--auto", ...args, "--prompt", "the task"]);
     expect(event.command).not.toContain("if ");
   });
 

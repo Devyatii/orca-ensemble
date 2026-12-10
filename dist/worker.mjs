@@ -11764,7 +11764,7 @@ function reportLines(run) {
 }
 async function handleClient(request, deps) {
   const { api } = deps;
-  const sleep3 = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const sleep2 = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const now2 = deps.now ?? Date.now;
   const command = request.command.trim().toLowerCase();
   const { words, flags } = parseArgs(request.input);
@@ -11806,7 +11806,7 @@ async function handleClient(request, deps) {
         }[outcome];
         return ok2([head, "", ...statusLines(view, reply)], { outcome, session: view, lastReply: reply });
       }
-      await sleep3(2e3);
+      await sleep2(2e3);
     }
   };
   switch (command) {
@@ -12087,14 +12087,15 @@ var warnedNoFullAccess = /* @__PURE__ */ new Set();
 var sourceText2 = (session) => session.source.kind === "file" ? session.source.file : session.source.kind === "preset" ? `the preset "${teamTitle(session.team)}"` : "the team chosen at start";
 var execFileAsync = promisify(execFile2);
 var OPENCODE_SEED_TIMEOUT_MS = 5e3;
-var OPENCODE_SETTLE_DELAY_MS = 200;
-var sleep2 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function defaultSeedOpenCodeSession(input) {
   const slash = input.model.indexOf("/");
   if (slash <= 0 || slash === input.model.length - 1) return null;
   const providerID = input.model.slice(0, slash);
   const [id, variant] = input.model.slice(slash + 1).split("#", 2);
-  const create = JSON.stringify({ model: { providerID, id, variant } });
+  const create = JSON.stringify({
+    model: { providerID, id, variant },
+    location: input.cwd ? { directory: input.cwd } : void 0
+  });
   const options = { cwd: input.cwd ?? void 0, env: input.env, timeout: OPENCODE_SEED_TIMEOUT_MS };
   try {
     const version2 = await execFileAsync(input.executable, ["--version"], options);
@@ -12102,8 +12103,14 @@ async function defaultSeedOpenCodeSession(input) {
     const created = await execFileAsync(input.executable, ["api", "POST", "/api/session", "--data", create], options);
     const sessionId = JSON.parse(created.stdout)?.data?.id;
     if (typeof sessionId !== "string" || !sessionId) return null;
-    await sleep2(OPENCODE_SETTLE_DELAY_MS);
-    return sessionId;
+    if (!input.prompt) return { id: sessionId, submitted: false };
+    try {
+      const path = `/api/session/${encodeURIComponent(sessionId)}/prompt`;
+      await execFileAsync(input.executable, ["api", "POST", path, "--data", JSON.stringify({ text: input.prompt })], options);
+      return { id: sessionId, submitted: true };
+    } catch {
+      return { id: sessionId, submitted: false };
+    }
   } catch {
     return null;
   }
@@ -12163,7 +12170,8 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
   const optionsEnd = dashes > 0 && dashes < promptIndex ? dashes : promptFlag ? promptIndex - 1 : promptIndex;
   const added = (...values) => values.map((value) => ({ value }));
   let next = [...tokens];
-  next[promptIndex] = { value: prompt };
+  const promptToken = { value: prompt };
+  next[promptIndex] = promptToken;
   next.splice(optionsEnd, 0, ...added(...cliArgs));
   let at = optionsEnd + cliArgs.length;
   if (systemPrompt && event.agent === "claude" && !next.some((token) => token.value === "--append-system-prompt")) {
@@ -12179,8 +12187,17 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
   }
   if (os !== "win32" && selectedModel && (event.agent === "opencode" || event.agent === "opencode2") && /^opencode2?$/.test(posix3.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
     const seed = deps.seedOpenCodeSession ?? defaultSeedOpenCodeSession;
-    const sessionId = await seed({ executable: words[0], cwd: workspaceParts(event.workspaceId).path, env, model: selectedModel });
-    if (sessionId) next.splice(optionsEnd, 0, ...added("--session", sessionId));
+    const session = await seed({ executable: words[0], cwd: workspaceParts(event.workspaceId).path, env, model: selectedModel, prompt });
+    if (session) {
+      const boundary = optionsEnd === promptIndex ? promptToken : tokens[optionsEnd];
+      const insertAt = next.indexOf(boundary);
+      if (session.submitted) {
+        const rewrittenPromptIndex = next.indexOf(promptToken);
+        const start = promptFlag ? rewrittenPromptIndex - 1 : rewrittenPromptIndex;
+        next.splice(start, promptFlag ? 2 : 1);
+      }
+      next.splice(insertAt, 0, ...added("--session", session.id));
+    }
   }
   const command = next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ");
   return { ...event, env, command };

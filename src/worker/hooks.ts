@@ -88,8 +88,7 @@ export interface HookDeps {
   locale(): string;
   /** The platform the worker and its agents run on; the worker's own unless a test sets it. */
   platform?: NodeJS.Platform;
-  /** Seeds an OpenCode 2 session with the selected model before the TUI starts; returns the session id, or null to fall back. */
-  seedOpenCodeSession?: (input: { executable: string; cwd: string | null; env: Record<string, string>; model: string }) => Promise<string | null>;
+  seedOpenCodeSession?: typeof defaultSeedOpenCodeSession;
 }
 
 /** A workspace id from a hook (`<projectId>::<path>`) as its parts. */
@@ -158,16 +157,17 @@ const sourceText = (session: LeadSession) => (session.source.kind === "file" ? s
 
 const execFileAsync = promisify(execFile);
 const OPENCODE_SEED_TIMEOUT_MS = 5_000;
-const OPENCODE_SETTLE_DELAY_MS = 200;
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** OpenCode 2's terminal can pick a different model for a fresh prompt. Seed the session with the model, then open the TUI directly. */
-async function defaultSeedOpenCodeSession(input: { executable: string; cwd: string | null; env: Record<string, string>; model: string }): Promise<string | null> {
+/** Pin the model and start the first turn. In an existing session the TUI treats --prompt as a draft. */
+async function defaultSeedOpenCodeSession(input: { executable: string; cwd: string | null; env: Record<string, string>; model: string; prompt: string }): Promise<{ id: string; submitted: boolean } | null> {
   const slash = input.model.indexOf("/");
   if (slash <= 0 || slash === input.model.length - 1) return null;
   const providerID = input.model.slice(0, slash);
   const [id, variant] = input.model.slice(slash + 1).split("#", 2);
-  const create = JSON.stringify({ model: { providerID, id, variant } });
+  const create = JSON.stringify({
+    model: { providerID, id, variant },
+    location: input.cwd ? { directory: input.cwd } : undefined,
+  });
   const options = { cwd: input.cwd ?? undefined, env: input.env, timeout: OPENCODE_SEED_TIMEOUT_MS };
   try {
     const version = await execFileAsync(input.executable, ["--version"], options);
@@ -175,9 +175,14 @@ async function defaultSeedOpenCodeSession(input: { executable: string; cwd: stri
     const created = await execFileAsync(input.executable, ["api", "POST", "/api/session", "--data", create], options);
     const sessionId = JSON.parse(created.stdout)?.data?.id;
     if (typeof sessionId !== "string" || !sessionId) return null;
-    // Brief settle window so OpenCode's session store flushes before the TUI attaches with --session.
-    await sleep(OPENCODE_SETTLE_DELAY_MS);
-    return sessionId;
+    if (!input.prompt) return { id: sessionId, submitted: false };
+    try {
+      const path = `/api/session/${encodeURIComponent(sessionId)}/prompt`;
+      await execFileAsync(input.executable, ["api", "POST", path, "--data", JSON.stringify({ text: input.prompt })], options);
+      return { id: sessionId, submitted: true };
+    } catch {
+      return { id: sessionId, submitted: false };
+    }
   } catch {
     return null;
   }
@@ -243,7 +248,8 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   // Words the plugin adds or changes are quoted; every other word keeps the text it was written as.
   const added = (...values: string[]): ShellWord[] => values.map((value) => ({ value }));
   let next = [...tokens];
-  next[promptIndex] = { value: prompt };
+  const promptToken: ShellWord = { value: prompt };
+  next[promptIndex] = promptToken;
   next.splice(optionsEnd, 0, ...added(...cliArgs));
   let at = optionsEnd + cliArgs.length;
   // Before full access, which can take out Orca's Auto flags ahead of this spot and so move the `--`.
@@ -263,8 +269,17 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   }
   if (os !== "win32" && selectedModel && (event.agent === "opencode" || event.agent === "opencode2") && /^opencode2?$/.test(posix.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
     const seed = deps.seedOpenCodeSession ?? defaultSeedOpenCodeSession;
-    const sessionId = await seed({ executable: words[0]!, cwd: workspaceParts(event.workspaceId).path, env, model: selectedModel });
-    if (sessionId) next.splice(optionsEnd, 0, ...added("--session", sessionId));
+    const session = await seed({ executable: words[0]!, cwd: workspaceParts(event.workspaceId).path, env, model: selectedModel, prompt });
+    if (session) {
+      const boundary = optionsEnd === promptIndex ? promptToken : tokens[optionsEnd]!;
+      const insertAt = next.indexOf(boundary);
+      if (session.submitted) {
+        const rewrittenPromptIndex = next.indexOf(promptToken);
+        const start = promptFlag ? rewrittenPromptIndex - 1 : rewrittenPromptIndex;
+        next.splice(start, promptFlag ? 2 : 1);
+      }
+      next.splice(insertAt, 0, ...added("--session", session.id));
+    }
   }
   const command = next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ");
   return { ...event, env, command };
