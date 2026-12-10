@@ -241,7 +241,13 @@ export class Store {
   }
 
   launch(id: string): PendingLaunch | undefined {
-    return this.index.launches[id];
+    const entry = this.index.launches[id];
+    if (!entry) return undefined;
+    if (isLaunchExpired(entry)) {
+      void this.deleteLaunch(id);
+      return undefined;
+    }
+    return entry;
   }
 
   /** Changes the index, one change at a time, and saves it. */
@@ -291,16 +297,23 @@ export class Store {
   addLaunch(launch: PendingLaunch): Promise<void> {
     return this.updateIndex((index) => {
       index.launches[launch.id] = launch;
-      // Launches that never reached the hook (Orca refused them) are dropped after a day.
-      const old = Date.now() - 24 * 3600_000;
-      for (const [id, entry] of Object.entries(index.launches)) if (Date.parse(entry.createdAt) < old) delete index.launches[id];
+      const now = Date.now();
+      for (const [id, entry] of Object.entries(index.launches)) if (isLaunchExpired(entry, now)) delete index.launches[id];
+    });
+  }
+
+  deleteLaunch(id: string): Promise<void> {
+    if (!this.index.launches[id]) return Promise.resolve();
+    return this.updateIndex((index) => {
+      delete index.launches[id];
     });
   }
 
   takeLaunch(id: string): PendingLaunch | undefined {
     const launch = this.index.launches[id];
-    if (launch) void this.updateIndex((index) => void delete index.launches[id]);
-    return launch;
+    if (!launch) return undefined;
+    void this.updateIndex((index) => void delete index.launches[id]);
+    return isLaunchExpired(launch) ? undefined : launch;
   }
 
   // ----- Session state, as the tools read it
@@ -339,6 +352,13 @@ export class Store {
   setPendingBrief(leadTerminalId: string, brief: LeadSession["brief"]): Promise<void> {
     return this.patchLead(leadTerminalId, { brief });
   }
+}
+
+export const LAUNCH_TTL_MS = 10 * 60_000;
+
+function isLaunchExpired(launch: PendingLaunch, now = Date.now()): boolean {
+  const createdAt = Date.parse(launch.createdAt);
+  return Number.isFinite(createdAt) && now - createdAt > LAUNCH_TTL_MS;
 }
 
 export const newLaunchId = () => `L${Math.floor(Math.random() * 0x100000000).toString(16).padStart(8, "0").toUpperCase()}`;

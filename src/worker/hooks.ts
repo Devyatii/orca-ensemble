@@ -161,6 +161,33 @@ const warnedNoFullAccess = new Set<string>();
 
 const sourceText = (session: LeadSession) => (session.source.kind === "file" ? session.source.file : session.source.kind === "preset" ? `the preset "${teamTitle(session.team)}"` : "the team chosen at start");
 
+const launchAttempts = new Map<string, { model?: string; effort?: string }>();
+const hookHandledLaunches = new Map<string, number>();
+
+/** Records the model and effort of the current launch attempt so retries do not reuse refused settings. */
+export function setLaunchAttempt(launchId: string, attempt: { model?: string; effort?: string }): void {
+  launchAttempts.set(launchId, attempt);
+}
+
+/** Clears the in-flight launch attempt parameters once `launchCli` finishes. */
+export function clearLaunchAttempt(launchId: string): void {
+  launchAttempts.delete(launchId);
+}
+
+function markHookHandled(launchId: string): void {
+  const cutoff = Date.now() - 5 * 60_000;
+  for (const [id, at] of hookHandledLaunches) if (at < cutoff) hookHandledLaunches.delete(id);
+  hookHandledLaunches.set(launchId, Date.now());
+}
+
+/** Returns whether `onAgentLaunch` handled `launchId`, clearing the record. */
+export function takeHookHandled(launchId: string | null | undefined): boolean {
+  if (!launchId) return false;
+  const had = hookHandledLaunches.has(launchId);
+  hookHandledLaunches.delete(launchId);
+  return had;
+}
+
 /** Rewrites an agent launch; returns the changed event, or null to leave it as it is. */
 export async function onAgentLaunch(deps: HookDeps, event: { agent: string; workspaceId: string | null; terminalId?: string; command: string; env: Record<string, string> }): Promise<typeof event> {
   const os = deps.platform ?? process.platform;
@@ -184,11 +211,17 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   let cliArgs: string[] = [];
   let member = false;
   if (marker) {
-    const launch = deps.store.takeLaunch(marker[1]!);
-    prompt = word.replace(LAUNCH_MARKER, "");
-    // Orca passes most agents their model; for one whose CLI flags are known (pi), the model goes on its command line
-    // here when a launch couldn't take it there.
-    cliArgs = cliModelArgs(event.agent, launch?.model, launch?.effort) ?? [];
+    const launchId = marker[1]!;
+    markHookHandled(launchId);
+    const launch = deps.store.takeLaunch(launchId);
+    const inlinePrompt = word.replace(LAUNCH_MARKER, "");
+    prompt = inlinePrompt || launch?.prompt || "";
+    const attempt = launchAttempts.get(launchId);
+    const model = attempt ? attempt.model : launch?.model;
+    const effort = attempt ? attempt.effort : launch?.effort;
+    // Orca passes most agents their model; when a launch couldn't pass them (pi, or a fallback for claude/codex),
+    // add the CLI's own flags from the current attempt unless Orca already put them on the command line.
+    cliArgs = cliModelArgs(event.agent, model, effort, words) ?? [];
     member = launch?.kind === "member";
     if (launch) {
       systemPrompt = launch.systemPrompt;
@@ -210,10 +243,11 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
       }
     }
   }
-  // Orca can end the options with `--` before the prompt (Claude's agent view: `claude --plugin-dir <dir> -- <prompt>`).
-  // Every flag goes before it: after it, Claude reads the flags as its prompt and starts without them.
+  // Orca can end the options with `--` before the prompt (Claude's agent view: `claude --plugin-dir <dir> -- <prompt>`),
+  // or pass `--prompt <prompt>` / `-p <prompt>` (OpenCode). Every added flag goes before that boundary so it isn't read as the prompt.
   const dashes = words.indexOf("--", 1);
-  const optionsEnd = dashes > 0 && dashes < promptIndex ? dashes : promptIndex;
+  const promptFlag = promptIndex > 1 && (words[promptIndex - 1] === "--prompt" || words[promptIndex - 1] === "-p");
+  const optionsEnd = dashes > 0 && dashes < promptIndex ? dashes : promptFlag ? promptIndex - 1 : promptIndex;
   // Words the plugin adds or changes are quoted; every other word keeps the text it was written as.
   const added = (...values: string[]): ShellWord[] => values.map((value) => ({ value }));
   let next = [...tokens];

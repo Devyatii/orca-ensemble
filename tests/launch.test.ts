@@ -1,8 +1,13 @@
 // Launches Orca refuses: a model it can't pass at launch is retried where it works (a chat, for dsh) or without it, so a
 // member or lead still starts and the lead learns why its model was ignored; and the agents a host has, for suggestions.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { plannerPrompt } from "../src/shared/planner";
 import { OrcaAdapter, launchRefusal, type OrcaWorker } from "../src/worker/adapter";
+import { onAgentLaunch, shellWords, type HookDeps } from "../src/worker/hooks";
+import { Store } from "../src/worker/store";
 
 const worker: OrcaWorker = {
   api: { major: 1, minor: 9 },
@@ -90,6 +95,96 @@ describe("launch refusals", () => {
   it("keeps a chat refusal for the caller, which retries in a terminal", async () => {
     const { adapter } = launchOrca((args) => (args.includes("chat") ? chatRefusal : null));
     await expect(adapter.launch({ path: "/repo", agent: "claude", prompt: "x", surface: "chat" })).rejects.toMatchObject({ reason: "chat" });
+  });
+
+  it.each(["claude", "codex", "opencode", "opencode2"])("passes short prompts in full and long prompts via marker for %s", async (agent) => {
+    if (process.platform === "win32") return;
+    const { adapter, calls } = launchOrca(() => null);
+    await adapter.launch({ path: "/repo", agent, model: "m", prompt: "[ensemble:L0000AB01]\nshort task", surface: "terminal" });
+    expect(calls).toHaveLength(1);
+    const shortPromptAt = calls[0]!.indexOf("--prompt");
+    expect(calls[0]![shortPromptAt + 1]).toBe("[ensemble:L0000AB01]\nshort task");
+
+    const dir = mkdtempSync(join(tmpdir(), "oat-mr-b-"));
+    const store = new Store(dir);
+    try {
+      await store.load();
+      const longBody = "x".repeat(400);
+      await store.addLaunch({ id: "L0000AB02", kind: "member", prompt: longBody, systemPrompt: "", member: { leadTerminalId: "lead1", role: "writer", agent, title: "writer#1" }, model: "m", createdAt: new Date().toISOString() });
+      const hookDeps: HookDeps = { orca: worker, store, pluginRoot: "/plugins/ensemble", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" };
+      const hookedAdapter = new OrcaAdapter(worker);
+      hookedAdapter.consumePendingLaunch = (id) => store.takeLaunch(id);
+      const hookedCalls: string[][] = [];
+      vi.spyOn(hookedAdapter, "runCli").mockImplementation((async (args: string[]) => {
+        hookedCalls.push(args);
+        const promptAt = args.indexOf("--prompt");
+        await onAgentLaunch(hookDeps, { agent, workspaceId: "p::/repo", terminalId: "term_ok", command: `${agent} '--prompt' '${args[promptAt + 1]}'`, env: {} });
+        return { outcome: { kind: "terminal", handle: "term_ok" } };
+      }) as never);
+      await hookedAdapter.launch({ path: "/repo", agent, model: "m", prompt: `[ensemble:L0000AB02]\n${longBody}`, surface: "terminal" });
+      expect(hookedCalls).toHaveLength(1);
+      expect(hookedCalls[0]![hookedCalls[0]!.indexOf("--prompt") + 1]).toBe("[ensemble:L0000AB02]");
+      expect(store.launch("L0000AB02")).toBeUndefined();
+    } finally {
+      await store.updateIndex(() => undefined);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("delivers the full assignment via fallback when the launch hook is skipped on a long prompt", async () => {
+    if (process.platform === "win32") return;
+    const dir = mkdtempSync(join(tmpdir(), "oat-mr-b-skip-"));
+    const store = new Store(dir);
+    try {
+      await store.load();
+      const longBody = "Full task body: " + "y".repeat(400);
+      await store.addLaunch({ id: "L0000AB03", kind: "member", prompt: longBody, systemPrompt: "System instructions", model: "claude-sonnet-4-6", createdAt: new Date().toISOString() });
+      const logs: string[] = [];
+      const adapter = new OrcaAdapter({ ...worker, log: (m) => logs.push(m) });
+      adapter.consumePendingLaunch = (id) => store.takeLaunch(id);
+      const calls: string[][] = [];
+      vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+        calls.push(args);
+        if (args[0] === "terminal" && args[1] === "send") return { send: { accepted: true } };
+        return { outcome: { kind: "terminal", handle: "term_skip" } };
+      }) as never);
+      await adapter.launch({ path: "/repo", agent: "claude", model: "claude-sonnet-4-6", prompt: `[ensemble:L0000AB03]\n${longBody}`, surface: "terminal" });
+      expect(calls).toHaveLength(2);
+      expect(calls[0]![calls[0]!.indexOf("--prompt") + 1]).toBe("[ensemble:L0000AB03]");
+      expect(calls[1]!.slice(0, 4)).toEqual(["terminal", "send", "--terminal", "term_skip"]);
+      expect(calls[1]![calls[1]!.indexOf("--text") + 1]).toContain("System instructions");
+      expect(calls[1]![calls[1]!.indexOf("--text") + 1]).toContain(longBody);
+      expect(store.launch("L0000AB03")).toBeUndefined();
+      expect(logs.some((line) => line.includes("launch hook skipped"))).toBe(true);
+    } finally {
+      await store.updateIndex(() => undefined);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("derives Claude and Codex hook flags from the current retry attempt rather than stale store settings", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "oat-mr-b-retry-"));
+    const store = new Store(dir);
+    try {
+      await store.load();
+      await store.addLaunch({ id: "L0000AB04", kind: "member", prompt: "the task", systemPrompt: "You are writer", member: { leadTerminalId: "lead1", role: "writer", agent: "claude", model: "claude-sonnet-4-6", effort: "xhigh", title: "writer#1" }, model: "claude-sonnet-4-6", effort: "xhigh", createdAt: new Date().toISOString() });
+      const hookDeps: HookDeps = { orca: worker, store, pluginRoot: "/plugins/ensemble", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" };
+      const adapter = new OrcaAdapter(worker);
+      let hookCommand = "";
+      vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+        if (args.includes("--effort")) throw new Error("Agent claude model claude-sonnet-4-6 does not support effort xhigh.");
+        const hooked = await onAgentLaunch(hookDeps, { agent: "claude", workspaceId: "p::/repo", terminalId: "term_retry", command: "claude '[ensemble:L0000AB04]\nthe task'", env: {} });
+        hookCommand = hooked.command;
+        return { outcome: { kind: "terminal", handle: "term_retry" } };
+      }) as never);
+      const started = await adapter.launch({ path: "/repo", agent: "claude", model: "claude-sonnet-4-6", effort: "xhigh", prompt: "[ensemble:L0000AB04]\nthe task", surface: "terminal" });
+      expect(started.note).toBe("effort");
+      expect(shellWords(hookCommand)).toEqual(["claude", "--append-system-prompt", "You are writer", "--model", "claude-sonnet-4-6", "--dangerously-skip-permissions", "the task"]);
+      expect(shellWords(hookCommand)).not.toContain("--effort");
+    } finally {
+      await store.updateIndex(() => undefined);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -268,11 +268,12 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
   const wanted = surfaceOf(spec);
   const model = spec.model && spec.agent === "pi" ? await resolveModel(spec.model) : spec.model;
   const member = { leadTerminalId: leadId, role: spec.name, agent: spec.agent, model: spec.model, effort: spec.effort, surface: wanted, title };
-  await store.addLaunch({ id: launchId, kind: "member", prompt, systemPrompt, member, model, effort: spec.effort, createdAt: now() });
+  const terminalBody = spec.agent === "claude" ? prompt : P.memberStartPrompt(ctx.team, spec, prompt);
+  await store.addLaunch({ id: launchId, kind: "member", prompt: terminalBody, systemPrompt, member, model, effort: spec.effort, createdAt: now() });
   // The marker lets the launch hook tie this launch to its terminal; agents without a system prompt get the
   // standing instructions in their first message. A chat has no launch hook: it gets the instructions and the command's
   // full path in its first message, and no marker.
-  const forTerminal = `[ensemble:${launchId}]\n${spec.agent === "claude" ? prompt : P.memberStartPrompt(ctx.team, spec, prompt)}`;
+  const forTerminal = `[ensemble:${launchId}]\n${terminalBody}`;
   const forChat = `${P.chatNote(orca().teamBin)}\n\n${P.memberStartPrompt(ctx.team, spec, prompt)}`;
   let notes: string[] = [];
   let started: { terminalId: string; surface: Surface; note: LaunchNote };

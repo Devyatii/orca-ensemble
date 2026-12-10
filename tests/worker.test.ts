@@ -7,7 +7,7 @@ import { OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { handleShim, initCollaboration, onAgentStatus } from "../src/worker/collab";
 import { LAUNCH_MARKER, onAgentLaunch, parseDirective, shellQuote, shellTokens, shellWords, type HookDeps } from "../src/worker/hooks";
 import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
-import { Store, type LeadSession } from "../src/worker/store";
+import { LAUNCH_TTL_MS, Store, type LeadSession } from "../src/worker/store";
 import { lastReplyFromScreen, typedAfter } from "../src/worker/transcripts";
 import { addTasks, claimTask, createRun, finishMember, updateMember, upsertMember, type Run } from "../src/shared/collab";
 import { checkTeam, type Team } from "../src/shared/team";
@@ -870,5 +870,27 @@ describe("team members whose turn ends before their work does", () => {
     await turnEnds(writer);
     expect(member(runId, checker).state).toBe("failed");
     expect(member(runId, writer).state).toBe("working");
+  });
+});
+
+describe("MR B launch hook flags, prompt flags, and TTL", () => {
+  const deps = (): HookDeps => ({ orca: worker, store, pluginRoot: "/plugins/agent-team", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" });
+
+  it("places Claude/Codex flags before --prompt / -p without duplicating existing flags and restores long prompts", async () => {
+    await store.addLaunch({ id: "L0000B001", kind: "member", prompt: "long claude task", systemPrompt: "You are writer", member: { leadTerminalId: "lead1", role: "writer", agent: "claude", model: "claude-sonnet-4-6", effort: "high", title: "writer#1" }, model: "claude-sonnet-4-6", effort: "high", createdAt: new Date().toISOString() });
+    const claudeEvent = await onAgentLaunch(deps(), { agent: "claude", workspaceId: "p::/repo", terminalId: "tb1", command: "claude -p '[ensemble:L0000B001]'", env: {} });
+    expect(shellWords(claudeEvent.command)).toEqual(["claude", "--append-system-prompt", "You are writer", "--model", "claude-sonnet-4-6", "--effort", "high", "--dangerously-skip-permissions", "-p", "long claude task"]);
+    expect(store.launch("L0000B001")).toBeUndefined();
+
+    await store.addLaunch({ id: "L0000B002", kind: "member", prompt: "codex prompt", systemPrompt: "", member: { leadTerminalId: "lead1", role: "reviewer", agent: "codex", model: "gpt-5.4", title: "reviewer#1" }, model: "gpt-5.4", createdAt: new Date().toISOString() });
+    const codexEvent = await onAgentLaunch(deps(), { agent: "codex", workspaceId: "p::/repo", terminalId: "tb2", command: "codex --model gpt-5.4 --prompt '[ensemble:L0000B002]'", env: {} });
+    expect(shellWords(codexEvent.command)).toEqual(["codex", "--model", "gpt-5.4", "--dangerously-bypass-approvals-and-sandbox", "--prompt", "codex prompt"]);
+  });
+
+  it("expires unread PendingLaunch entries after LAUNCH_TTL_MS", async () => {
+    const expiredAt = new Date(Date.now() - LAUNCH_TTL_MS - 1_000).toISOString();
+    await store.addLaunch({ id: "L0000B003", kind: "member", prompt: "stale", systemPrompt: "", createdAt: expiredAt });
+    expect(store.launch("L0000B003")).toBeUndefined();
+    expect(store.takeLaunch("L0000B003")).toBeUndefined();
   });
 });

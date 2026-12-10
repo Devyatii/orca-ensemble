@@ -45,6 +45,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   if (adopted.length) orca.log(`took in the teams of earlier versions from ${adopted.join(", ")}`);
   const store = new Store(dataDir(pluginRoot));
   await store.load();
+  adapter.consumePendingLaunch = (id) => store.takeLaunch(id);
   initCollaboration(adapter, store, (lead) => teamOfLead(orca, lead), join(pluginRoot, "bin", "agent-team"));
   const problems: string[] = [];
   if (!adapter.cliPath) problems.push("The orca CLI was not found (it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH), so members can't be started or messaged in the background.");
@@ -137,7 +138,10 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
       const workspaceId = row?.workspaceId ?? context?.workspaceId ?? null;
       const path = workspaceId?.includes("::") ? workspaceId.slice(workspaceId.indexOf("::") + 2) : null;
       return path ? { workspaceId, path } : null;
-    }).catch(() => null);
+    }).catch((error) => {
+      orca.log(`prompt hook: ${String(error)}`);
+      return null;
+    });
     return next(changedPrompt ?? event);
   });
 
