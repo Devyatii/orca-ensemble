@@ -134,13 +134,22 @@ export async function nativeLead(deps: HookDeps, input: { terminalId: string; wo
   return { session, note };
 }
 
+/** The folder Orca's login-shell wrapper puts back first on PATH after the user's profile (macOS and Linux). */
+const SHIM_DIR = "ORCA_AGENT_TEAMS_SHIM_DIR";
+
 /**
  * A launch environment with `bin` first on its PATH, under one path key: Orca keeps a hook's only path key over the
  * agent's own. On Windows `Path` and `PATH` are one variable, so the first spelling an earlier hook set is extended and
  * any other dropped.
  */
 function withBinOnPath(env: Record<string, string>, bin: string, os: NodeJS.Platform): Record<string, string> {
-  if (os !== "win32") return { ...env, PATH: `${bin}:${env.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}` };
+  if (os !== "win32") {
+    // An Orca terminal is a login shell, and a profile that rebuilds PATH drops `bin` again; after the profile, Orca's
+    // shell wrapper puts ORCA_AGENT_TEAMS_SHIM_DIR back in front of PATH, so `bin` goes there too, ahead of any shim
+    // folder Orca named for its own agent teams.
+    const shims = env[SHIM_DIR] ? `${bin}:${env[SHIM_DIR]}` : bin;
+    return { ...env, PATH: `${bin}:${env.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`, [SHIM_DIR]: shims };
+  }
   const keys = Object.keys(env).filter((key) => key.toUpperCase() === "PATH");
   const key = keys[0] ?? "PATH";
   const rest = Object.fromEntries(Object.entries(env).filter(([name]) => name.toUpperCase() !== "PATH"));

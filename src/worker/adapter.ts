@@ -39,9 +39,9 @@ export interface AgentRow {
 
 /**
  * Why Orca refused a launch: the agent can't be a chat there ("chat"), Orca can't give it a model at launch ("model"),
- * or it takes a model only in its chat ("model-chat"; dsh is one).
+ * or it takes a model only in its chat ("model-chat"; dsh is one), or it doesn't take the effort asked ("effort").
  */
-export type LaunchRefusal = "chat" | "model" | "model-chat";
+export type LaunchRefusal = "chat" | "model" | "model-chat" | "effort";
 
 /** A refused launch, by why. */
 export class LaunchRefused extends Error {
@@ -50,14 +50,15 @@ export class LaunchRefused extends Error {
   }
 }
 
-/** What a retried launch gave up: the model ("model"), or the terminal it was asked for ("chat"). */
-export type LaunchNote = "model" | "chat" | null;
+/** What a retried launch gave up: the model ("model"), the effort ("effort"), or the terminal it was asked for ("chat"). */
+export type LaunchNote = "model" | "effort" | "chat" | null;
 
 /** Orca refusing a launch before it started anything: as a chat, or with a model it can't pass to this agent. */
 export function launchRefusal(message: string): LaunchRefusal | null {
   if (/can['’]t open as a chat|cannot open as a chat|no structured session/i.test(message)) return "chat";
   if (/only supports --model and --effort in chat mode/i.test(message)) return "model-chat";
   if (/does not support launch-time model selection/i.test(message)) return "model";
+  if (/does not support effort/i.test(message)) return "effort";
   return null;
 }
 
@@ -90,10 +91,33 @@ function defaultProfile(): string {
   return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "orca");
 }
 
+/** What `orca terminal show` says of a terminal's life; Orca 1.4.29x names no `status`, older ones may. */
+export interface TerminalShown {
+  status?: string;
+  exitCause?: { kind?: string } | null;
+  orphaned?: boolean;
+  connected?: boolean;
+}
+
+/**
+ * Whether a terminal Orca still shows is gone: it exited (`status`, from older Orcas), its process ended for a reason
+ * Orca recorded (`exitCause`, such as `operator_close` when the user closed it), or it is left with no pane and no
+ * connection to its process.
+ */
+export function terminalGone(terminal: TerminalShown | null | undefined): boolean {
+  if (!terminal) return true;
+  if (terminal.status === "exited") return true;
+  if (terminal.exitCause) return true;
+  return terminal.orphaned === true && terminal.connected === false;
+}
+
+/** Linux's name for the launcher in Orca's resources/bin, which the shim in Orca's profile folder runs. */
+const LINUX_LAUNCHER = "orca-ide";
+
 /**
  * The `orca` CLI Orca ships beside the worker's executable (macOS: Contents/Resources/bin/orca; Windows:
- * resources\bin\orca.exe beside Orca.exe). On Windows only there: the folders above an install in C:\Program Files
- * include C:\, where any signed-in user can create one.
+ * resources\bin\orca.exe beside Orca.exe; a Linux package: resources/bin/orca-ide). On Windows only there: the
+ * folders above an install in C:\Program Files include C:\, where any signed-in user can create one.
  */
 export function cliBeside(execPath: string, os: NodeJS.Platform = platform()): string | null {
   const name = orcaCliName(os);
@@ -110,7 +134,19 @@ export function cliBeside(execPath: string, os: NodeJS.Platform = platform()): s
   for (let dir = dirname(execPath), depth = 0; depth < 5; dir = dirname(dir), depth += 1) {
     for (const candidate of [join(dir, "resources", "bin", name), join(dir, "bin", name)]) if (existsSync(candidate)) return candidate;
   }
+  // A Linux package (deb, rpm) has no `orca` beside it, only the launcher its shim runs, beside Orca's executable.
+  if (os === "linux") {
+    const launcher = join(dirname(execPath), "resources", "bin", LINUX_LAUNCHER);
+    if (existsSync(launcher)) return launcher;
+  }
   return null;
+}
+
+/** Why there is no CLI, and on Linux what makes one findable: the shim Orca keeps in its profile folder, on PATH. */
+export function cliMissing(os: NodeJS.Platform = platform()): string {
+  const base = "The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH.";
+  if (os !== "linux") return base;
+  return `${base} Link Orca's own shim into a folder on PATH, then restart the plugin: ln -sfn ~/.config/orca/linux-orca-cli-shim/orca ~/.local/bin/orca && orca plugin restart duegin.ensemble`;
 }
 
 /**
@@ -224,7 +260,7 @@ export class OrcaAdapter {
   /** Runs `orca <args> --json` against the plugin's Orca; resolves with its `result`. */
   runCli<T = any>(args: string[], timeoutMs = 60_000): Promise<T> {
     const cli = this.cli;
-    if (!cli) return Promise.reject(new Error("The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH."));
+    if (!cli) return Promise.reject(new Error(cliMissing()));
     const run = cliCommand(cli, [...args, "--json"], this.profilePath);
     return new Promise((resolve, reject) => {
       try {
@@ -253,7 +289,7 @@ export class OrcaAdapter {
    */
   rawCli(args: string[], timeoutMs = 60_000): Promise<string> {
     const cli = this.cli;
-    if (!cli) return Promise.reject(new Error("The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH."));
+    if (!cli) return Promise.reject(new Error(cliMissing()));
     const run = cliCommand(cli, args, this.profilePath);
     return new Promise((resolve, reject) => {
       execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(String(stdout))));
@@ -374,15 +410,18 @@ export class OrcaAdapter {
     return !rows.length || rows.some((row) => row.sessionId === known.sessionId);
   }
 
-  /** Whether the terminal (or chat) still runs; a closed one is gone for good. */
+  /** Whether the terminal (or chat) still runs; a closed one is gone for good, and drops out of the agents seen. */
   async terminalAlive(terminalId: string): Promise<boolean> {
     if (isChatHandle(terminalId)) return this.chatAlive(terminalId);
+    let alive: boolean;
     try {
-      const result = await this.runCli<{ terminal: { status: string } }>(["terminal", "show", "--terminal", terminalId], 15_000);
-      return result.terminal.status !== "exited";
+      const result = await this.runCli<{ terminal: TerminalShown }>(["terminal", "show", "--terminal", terminalId], 15_000);
+      alive = !terminalGone(result.terminal);
     } catch (error) {
-      return !/not.found|unknown|no terminal|exited/i.test(String((error as Error).message));
+      alive = !/not.found|unknown|no terminal|exited/i.test(String((error as Error).message));
     }
+    if (!alive) this.agents.delete(terminalId);
+    return alive;
   }
 
   /** Types text into an agent and submits it, when it is idle; returns whether it went in. */
@@ -454,18 +493,33 @@ export class OrcaAdapter {
   /**
    * A launch that keeps the model where Orca can pass it: an agent that takes a model only in its chat is started as a
    * chat (`"chat"`); any other agent Orca won't give a model is started without it (`"model"`), and its own configured
-   * model applies. A chat refusal stays a LaunchRefused for the caller, which retries in a terminal.
+   * model applies; an effort Orca won't pass is dropped alone (`"effort"`). A chat refusal stays a LaunchRefused for the caller, which retries in a terminal.
    */
   private async withModelFallback<R extends { terminalId: string; surface: Surface }>(input: { model?: string; effort?: string; surface?: Surface; chatPrompt?: string }, run: (input: { model?: string; effort?: string; surface?: Surface; prompt?: string }) => Promise<R>): Promise<R & { note: LaunchNote }> {
     const surface = input.surface ?? "terminal";
     try {
       return { ...(await run(input)), note: null };
     } catch (error) {
-      if (!(error instanceof LaunchRefused) || !input.model) throw error;
+      if (!(error instanceof LaunchRefused)) throw error;
+      // The agent won't take this effort (Orca: "Agent <a> model <m> does not support effort <e>"): keep the model, drop the
+      // effort, and its own default applies. A model refusal on the retry is handled as usual.
+      if (error.reason === "effort") {
+        if (!input.effort) throw error;
+        const retried = await this.withModelFallback({ ...input, effort: undefined }, run);
+        return { ...retried, note: retried.note ?? "effort" };
+      }
+      if (!input.model) throw error;
       // A chat gets a chat's prompt: the marker means nothing there, and the member needs the plugin's path in it.
       if (error.reason === "model-chat" && surface !== "chat" && input.chatPrompt) {
+        const inChat = (effort: string | undefined) => run({ ...input, effort, surface: "chat", prompt: input.chatPrompt });
         try {
-          return { ...(await run({ ...input, surface: "chat", prompt: input.chatPrompt })), note: "chat" };
+          try {
+            return { ...(await inChat(input.effort)), note: "chat" };
+          } catch (again) {
+            // Same as above: an effort the chat won't take is dropped alone, the model stays.
+            if (!(again instanceof LaunchRefused) || again.reason !== "effort" || !input.effort) throw again;
+            return { ...(await inChat(undefined)), note: "chat" };
+          }
         } catch (again) {
           if (!(again instanceof LaunchRefused) || again.reason !== "chat") throw again;
         }
@@ -525,6 +579,16 @@ export class OrcaAdapter {
    * needs a terminal as its sender: the workspace's Ensemble terminal. A chat that is gone refuses it.
    */
   async mail(handle: string, text: string): Promise<boolean> {
+    // A chat that belongs to an Orca bot refuses an untyped message ("A bot takes --type question ..."); a question wakes it.
+    // The bot answers a question by mail to the sender, which the plugin does not read; "question" is used only because it wakes the bot.
+    const botTyped = async (send: (extra: string[]) => Promise<unknown>): Promise<void> => {
+      try {
+        await send([]);
+      } catch (error) {
+        if (!/takes --type/i.test((error as Error).message)) throw error;
+        await send(["--type", "question"]);
+      }
+    };
     const home = this.chatHome(handle);
     if (!home) return false;
     const subject = (text.replace(/^\[[^\]]*\]\s*/, "").split("\n").find((line) => line.trim()) ?? "Ensemble").trim().slice(0, 80) || "Ensemble";
@@ -532,7 +596,7 @@ export class OrcaAdapter {
     const lead = this.chatLead(handle);
     if (callerIs(lead)) {
       try {
-        await this.cliAs(lead, ["orchestration", "send", "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text], 30_000);
+        await botTyped((extra) => this.cliAs(lead, ["orchestration", "send", "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text, ...extra], 30_000));
         this.noteWorking(handle);
         return true;
       } catch {
@@ -542,7 +606,7 @@ export class OrcaAdapter {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const from = await this.sender(home);
       try {
-        await this.runCli(["orchestration", "send", "--from", from, "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text], 30_000);
+        await botTyped((extra) => this.runCli(["orchestration", "send", "--from", from, "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text, ...extra], 30_000));
         this.noteWorking(handle);
         return true;
       } catch (error) {
@@ -552,6 +616,7 @@ export class OrcaAdapter {
           continue;
         }
         if (/session|not_found|closed/i.test(code)) this.goneChats.add(handle);
+        else console.error(`[ensemble] mail to ${handle} failed (${code || "no code"}): ${(error as Error).message}`);
         return false;
       }
     }

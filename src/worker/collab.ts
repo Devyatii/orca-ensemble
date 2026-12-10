@@ -18,12 +18,12 @@ import type { ShimRequest, ShimResponse } from "../shared/ipc";
 import { parseTeam, runtimeLabel, type Team } from "../shared/team";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { resolvePiModel, surfaceOf, type Surface } from "../shared/agents";
+import { chatSessionId, isChatHandle, resolvePiModel, surfaceOf, type Surface } from "../shared/agents";
 import { LaunchRefused, type LaunchNote, type OrcaAdapter } from "./adapter";
 import { asCaller, type Caller as ShellCaller } from "./caller";
 import { detectOrchestration, Orchestra, resetOrchestrationSupport } from "./orchestra";
 import { asActor, newLaunchId, type LeadSession, type SessionRole, type Store } from "./store";
-import { claudeTranscript, claudeTurn, lastReplyFromScreen, typedAfter } from "./transcripts";
+import { claudeTranscript, claudeTurn, isOrcaMail, lastReplyFromScreen, orcaConversation, ownerWords, typedAfter, userMessagesAfter } from "./transcripts";
 
 const BOARD_LIMIT = 24_000;
 
@@ -110,15 +110,33 @@ async function leadContext(caller: { id: string; workspaceId?: string | null }):
   return { lead, workspaceId: lead.workspaceId ?? caller.workspaceId ?? "", team, file: source, override, locked, effective: effectiveMode(team.mode, override, locked), sessionRoles: team.candidates.length ? lead.roles : [] };
 }
 
-/** Whether the user confirmed the brief: Confirm in the panel, their own words in the lead's transcript or on its screen. */
-async function userConfirmed(leadId: string, pending: PendingBrief & { confirmedBy?: string; transcript?: string[] }, quote: string): Promise<boolean> {
+/** A chat's conversation as Orca keeps it, whatever agent runs the chat; null for a terminal, or when it can't be read. */
+async function chatConversation(leadId: string) {
+  return isChatHandle(leadId) ? orcaConversation((args, timeoutMs) => orca().runCli(args, timeoutMs), chatSessionId(leadId)) : null;
+}
+
+/** A chat lead's last messages when its brief is recorded: only what the user says after them can confirm it. */
+async function chatSnapshot(leadId: string): Promise<string[] | undefined> {
+  return (await chatConversation(leadId))?.filter((message) => message.role === "user").map((message) => message.text).slice(-3);
+}
+
+/**
+ * Whether the user confirmed the brief: Confirm in the panel, or their own words in the lead's Claude transcript, in its
+ * chat (any agent's, as Orca keeps it) or on its screen.
+ */
+async function userConfirmed(leadId: string, pending: PendingBrief & { confirmedBy?: string; transcript?: string[]; chat?: string[] }, quote: string): Promise<boolean> {
   if (pending.confirmedBy === "panel") return true;
   const lead = store.lead(leadId);
   const after = Date.parse(pending.at);
   const transcript = lead ? await claudeTranscript(lead.path, lead.agentSessionId) : null;
   if (transcript) {
-    const messages = transcript.filter((message) => message.role === "user").map((message) => ({ role: "user" as const, text: message.text, seq: message.at }));
+    const messages = transcript.filter((message) => message.role === "user" && !isOrcaMail(message.text)).map((message) => ({ role: "user" as const, text: ownerWords(message.text), seq: message.at }));
     if (confirmsBrief(messages, after, quote)) return true;
+  }
+  // A chat has no screen: what the user said after the messages it had when the brief was recorded.
+  if (pending.chat) {
+    const conversation = await chatConversation(leadId);
+    if (conversation && confirmsBrief(userMessagesAfter(conversation, pending.chat), 0, quote)) return true;
   }
   const screen = await orca().readTerminal(leadId, 400);
   return confirmsBrief(typedAfter(screen, pending.transcript ?? []), 0, quote);
@@ -213,6 +231,8 @@ async function reusableMember(leadId: string, spec: MemberSpec): Promise<string 
   let busy = false;
   for (const member of mine) {
     if (!(await agentAlive(member.terminalId, lead?.workspaceId ?? null))) continue;
+    // Orca can still list a closed terminal's agent for a while: ask the terminal itself before giving it work.
+    if (!isChatHandle(member.terminalId) && !(await orca().terminalAlive(member.terminalId))) continue;
     if (await isIdleAgent(member.terminalId, lead?.workspaceId ?? null)) return member.terminalId;
     busy = true;
   }
@@ -231,9 +251,14 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
     // Through sendMember, so a reused member's dispatch stops speaking for its next turn: a typed new task leaves the
     // old dispatch settled, and reading it would finish the member before it started.
     const sent = await sendMember(existing, prompt);
-    if (!sent) throw new Error(lang === "zh" ? `无法把任务交给 ${spec.name}。` : `Could not hand the task to ${spec.name}.`);
-    seenWorking.delete(existing);
-    return { agentId: existing, title: store.member(existing)?.title ?? spec.name, continued: true, surface: store.member(existing)?.surface ?? "terminal", note: null };
+    if (sent) {
+      seenWorking.delete(existing);
+      return { agentId: existing, title: store.member(existing)?.title ?? spec.name, continued: true, surface: store.member(existing)?.surface ?? "terminal", note: null };
+    }
+    // Still there: it is busy or won't take input, and says so. Gone (its terminal was closed since): a new member
+    // of the role takes the task, below.
+    if (await orca().terminalAlive(existing)) throw new Error(lang === "zh" ? `无法把任务交给 ${spec.name}：它没有接收输入（可能正在忙），请稍后再试。` : `Could not hand the task to ${spec.name}: it didn't take the input (it may be busy); try again shortly.`);
+    console.error(`[ensemble] ${existing} (${spec.name}) is gone; a new member takes the task`);
   }
   const P = promptsFor(lang);
   // Named after its role; a lead's second member of a role (a retired one's successor) gets a number.
@@ -271,6 +296,7 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
 /** What a retried launch gave up (the model, or the terminal), for the lead and the run's report. */
 function launchNoteText(agent: string, note: Exclude<LaunchNote, null>, lang: PromptLanguage): string {
   if (note === "chat") return lang === "zh" ? `${agent}：这个智能体只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent}: this agent takes a model only as a chat; it was started as one.`;
+  if (note === "effort") return lang === "zh" ? `${agent}：这个智能体不接受所指定的推理强度，改用它自己的默认强度。` : `${agent}: this agent doesn't take that effort at launch; it runs its own default effort.`;
   return lang === "zh" ? `${agent}：这个智能体不在启动时接收模型，改用它自己配置的模型。` : `${agent}: this agent doesn't take a model at launch; it runs its configured model.`;
 }
 
@@ -686,7 +712,7 @@ async function notReached(runId: string, agentId: string, dispatchedAt: string, 
   await store.mutate(runId, (current) => {
     const member = memberOf(current, agentId);
     if (!member || member.dispatchedAt !== dispatchedAt || member.state !== "working") return current;
-    if (!alive) return finishMember(current, agentId, "failed", "(the member's agent stopped or its terminal was closed)", now());
+    if (!alive) return finishMember(current, agentId, "failed", GONE_NOTE, now());
     const patch: Partial<RunMember> = {};
     if (missed.round) patch.roundOwed = current.round;
     if (missed.reminded) patch.reminders = Math.max(0, member.reminders - 1);
@@ -722,6 +748,23 @@ async function finishIfCurrent(runId: string, seen: RunMember, endedAt: number, 
   return after;
 }
 
+/** A member's result when its agent stopped or its terminal was closed before it reported. */
+const GONE_NOTE = "(the member's agent stopped or its terminal was closed)";
+
+/**
+ * What a member's ended turn left: its own report, its transcript's last message, or its screen. A member that went
+ * idle because its terminal closed did no turn: what is left on its screen (a welcome, the agent's exit summary) is no
+ * report, and the member failed.
+ */
+async function turnResult(agentId: string, text: string | null): Promise<{ gone: boolean; message: string | null }> {
+  const reported = reports.get(agentId);
+  reports.delete(agentId);
+  if (reported) return { gone: false, message: reported };
+  if (text) return { gone: false, message: text };
+  if (!(await orca().terminalAlive(agentId))) return { gone: true, message: GONE_NOTE };
+  return { gone: false, message: await lastMessage(agentId) };
+}
+
 /** Catches up members whose lifecycle events were missed, for example while the plugin reloaded. */
 async function reconcile(runId: string): Promise<void> {
   const run = store.get(runId);
@@ -749,7 +792,7 @@ async function reconcile(runId: string): Promise<void> {
         const stale = Date.now() - Date.parse(member.dispatchedAt) > 600_000;
         if (gone || stale) {
           if (!(await agentAlive(member.agentId, workspaceId))) {
-            await finishIfCurrent(runId, member, Date.now(), "failed", "(the member's agent stopped or its terminal was closed)");
+            await finishIfCurrent(runId, member, Date.now(), "failed", GONE_NOTE);
             continue;
           }
           const state = orca().stateOf(member.agentId);
@@ -774,7 +817,7 @@ async function reconcile(runId: string): Promise<void> {
       }
     }
     if (!(await agentAlive(member.agentId, workspaceId))) {
-      await finishIfCurrent(runId, member, Date.now(), "failed", "(the member's agent stopped or its terminal was closed)");
+      await finishIfCurrent(runId, member, Date.now(), "failed", GONE_NOTE);
       continue;
     }
     const state = orca().stateOf(member.agentId);
@@ -784,9 +827,8 @@ async function reconcile(runId: string): Promise<void> {
       // Its turn ended, or it has been idle for long enough that it never will.
       const turn = await memberTurnEnded(member.agentId, member);
       if (turn.ended || Date.now() - Date.parse(member.dispatchedAt) > 600_000) {
-        const message = reports.get(member.agentId) ?? turn.text ?? (await lastMessage(member.agentId));
-        reports.delete(member.agentId);
-        await finishIfCurrent(runId, member, Date.now(), "completed", message);
+        const result = await turnResult(member.agentId, turn.text);
+        await finishIfCurrent(runId, member, Date.now(), result.gone ? "failed" : "completed", result.message);
       }
     } else if (member.state === "attention") {
       await store.mutate(runId, (current) => (memberOf(current, member.agentId)?.state === "attention" ? updateMember(current, member.agentId, { state: "working" }, now()) : current));
@@ -842,9 +884,8 @@ export async function onAgentStatus(payload: { terminalId?: string; state: strin
       } else {
         const turn = await memberTurnEnded(terminalId, member);
         if (turn.ended) {
-          const message = reports.get(terminalId) ?? turn.text ?? (await lastMessage(terminalId));
-          reports.delete(terminalId);
-          await finishIfCurrent(run.id, member, Date.now(), outcomeOf(null, payload.mainAgent), message);
+          const result = await turnResult(terminalId, turn.text);
+          await finishIfCurrent(run.id, member, Date.now(), result.gone ? "failed" : outcomeOf(null, payload.mainAgent), result.message);
           await advance(run.id);
         }
       }
@@ -1387,8 +1428,9 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       if (check.errors.length) return fail(`${tr("The task plan has problems:", "任务计划有问题：")}\n${check.errors.map((error) => `- ${error}`).join("\n")}`);
       // Only what the user says after this point can confirm the brief.
       const tail = await orca().readTerminal(agent.id, 400);
+      const chat = await chatSnapshot(agent.id);
       const recorded = { title: brief.title.trim(), goal: brief.goal.trim(), requirements: brief.requirements, acceptance: brief.acceptance, constraints: brief.constraints, outOfScope: brief.outOfScope };
-      const pending: PendingBrief & { transcript?: string[] } = { brief: recorded, roles: specs.map((spec) => spec.name), rounds: rounds ?? DEFAULT_TEAM_ROUNDS, reason: reason?.trim() ?? "", tasks: plan, planApproval: planApproval === true, seq: 0, at: now(), transcript: tail };
+      const pending: PendingBrief & { transcript?: string[]; chat?: string[] } = { brief: recorded, roles: specs.map((spec) => spec.name), rounds: rounds ?? DEFAULT_TEAM_ROUNDS, reason: reason?.trim() ?? "", tasks: plan, planApproval: planApproval === true, seq: 0, at: now(), transcript: tail, ...(chat ? { chat } : {}) };
       if (resolved.formed.length) await store.setSessionRoles(agent.id, resolved.ctx.sessionRoles);
       await store.setPendingBrief(agent.id, pending);
       return ok([
