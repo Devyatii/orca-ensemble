@@ -12,7 +12,7 @@ interface OrcaFrame {
   document?: {
     get(): Promise<{ version: number; readOnly: boolean; content: { kind: "text"; text: string } }>;
     onDidChange(handler: (doc: { version: number; readOnly: boolean; content: { kind: "text"; text: string } }) => void): { dispose(): void };
-    session?<T>(options: { decode?: (content: { kind: "text"; text: string }) => T; encode?: (value: T) => { kind: "text"; text: string }; merge?: (base: T, outside: T, mine: T) => T; debounceMs?: number }): Promise<{ value: T; readOnly: boolean; change(value: T): void; flush(): Promise<void>; onReplace(handler: (value: T) => void): { dispose(): void } }>;
+    session?<T>(options: { decode?: (content: { kind: "text"; text: string }) => T; encode?: (value: T) => { kind: "text"; text: string }; merge?: (base: T, outside: T, mine: T) => T; debounceMs?: number }): Promise<{ value: T; readOnly: boolean; change(value: T): void; flush(): Promise<void>; onReplace(handler: (value: T) => void): { dispose(): void }; dispose?(): void }>;
     applyEdit(edit: { baseVersion: number; content: { kind: "text"; text: string } }): Promise<unknown>;
   };
 }

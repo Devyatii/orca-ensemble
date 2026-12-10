@@ -342,8 +342,12 @@ export function Editor({ session, variant = "file", onBack }: { session: DocSess
     return () => subscription.dispose();
   }, [session, reset, push]);
 
+  // Dispose the session (and any native editor.flush subscription) when closing or switching sessions.
+  useEffect(() => () => session.dispose?.(), [session]);
+
   // Saves now: flushes the file (or the preset), the same save Orca runs on ⌘S.
   const save = useCallback(() => {
+    if (session.readOnly) return;
     void session.flush().then(
       () => push({ text: t(isPreset ? "editor.presetUpdated" : "editor.saved"), tone: "ok" }),
       (reason: unknown) => push({ text: t(isPreset ? "editor.presetUpdateFailed" : "editor.saveFailed", { error: String((reason as Error)?.message ?? reason) }), tone: "bad" }),
