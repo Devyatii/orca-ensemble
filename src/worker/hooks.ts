@@ -273,6 +273,33 @@ async function seedWithBudget(
   }
 }
 
+const launchAttempts = new Map<string, { model?: string; effort?: string }>();
+const hookHandledLaunches = new Map<string, number>();
+
+/** Records the model and effort of the current launch attempt so retries do not reuse refused settings. */
+export function setLaunchAttempt(launchId: string, attempt: { model?: string; effort?: string }): void {
+  launchAttempts.set(launchId, attempt);
+}
+
+/** Clears the in-flight launch attempt parameters once `launchCli` finishes. */
+export function clearLaunchAttempt(launchId: string): void {
+  launchAttempts.delete(launchId);
+}
+
+function markHookHandled(launchId: string): void {
+  const cutoff = Date.now() - 5 * 60_000;
+  for (const [id, at] of hookHandledLaunches) if (at < cutoff) hookHandledLaunches.delete(id);
+  hookHandledLaunches.set(launchId, Date.now());
+}
+
+/** Returns whether `onAgentLaunch` handled `launchId`, clearing the record. */
+export function takeHookHandled(launchId: string | null | undefined): boolean {
+  if (!launchId) return false;
+  const had = hookHandledLaunches.has(launchId);
+  hookHandledLaunches.delete(launchId);
+  return had;
+}
+
 /** Rewrites an agent launch; returns the changed event, or null to leave it as it is. */
 export async function onAgentLaunch(deps: HookDeps, event: { agent: string; workspaceId: string | null; terminalId?: string; command: string; env: Record<string, string> }): Promise<typeof event> {
   const os = deps.platform ?? process.platform;
@@ -299,13 +326,19 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   let selectedEffort: string | undefined;
   let submittedOpenCodePrompt = false;
   if (marker) {
-    const launch = deps.store.takeLaunch(marker[1]!);
-    prompt = word.replace(LAUNCH_MARKER, "");
-    // Orca passes most agents their model; for one whose CLI flags are known (pi), the model goes on its command line
-    // here when a launch couldn't take it there.
-    cliArgs = cliModelArgs(event.agent, launch?.model, launch?.effort) ?? [];
-    selectedModel = launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
-    selectedEffort = launch?.effort ?? launch?.lead?.team.lead.effort ?? launch?.member?.effort;
+    const launchId = marker[1]!;
+    markHookHandled(launchId);
+    const launch = deps.store.takeLaunch(launchId);
+    const inlinePrompt = word.replace(LAUNCH_MARKER, "");
+    prompt = inlinePrompt || launch?.prompt || "";
+    const attempt = launchAttempts.get(launchId);
+    const model = attempt ? attempt.model : launch?.model;
+    const effort = attempt ? attempt.effort : launch?.effort;
+    // Orca passes most agents their model; when a launch couldn't pass them (pi, or a fallback for claude/codex),
+    // add the CLI's own flags from the current attempt unless Orca already put them on the command line.
+    cliArgs = cliModelArgs(event.agent, model, effort, words) ?? [];
+    selectedModel = model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
+    selectedEffort = effort ?? launch?.lead?.team.lead.effort ?? launch?.member?.effort;
     member = launch?.kind === "member";
     if (launch) {
       systemPrompt = launch.systemPrompt;

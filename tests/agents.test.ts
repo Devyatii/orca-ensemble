@@ -31,10 +31,14 @@ describe("where an agent runs", () => {
     expect(callerHandle({})).toBeNull();
   });
 
-  it("adds pi's own model flags when Orca can't pass the model", () => {
+  it("adds known CLI model flags when Orca couldn't pass them, without duplicating existing ones", () => {
     expect(cliModelArgs("pi", "fluxcode/deepseek-v4.1-flash", "high")).toEqual(["--model", "fluxcode/deepseek-v4.1-flash", "--thinking", "high"]);
     expect(cliModelArgs("pi", "fluxcode/deepseek-v4.1-flash", undefined)).toEqual(["--model", "fluxcode/deepseek-v4.1-flash"]);
-    expect(cliModelArgs("claude", "haiku", "low")).toBeNull();
+    expect(cliModelArgs("claude", "haiku", "low")).toEqual(["--model", "haiku", "--effort", "low"]);
+    expect(cliModelArgs("claude", "haiku", "low", ["claude", "--model", "haiku"])).toEqual(["--effort", "low"]);
+    expect(cliModelArgs("claude", "haiku", "low", ["claude", "-m", "haiku", "--effort=low"])).toBeNull();
+    expect(cliModelArgs("codex", "gpt-5.4", "high")).toEqual(["--model", "gpt-5.4"]);
+    expect(cliModelArgs("zcode", "glm-5.4", "low")).toBeNull();
     expect(cliModelArgs("pi", undefined, "low")).toBeNull();
   });
 });
