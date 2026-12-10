@@ -676,6 +676,14 @@ describe("the launch hook", () => {
     expect(event.env.AGENT_TEAM_SOCKET).toBe("/tmp/s.sock");
   });
 
+  it("names agent-team's folder for Orca's shell wrapper to restore after a login profile rebuilds PATH", async () => {
+    const bin = join("/plugins/agent-team", "bin");
+    const plain = await onAgentLaunch(deps(), { agent: "codex", workspaceId: "p::/repo", terminalId: "t1", command: "codex", env: {} });
+    expect(plain.env.ORCA_AGENT_TEAMS_SHIM_DIR).toBe(bin);
+    const shared = await onAgentLaunch(deps(), { agent: "claude", workspaceId: "p::/repo", terminalId: "t1", command: "claude", env: { ORCA_AGENT_TEAMS_SHIM_DIR: "/orca/shims" } });
+    expect(shared.env.ORCA_AGENT_TEAMS_SHIM_DIR).toBe(`${bin}:/orca/shims`);
+  });
+
   it("ties a launch to its terminal, drops the marker, and gives Claude its standing instructions", async () => {
     await store.addLaunch({ id: "L0000ABCD", kind: "member", prompt: "the task", systemPrompt: "You are writer", member: { leadTerminalId: "lead1", role: "writer", agent: "claude", model: "haiku", title: "writer#1" }, createdAt: new Date().toISOString() });
     const event = await onAgentLaunch(deps(), { agent: "claude", workspaceId: "p::/repo", terminalId: "t9", command: `claude '--model' 'haiku' '[ensemble:L0000ABCD]\nthe task'`, env: {} });
