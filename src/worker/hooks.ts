@@ -297,6 +297,7 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   let member = false;
   let selectedModel: string | undefined;
   let selectedEffort: string | undefined;
+  let submittedOpenCodePrompt = false;
   if (marker) {
     const launch = deps.store.takeLaunch(marker[1]!);
     prompt = word.replace(LAUNCH_MARKER, "");
@@ -350,6 +351,8 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     if (seeded.sessionId) {
       // An attached OpenCode 2 session treats --prompt as a draft. Keep it only if the API did not queue the turn.
       if (seeded.submitted) {
+        // The API queued the turn on the background server. Attach the TUI to that same server.
+        submittedOpenCodePrompt = true;
         const rewrittenPromptIndex = promptIndex + cliArgs.length;
         next.splice(promptFlag ? rewrittenPromptIndex - 1 : rewrittenPromptIndex, promptFlag ? 2 : 1);
       }
@@ -372,6 +375,7 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     }
     next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
   }
+  if (submittedOpenCodePrompt) next = next.filter((token) => token.value !== "--standalone");
   return { ...event, env, command: next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ") };
 }
 

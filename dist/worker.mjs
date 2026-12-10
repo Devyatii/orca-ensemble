@@ -8304,6 +8304,7 @@ async function onAgentLaunch(deps, event) {
   let member = false;
   let selectedModel;
   let selectedEffort;
+  let submittedOpenCodePrompt = false;
   if (marker) {
     const launch = deps.store.takeLaunch(marker[1]);
     prompt = word.replace(LAUNCH_MARKER, "");
@@ -8352,6 +8353,7 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
     const seeded = await seedWithBudget(seed, { executable: words[0], cwd: workspaceParts(event.workspaceId).path, env, prompt, model: selectedModel, effort: selectedEffort });
     if (seeded.sessionId) {
       if (seeded.submitted) {
+        submittedOpenCodePrompt = true;
         const rewrittenPromptIndex = promptIndex + cliArgs.length;
         next.splice(promptFlag ? rewrittenPromptIndex - 1 : rewrittenPromptIndex, promptFlag ? 2 : 1);
       }
@@ -8371,6 +8373,7 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
     }
     next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
   }
+  if (submittedOpenCodePrompt) next = next.filter((token) => token.value !== "--standalone");
   return { ...event, env, command: next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ") };
 }
 async function onAgentPrompt(deps, event, lookup) {

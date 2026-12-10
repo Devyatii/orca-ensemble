@@ -882,7 +882,7 @@ describe("OpenCode 2 launch hook", () => {
     const seedOpenCodeSession = vi.fn(async () => ({ sessionId: "ses_oc2", submitted: true }));
     await store.addLaunch({ id: "L0000AC01", kind: "member", prompt: "the task", systemPrompt: "", model: "protei/Qwen", effort: "high", createdAt: new Date().toISOString() });
     const event = await onAgentLaunch({ ...deps(), platform: "darwin", seedOpenCodeSession }, {
-      agent: "opencode2", workspaceId: "p::/repo", terminalId: "t_oc2", command: `opencode2 --prompt ${shellQuote("[ensemble:L0000AC01]\nthe task")}`, env: {},
+      agent: "opencode2", workspaceId: "p::/repo", terminalId: "t_oc2", command: `opencode2 --standalone --prompt ${shellQuote("[ensemble:L0000AC01]\nthe task")}`, env: {},
     });
     expect(seedOpenCodeSession).toHaveBeenCalledWith(expect.objectContaining({ executable: "opencode2", cwd: "/repo", model: "protei/Qwen", effort: "high", prompt: "the task", timeoutMs: OPENCODE_HOOK_BUDGET_MS }));
     expect(OPENCODE_HOOK_BUDGET_MS).toBeLessThan(2_000);
