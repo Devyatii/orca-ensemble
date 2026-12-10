@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runOrca } from "../src/cli/orca-cli";
-import { cliBeside, cliCommand, cliFromEnv, cliOnPath, listModelsCommand, OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
+import { cliBeside, cliCommand, cliFromEnv, cliMissing, cliOnPath, listModelsCommand, OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { createApi } from "../src/worker/api";
 import { onAgentLaunch, onAgentPrompt, type HookDeps } from "../src/worker/hooks";
 import { listenRetrying } from "../src/worker/listen";
@@ -63,6 +63,20 @@ describe("finding Orca's CLI", () => {
     rmSync(script);
     ship("resources", "bin", "orca.exe");
     expect(cliBeside(join(install(), "orca"), "linux")).toBeNull();
+  });
+
+  it("takes the orca-ide launcher a Linux package ships, which Orca's own shim runs, only beside Orca on Linux", () => {
+    const launcher = ship("resources", "bin", "orca-ide");
+    expect(cliBeside(join(install(), "orca"), "linux")).toBe(launcher);
+    expect(cliBeside(join(install(), "orca"), "darwin")).toBeNull();
+    expect(cliBeside(join(install(), "app", "orca"), "linux")).toBeNull();
+    const script = ship("resources", "bin", "orca");
+    expect(cliBeside(join(install(), "orca"), "linux")).toBe(script);
+  });
+
+  it("says on Linux how to put Orca's shim on PATH when no CLI is found", () => {
+    expect(cliMissing("linux")).toContain("linux-orca-cli-shim/orca ~/.local/bin/orca");
+    expect(cliMissing("darwin")).not.toContain("linux-orca-cli-shim");
   });
 
   it("names the launcher by platform", () => {
@@ -336,6 +350,7 @@ describe("the launch hook on Windows", () => {
     const event = await onAgentLaunch(deps(), { agent: "codex", workspaceId: "p::C:\\repo", terminalId: "t1", command: "codex", env: {} });
     expect(event.env.PATH?.startsWith("C:\\plugins\\ensemble\\bin;")).toBe(true);
     expect(event.env.AGENT_TEAM_SOCKET).toBe("\\\\.\\pipe\\orca-ensemble-x");
+    expect(event.env.ORCA_AGENT_TEAMS_SHIM_DIR).toBeUndefined();
   });
 
   it("keeps one path key, whatever its case, and what an earlier hook put on it", async () => {

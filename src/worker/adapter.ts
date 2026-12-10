@@ -90,10 +90,13 @@ function defaultProfile(): string {
   return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "orca");
 }
 
+/** Linux's name for the launcher in Orca's resources/bin, which the shim in Orca's profile folder runs. */
+const LINUX_LAUNCHER = "orca-ide";
+
 /**
  * The `orca` CLI Orca ships beside the worker's executable (macOS: Contents/Resources/bin/orca; Windows:
- * resources\bin\orca.exe beside Orca.exe). On Windows only there: the folders above an install in C:\Program Files
- * include C:\, where any signed-in user can create one.
+ * resources\bin\orca.exe beside Orca.exe; a Linux package: resources/bin/orca-ide). On Windows only there: the
+ * folders above an install in C:\Program Files include C:\, where any signed-in user can create one.
  */
 export function cliBeside(execPath: string, os: NodeJS.Platform = platform()): string | null {
   const name = orcaCliName(os);
@@ -110,7 +113,19 @@ export function cliBeside(execPath: string, os: NodeJS.Platform = platform()): s
   for (let dir = dirname(execPath), depth = 0; depth < 5; dir = dirname(dir), depth += 1) {
     for (const candidate of [join(dir, "resources", "bin", name), join(dir, "bin", name)]) if (existsSync(candidate)) return candidate;
   }
+  // A Linux package (deb, rpm) has no `orca` beside it, only the launcher its shim runs, beside Orca's executable.
+  if (os === "linux") {
+    const launcher = join(dirname(execPath), "resources", "bin", LINUX_LAUNCHER);
+    if (existsSync(launcher)) return launcher;
+  }
   return null;
+}
+
+/** Why there is no CLI, and on Linux what makes one findable: the shim Orca keeps in its profile folder, on PATH. */
+export function cliMissing(os: NodeJS.Platform = platform()): string {
+  const base = "The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH.";
+  if (os !== "linux") return base;
+  return `${base} Link Orca's own shim into a folder on PATH, then restart the plugin: ln -sfn ~/.config/orca/linux-orca-cli-shim/orca ~/.local/bin/orca && orca plugin restart duegin.ensemble`;
 }
 
 /**
@@ -224,7 +239,7 @@ export class OrcaAdapter {
   /** Runs `orca <args> --json` against the plugin's Orca; resolves with its `result`. */
   runCli<T = any>(args: string[], timeoutMs = 60_000): Promise<T> {
     const cli = this.cli;
-    if (!cli) return Promise.reject(new Error("The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH."));
+    if (!cli) return Promise.reject(new Error(cliMissing()));
     const run = cliCommand(cli, [...args, "--json"], this.profilePath);
     return new Promise((resolve, reject) => {
       try {
@@ -253,7 +268,7 @@ export class OrcaAdapter {
    */
   rawCli(args: string[], timeoutMs = 60_000): Promise<string> {
     const cli = this.cli;
-    if (!cli) return Promise.reject(new Error("The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH."));
+    if (!cli) return Promise.reject(new Error(cliMissing()));
     const run = cliCommand(cli, args, this.profilePath);
     return new Promise((resolve, reject) => {
       execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(String(stdout))));
