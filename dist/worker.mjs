@@ -8199,7 +8199,7 @@ function takeHookLaunchNote(launchId) {
 }
 async function defaultSeedOpenCodeSession(input) {
   const deadline = Date.now() + Math.max(200, input.timeoutMs ?? OPENCODE_HOOK_BUDGET_MS);
-  const remaining = () => Math.max(100, deadline - Date.now());
+  const remaining = () => Math.max(100, deadline - Date.now() - 75);
   const baseOptions = { cwd: input.cwd ?? void 0, env: { ...process.env, ...input.env } };
   const api = async (method, path, data) => {
     const args = ["api", method, path, ...data ? ["--data", JSON.stringify(data)] : []];
@@ -8241,13 +8241,22 @@ async function defaultSeedOpenCodeSession(input) {
       const sessionId = created?.data?.id ?? created?.id;
       return typeof sessionId === "string" && sessionId ? sessionId : null;
     };
+    const submit = async (sessionId) => {
+      if (!input.prompt || remaining() < 250) return false;
+      try {
+        await api("POST", `/api/session/${encodeURIComponent(sessionId)}/prompt`, { text: input.prompt });
+        return true;
+      } catch {
+        return false;
+      }
+    };
     try {
       const sessionId = await postSession(variant);
-      return sessionId ? { sessionId, ...note ? { note } : {} } : { sessionId: null, note: "model", error: "session response had no id" };
+      return sessionId ? { sessionId, submitted: await submit(sessionId), ...note ? { note } : {} } : { sessionId: null, note: "model", error: "session response had no id" };
     } catch (error2) {
       if (!note && !rawVariant && input.effort && remaining() >= 400) {
         const sessionId = await postSession(void 0).catch(() => null);
-        if (sessionId) return { sessionId, note: "effort", error: `effort "${input.effort}" rejected: ${error2 instanceof Error ? error2.message : String(error2)}` };
+        if (sessionId) return { sessionId, submitted: await submit(sessionId), note: "effort", error: `effort "${input.effort}" rejected: ${error2 instanceof Error ? error2.message : String(error2)}` };
       }
       return { sessionId: null, note: "model", error: error2 instanceof Error ? error2.message : String(error2) };
     }
@@ -8266,7 +8275,7 @@ async function seedWithBudget(seed, input) {
     ]);
     if (typeof raw === "string") return raw ? { sessionId: raw, note: null } : { sessionId: null, note: "model" };
     if (!raw) return { sessionId: null, note: "model" };
-    return { sessionId: raw.sessionId || null, note: raw.sessionId ? raw.note ?? null : raw.note ?? "model", ...raw.error ? { error: raw.error } : {} };
+    return { sessionId: raw.sessionId || null, submitted: raw.submitted, note: raw.sessionId ? raw.note ?? null : raw.note ?? "model", ...raw.error ? { error: raw.error } : {} };
   } catch (error2) {
     return { sessionId: null, note: "model", error: error2 instanceof Error ? error2.message : String(error2) };
   } finally {
@@ -8340,8 +8349,12 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
   }
   if (os !== "win32" && (event.agent === "opencode2" || event.agent === "opencode") && (marker || systemPrompt) && /^opencode2?$/.test(posix2.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
     const seed = deps.seedOpenCodeSession ?? defaultSeedOpenCodeSession;
-    const seeded = await seedWithBudget(seed, { executable: words[0], cwd: workspaceParts(event.workspaceId).path, env, model: selectedModel, effort: selectedEffort });
+    const seeded = await seedWithBudget(seed, { executable: words[0], cwd: workspaceParts(event.workspaceId).path, env, prompt, model: selectedModel, effort: selectedEffort });
     if (seeded.sessionId) {
+      if (seeded.submitted) {
+        const rewrittenPromptIndex = promptIndex + cliArgs.length;
+        next.splice(promptFlag ? rewrittenPromptIndex - 1 : rewrittenPromptIndex, promptFlag ? 2 : 1);
+      }
       next.splice(optionsEnd, 0, ...added("--session", seeded.sessionId));
       at += 2;
     }

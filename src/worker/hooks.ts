@@ -78,7 +78,7 @@ export function parseDirective(prompt: string): { name: string; mode: TeamMode |
   return { name: words.join(" "), mode, request: prompt.slice(match[0].length).trim() };
 }
 
-export type OpenCodeSeedResult = string | { sessionId: string | null; note?: LaunchNote; error?: string } | null;
+export type OpenCodeSeedResult = string | { sessionId: string | null; submitted?: boolean; note?: LaunchNote; error?: string } | null;
 
 export interface HookDeps {
   orca: OrcaWorker;
@@ -91,7 +91,7 @@ export interface HookDeps {
   /** The platform the worker and its agents run on; the worker's own unless a test sets it. */
   platform?: NodeJS.Platform;
   /** Seeds an OpenCode 2 session within the launch hook's budget; returns the session id (or details), or null to continue without it. */
-  seedOpenCodeSession?: (input: { executable: string; cwd: string | null; env: Record<string, string>; model?: string; effort?: string; timeoutMs?: number }) => Promise<OpenCodeSeedResult>;
+  seedOpenCodeSession?: (input: { executable: string; cwd: string | null; env: Record<string, string>; prompt: string; model?: string; effort?: string; timeoutMs?: number }) => Promise<OpenCodeSeedResult>;
 }
 
 /** A workspace id from a hook (`<projectId>::<path>`) as its parts. */
@@ -183,9 +183,9 @@ export function takeHookLaunchNote(launchId: string | null | undefined): LaunchN
   return entry.note;
 }
 
-async function defaultSeedOpenCodeSession(input: { executable: string; cwd: string | null; env: Record<string, string>; model?: string; effort?: string; timeoutMs?: number }): Promise<{ sessionId: string | null; note?: LaunchNote; error?: string }> {
+async function defaultSeedOpenCodeSession(input: { executable: string; cwd: string | null; env: Record<string, string>; prompt: string; model?: string; effort?: string; timeoutMs?: number }): Promise<{ sessionId: string | null; submitted?: boolean; note?: LaunchNote; error?: string }> {
   const deadline = Date.now() + Math.max(200, input.timeoutMs ?? OPENCODE_HOOK_BUDGET_MS);
-  const remaining = () => Math.max(100, deadline - Date.now());
+  const remaining = () => Math.max(100, deadline - Date.now() - 75);
   const baseOptions = { cwd: input.cwd ?? undefined, env: { ...process.env, ...input.env } };
   const api = async (method: string, path: string, data?: object): Promise<unknown> => {
     const args = ["api", method, path, ...(data ? ["--data", JSON.stringify(data)] : [])];
@@ -227,13 +227,22 @@ async function defaultSeedOpenCodeSession(input: { executable: string; cwd: stri
       const sessionId = created?.data?.id ?? created?.id;
       return typeof sessionId === "string" && sessionId ? sessionId : null;
     };
+    const submit = async (sessionId: string): Promise<boolean> => {
+      if (!input.prompt || remaining() < 250) return false;
+      try {
+        await api("POST", `/api/session/${encodeURIComponent(sessionId)}/prompt`, { text: input.prompt });
+        return true;
+      } catch {
+        return false;
+      }
+    };
     try {
       const sessionId = await postSession(variant);
-      return sessionId ? { sessionId, ...(note ? { note } : {}) } : { sessionId: null, note: "model", error: "session response had no id" };
+      return sessionId ? { sessionId, submitted: await submit(sessionId), ...(note ? { note } : {}) } : { sessionId: null, note: "model", error: "session response had no id" };
     } catch (error) {
       if (!note && !rawVariant && input.effort && remaining() >= 400) {
         const sessionId = await postSession(undefined).catch(() => null);
-        if (sessionId) return { sessionId, note: "effort", error: `effort "${input.effort}" rejected: ${error instanceof Error ? error.message : String(error)}` };
+        if (sessionId) return { sessionId, submitted: await submit(sessionId), note: "effort", error: `effort "${input.effort}" rejected: ${error instanceof Error ? error.message : String(error)}` };
       }
       return { sessionId: null, note: "model", error: error instanceof Error ? error.message : String(error) };
     }
@@ -244,8 +253,8 @@ async function defaultSeedOpenCodeSession(input: { executable: string; cwd: stri
 
 async function seedWithBudget(
   seed: NonNullable<HookDeps["seedOpenCodeSession"]>,
-  input: { executable: string; cwd: string | null; env: Record<string, string>; model?: string; effort?: string },
-): Promise<{ sessionId: string | null; note: LaunchNote; error?: string }> {
+  input: { executable: string; cwd: string | null; env: Record<string, string>; prompt: string; model?: string; effort?: string },
+): Promise<{ sessionId: string | null; submitted?: boolean; note: LaunchNote; error?: string }> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     const raw = await Promise.race([
@@ -256,7 +265,7 @@ async function seedWithBudget(
     ]);
     if (typeof raw === "string") return raw ? { sessionId: raw, note: null } : { sessionId: null, note: "model" };
     if (!raw) return { sessionId: null, note: "model" };
-    return { sessionId: raw.sessionId || null, note: raw.sessionId ? (raw.note ?? null) : (raw.note ?? "model"), ...(raw.error ? { error: raw.error } : {}) };
+    return { sessionId: raw.sessionId || null, submitted: raw.submitted, note: raw.sessionId ? (raw.note ?? null) : (raw.note ?? "model"), ...(raw.error ? { error: raw.error } : {}) };
   } catch (error) {
     return { sessionId: null, note: "model", error: error instanceof Error ? error.message : String(error) };
   } finally {
@@ -337,8 +346,13 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   }
   if (os !== "win32" && (event.agent === "opencode2" || event.agent === "opencode") && (marker || systemPrompt) && /^opencode2?$/.test(posix.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
     const seed = deps.seedOpenCodeSession ?? defaultSeedOpenCodeSession;
-    const seeded = await seedWithBudget(seed, { executable: words[0]!, cwd: workspaceParts(event.workspaceId).path, env, model: selectedModel, effort: selectedEffort });
+    const seeded = await seedWithBudget(seed, { executable: words[0]!, cwd: workspaceParts(event.workspaceId).path, env, prompt, model: selectedModel, effort: selectedEffort });
     if (seeded.sessionId) {
+      // An attached OpenCode 2 session treats --prompt as a draft. Keep it only if the API did not queue the turn.
+      if (seeded.submitted) {
+        const rewrittenPromptIndex = promptIndex + cliArgs.length;
+        next.splice(promptFlag ? rewrittenPromptIndex - 1 : rewrittenPromptIndex, promptFlag ? 2 : 1);
+      }
       next.splice(optionsEnd, 0, ...added("--session", seeded.sessionId));
       at += 2;
     }

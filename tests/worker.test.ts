@@ -879,14 +879,14 @@ describe("OpenCode 2 launch hook", () => {
   const deps = (): HookDeps => ({ orca: worker, store, pluginRoot: "/plugins/agent-team", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" });
 
   it("keeps --auto and --session before --prompt and seeds within the 2s hook budget", async () => {
-    const seedOpenCodeSession = vi.fn(async () => "ses_oc2");
-    await store.addLaunch({ id: "L0000AC01", kind: "member", prompt: "the task", systemPrompt: "", model: "protei/qwen", effort: "high", createdAt: new Date().toISOString() });
+    const seedOpenCodeSession = vi.fn(async () => ({ sessionId: "ses_oc2", submitted: true }));
+    await store.addLaunch({ id: "L0000AC01", kind: "member", prompt: "the task", systemPrompt: "", model: "protei/Qwen", effort: "high", createdAt: new Date().toISOString() });
     const event = await onAgentLaunch({ ...deps(), platform: "darwin", seedOpenCodeSession }, {
       agent: "opencode2", workspaceId: "p::/repo", terminalId: "t_oc2", command: `opencode2 --prompt ${shellQuote("[ensemble:L0000AC01]\nthe task")}`, env: {},
     });
-    expect(seedOpenCodeSession).toHaveBeenCalledWith(expect.objectContaining({ executable: "opencode2", cwd: "/repo", model: "protei/qwen", effort: "high", timeoutMs: OPENCODE_HOOK_BUDGET_MS }));
+    expect(seedOpenCodeSession).toHaveBeenCalledWith(expect.objectContaining({ executable: "opencode2", cwd: "/repo", model: "protei/Qwen", effort: "high", prompt: "the task", timeoutMs: OPENCODE_HOOK_BUDGET_MS }));
     expect(OPENCODE_HOOK_BUDGET_MS).toBeLessThan(2_000);
-    expect(shellWords(event.command)).toEqual(["opencode2", "--session", "ses_oc2", "--auto", "--prompt", "the task"]);
+    expect(shellWords(event.command)).toEqual(["opencode2", "--session", "ses_oc2", "--auto"]);
     expect(takeHookLaunchNote("L0000AC01")).toBeNull();
   });
 
