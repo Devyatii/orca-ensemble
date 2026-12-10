@@ -206,6 +206,35 @@ describe("delegation through agent-team", () => {
     expect(flow).toEqual(expect.arrayContaining(["split:split", "split:assign", "contexts:start", "reports:report", "reports:collect"]));
   });
 
+  it("starts a new member for a role whose member's terminal was closed, though Orca still lists its agent", async () => {
+    await store.setLead(lead("delegation"));
+    await shim("lead1", "delegate", { tasks: [{ role: "writer", task: "Write notes/a.txt" }], title: "Docs" });
+    const writer = fake.launched[0]!.terminalId;
+    await shim(writer, "report", { result: "Wrote notes/a.txt" });
+    // The user closed its terminal; Orca's agent row for it is still fresh and idle.
+    fake.idle(writer);
+    fake.gone.add(writer);
+    const again = await shim("lead1", "delegate", { tasks: [{ role: "writer", task: "Write notes/b.txt" }] });
+    expect(again.isError).toBe(false);
+    expect(fake.launched.map((entry) => entry.terminalId)).toEqual([writer, "term_m2"]);
+    expect(fake.sent.filter((entry) => entry.terminalId === writer)).toEqual([]);
+  });
+
+  it("fails a member whose terminal closed before it reported, instead of taking its screen as the report", async () => {
+    await store.setLead(lead("delegation"));
+    await shim("lead1", "delegate", { tasks: [{ role: "checker", task: "Write checks/a.check" }], title: "Checks" });
+    const checker = fake.launched[0]!.terminalId;
+    const runId = store.leadRun("lead1", false)!.id;
+    await onAgentStatus({ terminalId: checker, state: "working" });
+    await store.mutate(runId, (current) => updateMember(current, checker, { dispatchedAt: new Date(Date.now() - 60_000).toISOString() }, new Date().toISOString()));
+    fake.gone.add(checker);
+    fake.idle(checker);
+    await onAgentStatus({ terminalId: checker, state: "done" });
+    const member = store.get(runId)!.members.find((entry) => entry.agentId === checker)!;
+    expect(member.state).toBe("failed");
+    expect(member.result).toContain("terminal was closed");
+  });
+
   it("starts a member whose team asks for a chat as a chat, without the launch marker", async () => {
     const chatted = checkTeam({
       version: 1,

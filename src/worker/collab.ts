@@ -231,6 +231,8 @@ async function reusableMember(leadId: string, spec: MemberSpec): Promise<string 
   let busy = false;
   for (const member of mine) {
     if (!(await agentAlive(member.terminalId, lead?.workspaceId ?? null))) continue;
+    // Orca can still list a closed terminal's agent for a while: ask the terminal itself before giving it work.
+    if (!isChatHandle(member.terminalId) && !(await orca().terminalAlive(member.terminalId))) continue;
     if (await isIdleAgent(member.terminalId, lead?.workspaceId ?? null)) return member.terminalId;
     busy = true;
   }
@@ -249,9 +251,14 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
     // Through sendMember, so a reused member's dispatch stops speaking for its next turn: a typed new task leaves the
     // old dispatch settled, and reading it would finish the member before it started.
     const sent = await sendMember(existing, prompt);
-    if (!sent) throw new Error(lang === "zh" ? `无法把任务交给 ${spec.name}。` : `Could not hand the task to ${spec.name}.`);
-    seenWorking.delete(existing);
-    return { agentId: existing, title: store.member(existing)?.title ?? spec.name, continued: true, surface: store.member(existing)?.surface ?? "terminal", note: null };
+    if (sent) {
+      seenWorking.delete(existing);
+      return { agentId: existing, title: store.member(existing)?.title ?? spec.name, continued: true, surface: store.member(existing)?.surface ?? "terminal", note: null };
+    }
+    // Still there: it is busy or won't take input, and says so. Gone (its terminal was closed since): a new member
+    // of the role takes the task, below.
+    if (await orca().terminalAlive(existing)) throw new Error(lang === "zh" ? `无法把任务交给 ${spec.name}：它没有接收输入（可能正在忙），请稍后再试。` : `Could not hand the task to ${spec.name}: it didn't take the input (it may be busy); try again shortly.`);
+    console.error(`[ensemble] ${existing} (${spec.name}) is gone; a new member takes the task`);
   }
   const P = promptsFor(lang);
   // Named after its role; a lead's second member of a role (a retired one's successor) gets a number.
@@ -705,7 +712,7 @@ async function notReached(runId: string, agentId: string, dispatchedAt: string, 
   await store.mutate(runId, (current) => {
     const member = memberOf(current, agentId);
     if (!member || member.dispatchedAt !== dispatchedAt || member.state !== "working") return current;
-    if (!alive) return finishMember(current, agentId, "failed", "(the member's agent stopped or its terminal was closed)", now());
+    if (!alive) return finishMember(current, agentId, "failed", GONE_NOTE, now());
     const patch: Partial<RunMember> = {};
     if (missed.round) patch.roundOwed = current.round;
     if (missed.reminded) patch.reminders = Math.max(0, member.reminders - 1);
@@ -741,6 +748,23 @@ async function finishIfCurrent(runId: string, seen: RunMember, endedAt: number, 
   return after;
 }
 
+/** A member's result when its agent stopped or its terminal was closed before it reported. */
+const GONE_NOTE = "(the member's agent stopped or its terminal was closed)";
+
+/**
+ * What a member's ended turn left: its own report, its transcript's last message, or its screen. A member that went
+ * idle because its terminal closed did no turn: what is left on its screen (a welcome, the agent's exit summary) is no
+ * report, and the member failed.
+ */
+async function turnResult(agentId: string, text: string | null): Promise<{ gone: boolean; message: string | null }> {
+  const reported = reports.get(agentId);
+  reports.delete(agentId);
+  if (reported) return { gone: false, message: reported };
+  if (text) return { gone: false, message: text };
+  if (!(await orca().terminalAlive(agentId))) return { gone: true, message: GONE_NOTE };
+  return { gone: false, message: await lastMessage(agentId) };
+}
+
 /** Catches up members whose lifecycle events were missed, for example while the plugin reloaded. */
 async function reconcile(runId: string): Promise<void> {
   const run = store.get(runId);
@@ -768,7 +792,7 @@ async function reconcile(runId: string): Promise<void> {
         const stale = Date.now() - Date.parse(member.dispatchedAt) > 600_000;
         if (gone || stale) {
           if (!(await agentAlive(member.agentId, workspaceId))) {
-            await finishIfCurrent(runId, member, Date.now(), "failed", "(the member's agent stopped or its terminal was closed)");
+            await finishIfCurrent(runId, member, Date.now(), "failed", GONE_NOTE);
             continue;
           }
           const state = orca().stateOf(member.agentId);
@@ -793,7 +817,7 @@ async function reconcile(runId: string): Promise<void> {
       }
     }
     if (!(await agentAlive(member.agentId, workspaceId))) {
-      await finishIfCurrent(runId, member, Date.now(), "failed", "(the member's agent stopped or its terminal was closed)");
+      await finishIfCurrent(runId, member, Date.now(), "failed", GONE_NOTE);
       continue;
     }
     const state = orca().stateOf(member.agentId);
@@ -803,9 +827,8 @@ async function reconcile(runId: string): Promise<void> {
       // Its turn ended, or it has been idle for long enough that it never will.
       const turn = await memberTurnEnded(member.agentId, member);
       if (turn.ended || Date.now() - Date.parse(member.dispatchedAt) > 600_000) {
-        const message = reports.get(member.agentId) ?? turn.text ?? (await lastMessage(member.agentId));
-        reports.delete(member.agentId);
-        await finishIfCurrent(runId, member, Date.now(), "completed", message);
+        const result = await turnResult(member.agentId, turn.text);
+        await finishIfCurrent(runId, member, Date.now(), result.gone ? "failed" : "completed", result.message);
       }
     } else if (member.state === "attention") {
       await store.mutate(runId, (current) => (memberOf(current, member.agentId)?.state === "attention" ? updateMember(current, member.agentId, { state: "working" }, now()) : current));
@@ -861,9 +884,8 @@ export async function onAgentStatus(payload: { terminalId?: string; state: strin
       } else {
         const turn = await memberTurnEnded(terminalId, member);
         if (turn.ended) {
-          const message = reports.get(terminalId) ?? turn.text ?? (await lastMessage(terminalId));
-          reports.delete(terminalId);
-          await finishIfCurrent(run.id, member, Date.now(), outcomeOf(null, payload.mainAgent), message);
+          const result = await turnResult(terminalId, turn.text);
+          await finishIfCurrent(run.id, member, Date.now(), result.gone ? "failed" : outcomeOf(null, payload.mainAgent), result.message);
           await advance(run.id);
         }
       }

@@ -91,6 +91,26 @@ function defaultProfile(): string {
   return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "orca");
 }
 
+/** What `orca terminal show` says of a terminal's life; Orca 1.4.29x names no `status`, older ones may. */
+export interface TerminalShown {
+  status?: string;
+  exitCause?: { kind?: string } | null;
+  orphaned?: boolean;
+  connected?: boolean;
+}
+
+/**
+ * Whether a terminal Orca still shows is gone: it exited (`status`, from older Orcas), its process ended for a reason
+ * Orca recorded (`exitCause`, such as `operator_close` when the user closed it), or it is left with no pane and no
+ * connection to its process.
+ */
+export function terminalGone(terminal: TerminalShown | null | undefined): boolean {
+  if (!terminal) return true;
+  if (terminal.status === "exited") return true;
+  if (terminal.exitCause) return true;
+  return terminal.orphaned === true && terminal.connected === false;
+}
+
 /** Linux's name for the launcher in Orca's resources/bin, which the shim in Orca's profile folder runs. */
 const LINUX_LAUNCHER = "orca-ide";
 
@@ -390,15 +410,18 @@ export class OrcaAdapter {
     return !rows.length || rows.some((row) => row.sessionId === known.sessionId);
   }
 
-  /** Whether the terminal (or chat) still runs; a closed one is gone for good. */
+  /** Whether the terminal (or chat) still runs; a closed one is gone for good, and drops out of the agents seen. */
   async terminalAlive(terminalId: string): Promise<boolean> {
     if (isChatHandle(terminalId)) return this.chatAlive(terminalId);
+    let alive: boolean;
     try {
-      const result = await this.runCli<{ terminal: { status: string } }>(["terminal", "show", "--terminal", terminalId], 15_000);
-      return result.terminal.status !== "exited";
+      const result = await this.runCli<{ terminal: TerminalShown }>(["terminal", "show", "--terminal", terminalId], 15_000);
+      alive = !terminalGone(result.terminal);
     } catch (error) {
-      return !/not.found|unknown|no terminal|exited/i.test(String((error as Error).message));
+      alive = !/not.found|unknown|no terminal|exited/i.test(String((error as Error).message));
     }
+    if (!alive) this.agents.delete(terminalId);
+    return alive;
   }
 
   /** Types text into an agent and submits it, when it is idle; returns whether it went in. */

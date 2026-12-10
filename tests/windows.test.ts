@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runOrca } from "../src/cli/orca-cli";
-import { cliBeside, cliCommand, cliFromEnv, cliMissing, cliOnPath, listModelsCommand, OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
+import { cliBeside, cliCommand, cliFromEnv, cliMissing, terminalGone, cliOnPath, listModelsCommand, OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { createApi } from "../src/worker/api";
 import { onAgentLaunch, onAgentPrompt, type HookDeps } from "../src/worker/hooks";
 import { listenRetrying } from "../src/worker/listen";
@@ -77,6 +77,17 @@ describe("finding Orca's CLI", () => {
   it("says on Linux how to put Orca's shim on PATH when no CLI is found", () => {
     expect(cliMissing("linux")).toContain("linux-orca-cli-shim/orca ~/.local/bin/orca");
     expect(cliMissing("darwin")).not.toContain("linux-orca-cli-shim");
+  });
+
+  it("tells a closed terminal by what Orca shows of it, with or without a status", () => {
+    expect(terminalGone({ orphaned: false, connected: true, writable: true } as never)).toBe(false);
+    expect(terminalGone({ status: "running", connected: true })).toBe(false);
+    expect(terminalGone({ status: "exited" })).toBe(true);
+    expect(terminalGone({ orphaned: true, connected: false, exitCause: { kind: "operator_close" } })).toBe(true);
+    expect(terminalGone({ connected: true, exitCause: { kind: "process_exit" } })).toBe(true);
+    expect(terminalGone({ orphaned: true, connected: false })).toBe(true);
+    expect(terminalGone({ orphaned: true, connected: true })).toBe(false);
+    expect(terminalGone(null)).toBe(true);
   });
 
   it("names the launcher by platform", () => {
