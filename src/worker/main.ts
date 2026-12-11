@@ -14,7 +14,7 @@ import { OrcaAdapter, type OrcaWorker } from "./adapter";
 import { createApi } from "./api";
 import { CLIENT_BIN, handleClient } from "./client";
 import { installClientCommand, removeCurrent, writeCurrent } from "./client-install";
-import { handleShim, initCollaboration, lastMessage, noteAgentWorking, onAgentStatus, startSweep } from "./collab";
+import { endLead, handleShim, initCollaboration, lastMessage, noteAgentWorking, onAgentStatus, startSweep } from "./collab";
 import { onAgentLaunch, onAgentPrompt, type HookDeps } from "./hooks";
 import { listenRetrying, listenWhenFree, privateSocketFolder } from "./listen";
 import { adoptEarlierState } from "./migrate";
@@ -110,7 +110,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   });
   orca.events.on("workspace.removed", (payload: { workspaceId: string; path: string }) => {
     void (async () => {
-      for (const lead of store.leads()) if (lead.path === payload.path && !lead.endedAt) await store.patchLead(lead.terminalId, { endedAt: new Date().toISOString() });
+      for (const lead of store.leads()) if (lead.path === payload.path && !lead.endedAt) await endLead(lead.terminalId);
     })();
   });
 
@@ -193,7 +193,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
       for (const lead of store.leads().filter((entry) => !entry.endedAt)) {
         const seen = adapter.agents.get(lead.terminalId);
         if (seen && Date.now() - seen.at < 120_000) continue;
-        if (!(await adapter.terminalAlive(lead.terminalId))) await store.patchLead(lead.terminalId, { endedAt: new Date().toISOString() });
+        if (!(await adapter.terminalAlive(lead.terminalId))) await endLead(lead.terminalId);
       }
       await store.prune();
     })().catch(() => undefined);

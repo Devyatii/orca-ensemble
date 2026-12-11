@@ -10031,17 +10031,29 @@ async function sendMember(id, text2, leadId) {
   if (typed && orchestra?.holds(member)) Orchestra.sent(member.dispatchId);
   return typed;
 }
+async function leadAlive(leadId) {
+  const lead = store.lead(leadId);
+  if (lead?.endedAt) return false;
+  if (!await agentAlive(leadId, lead?.workspaceId ?? null)) return false;
+  if (orca().isIdle(leadId) && !await orca().terminalAlive(leadId)) return false;
+  return true;
+}
 async function sendIfIdle(id, text2) {
   if (store.member(id)) return sendMember(id, text2);
-  const workspaceId = store.lead(id)?.workspaceId ?? null;
+  const lead = store.lead(id);
+  if (lead?.endedAt) return false;
+  const workspaceId = lead?.workspaceId ?? null;
   if (!await isIdleAgent(id, workspaceId)) return false;
   return orca().send(id, text2);
 }
 async function sendWhenIdle(id, text2, attempts = 8) {
+  if (store.lead(id)?.endedAt) return false;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     if (await sendIfIdle(id, text2)) return true;
     const member = store.member(id);
-    if (member && !await agentAlive(id, store.lead(member.leadTerminalId)?.workspaceId ?? null)) return false;
+    const workspaceId = member ? store.lead(member.leadTerminalId)?.workspaceId ?? null : store.lead(id)?.workspaceId ?? null;
+    if (!await agentAlive(id, workspaceId)) return false;
+    if (orca().isIdle(id) && !await orca().terminalAlive(id)) return false;
     await sleep(750);
   }
   return false;
@@ -10095,6 +10107,49 @@ async function memberTurnEnded(terminalId, member) {
   const worked = (seenWorking.get(terminalId) ?? 0) >= since;
   return { ended: agent !== "claude" && worked && Date.now() - since > 15e3, text: null };
 }
+function closeRunForEndedLead(run, stamp) {
+  if (run.status !== "active") return run;
+  const note = run.language === "zh" ? "协调器会话已结束。" : "Lead session ended.";
+  let next = run;
+  for (const member of workingMembers(next)) {
+    next = finishMember(next, member.agentId, "failed", note, stamp);
+  }
+  if (next.mode === "team") {
+    next = addPost(next, {
+      author: "lead",
+      agentId: next.leadAgentId,
+      kind: "note",
+      text: next.language === "zh" ? "协调器会话已结束，运行已关闭。" : "Lead session ended; run closed.",
+      to: [],
+      files: []
+    }, stamp).run;
+  }
+  return { ...next, status: "closed", claims: [], updatedAt: stamp };
+}
+var endingLeads = /* @__PURE__ */ new Set();
+async function endLead(terminalId) {
+  if (endingLeads.has(terminalId)) return;
+  endingLeads.add(terminalId);
+  try {
+    await store.load();
+    const lead = store.lead(terminalId);
+    const stamp = now();
+    if (lead && !lead.endedAt) await store.patchLead(terminalId, { endedAt: stamp });
+    const active = store.activeRuns().filter((run) => run.leadAgentId === terminalId);
+    for (const run of active) {
+      const closed = await store.mutate(run.id, (current) => closeRunForEndedLead(current, stamp));
+      for (const member of closed.members) {
+        const session = store.member(member.agentId);
+        if (orchestra?.holds(session)) {
+          await orchestra.abandon(session.dispatchId).catch(() => void 0);
+          await store.setMember({ ...session, dispatchId: void 0, orcaTaskId: void 0 });
+        }
+      }
+    }
+  } finally {
+    endingLeads.delete(terminalId);
+  }
+}
 async function closeActive(leadId, lang) {
   const active = store.leadRun(leadId, true);
   if (!active) return null;
@@ -10116,7 +10171,7 @@ function staffableRoles(ctx, run) {
 }
 async function staff(runId) {
   const run = store.get(runId);
-  if (!run || run.mode !== "team" || run.status !== "active" || !run.brief) return;
+  if (!run || run.mode !== "team" || run.status !== "active" || !run.brief || store.lead(run.leadAgentId)?.endedAt) return;
   const roles = unstaffedRoles(run).filter((role) => !staffing.has(`${runId}:${key(role)}`));
   if (!roles.length) return;
   const ctx = await leadContext({ id: run.leadAgentId, workspaceId: run.workspaceId });
@@ -10147,6 +10202,12 @@ function advance(runId, depth = 0) {
 }
 async function moveAlong(runId, depth) {
   if (depth > 6) return;
+  const live = store.get(runId);
+  if (!live || live.status !== "active") return;
+  if (store.lead(live.leadAgentId)?.endedAt) {
+    await endLead(live.leadAgentId);
+    return;
+  }
   await staff(runId).catch((error2) => console.error(`[ensemble] staffing ${runId} failed`, error2));
   let action = null;
   await store.mutate(runId, (current) => {
@@ -10241,8 +10302,10 @@ async function moveAlong(runId, depth) {
     const run2 = store.get(runId);
     const plans = taken.taskIds.map((id) => taskOf(run2, id)).filter((task) => !!task);
     const sent2 = await sendWhenIdle(run2.leadAgentId, plans.map((task) => promptsFor(run2.language).planWaitingPrompt(run2, task)).join("\n\n---\n\n"), 4).catch(() => false);
-    if (!sent2) await store.mutate(runId, (current) => markPlansNotified(current, taken.taskIds, false, now()));
-    else {
+    if (!sent2) {
+      await store.mutate(runId, (current) => markPlansNotified(current, taken.taskIds, false, now()));
+      if (!await leadAlive(run2.leadAgentId)) await endLead(run2.leadAgentId);
+    } else {
       const seen = /* @__PURE__ */ new Set();
       await store.log(runId, plans.flatMap((task) => seen.has(task.id) ? [] : [{ component: "plans", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: (seen.add(task.id), task.id), note: excerpt(task.plan?.text, 140) }]));
     }
@@ -10262,6 +10325,7 @@ async function moveAlong(runId, depth) {
         for (const entry of taken.attention) if (memberOf(back, entry.agentId)?.attentionTold === entry.told) back = updateMember(back, entry.agentId, { attentionTold: entry.previous }, now());
         return back;
       });
+      if (!await leadAlive(run2.leadAgentId)) await endLead(run2.leadAgentId);
     }
     return;
   }
@@ -10293,8 +10357,10 @@ async function moveAlong(runId, depth) {
   }
   const run = store.get(runId);
   const sent = await sendWhenIdle(run.leadAgentId, promptsFor(run.language).leadNoticePrompt(run), 4).catch(() => false);
-  if (!sent) await store.mutate(runId, (current) => current.notifiedRound === taken.round ? { ...current, notifiedRound: taken.previous } : current);
-  else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : `batch ${taken.round}`, note: "" }]);
+  if (!sent) {
+    await store.mutate(runId, (current) => current.notifiedRound === taken.round ? { ...current, notifiedRound: taken.previous } : current);
+    if (!await leadAlive(run.leadAgentId)) await endLead(run.leadAgentId);
+  } else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : `batch ${taken.round}`, note: "" }]);
 }
 async function notReached(runId, agentId, dispatchedAt, missed) {
   const run = store.get(runId);
@@ -10337,7 +10403,11 @@ async function turnResult(agentId, text2) {
 }
 async function reconcile(runId) {
   const run = store.get(runId);
-  if (!run) return;
+  if (!run || run.status !== "active") return;
+  if (!await leadAlive(run.leadAgentId)) {
+    await endLead(run.leadAgentId);
+    return;
+  }
   const workspaceId = store.lead(run.leadAgentId)?.workspaceId ?? null;
   if (workingMembers(run).length) await refreshAgents(workspaceId);
   for (const member of workingMembers(run)) {
@@ -10445,7 +10515,7 @@ async function onAgentStatus(payload) {
   }
   const planner = store.planner(terminalId);
   if (planner && planner.status === "planning" && payload.state === "done") await finishPlanner(terminalId);
-  if (lead && payload.state === "done") {
+  if (lead && !lead.endedAt && payload.state === "done") {
     for (const delay of [0, 1500, 4e3, 9e3]) {
       if (delay) await sleep(delay);
       if (await trySummarize(terminalId)) break;
@@ -11324,7 +11394,8 @@ ${tr("Claimed paths", "已认领的路径")}: ${run.claims.map((claim2) => `${cl
       if (recipients.some((name2) => key(name2) === "lead")) {
         await advance(run.id).catch((error2) => console.error(`[ensemble] telling the lead of ${run.id}`, error2));
         const told = (store.get(run.id)?.leadInboxSeq ?? 0) >= posted;
-        notes.push(told ? tr("The lead was told.", "已通知协调器。") : tr("The lead gets it as soon as it is free.", "协调器空闲时会收到。"));
+        const ended = !!store.lead(run.leadAgentId)?.endedAt;
+        notes.push(told ? tr("The lead was told.", "已通知协调器。") : ended ? tr("The lead session has ended.", "协调器会话已结束。") : tr("The lead gets it as soon as it is free.", "协调器空闲时会收到。"));
       }
       const targets = run.members.filter((entry) => entry.agentId !== agent.id && !entry.retired && entry.state !== "failed" && (everyone || recipients.some((name2) => key(name2) === key(entry.role) || key(name2) === key(entry.title))));
       for (const name2 of recipients) {
@@ -12058,7 +12129,7 @@ ${prompt}`, focus: false });
       return { ok: true };
     },
     endSession: async ({ terminalId }) => {
-      await store2.patchLead(terminalId, { endedAt: (/* @__PURE__ */ new Date()).toISOString() });
+      await endLead(terminalId);
       return { ok: true };
     },
     nudge: async ({ runId }) => {
@@ -12707,7 +12778,7 @@ async function activate(orca2) {
   });
   orca2.events.on("workspace.removed", (payload) => {
     void (async () => {
-      for (const lead of store2.leads()) if (lead.path === payload.path && !lead.endedAt) await store2.patchLead(lead.terminalId, { endedAt: (/* @__PURE__ */ new Date()).toISOString() });
+      for (const lead of store2.leads()) if (lead.path === payload.path && !lead.endedAt) await endLead(lead.terminalId);
     })();
   });
   const hookDeps = {
@@ -12777,7 +12848,7 @@ async function activate(orca2) {
       for (const lead of store2.leads().filter((entry) => !entry.endedAt)) {
         const seen = adapter.agents.get(lead.terminalId);
         if (seen && Date.now() - seen.at < 12e4) continue;
-        if (!await adapter.terminalAlive(lead.terminalId)) await store2.patchLead(lead.terminalId, { endedAt: (/* @__PURE__ */ new Date()).toISOString() });
+        if (!await adapter.terminalAlive(lead.terminalId)) await endLead(lead.terminalId);
       }
       await store2.prune();
     })().catch(() => void 0);

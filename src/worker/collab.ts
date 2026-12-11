@@ -383,20 +383,35 @@ async function sendMember(id: string, text: string, leadId?: string): Promise<bo
   return typed;
 }
 
+/** Whether the lead is still active and its terminal or chat still runs. */
+async function leadAlive(leadId: string): Promise<boolean> {
+  const lead = store.lead(leadId);
+  if (lead?.endedAt) return false;
+  if (!(await agentAlive(leadId, lead?.workspaceId ?? null))) return false;
+  // A cached idle status lingers in `agents` briefly after a terminal closes; verify with the terminal itself.
+  if (orca().isIdle(leadId) && !(await orca().terminalAlive(leadId))) return false;
+  return true;
+}
+
 /** Sends to an idle agent only, so a message never interrupts a turn; returns whether it went in. */
 async function sendIfIdle(id: string, text: string): Promise<boolean> {
   if (store.member(id)) return sendMember(id, text);
-  const workspaceId = store.lead(id)?.workspaceId ?? null;
+  const lead = store.lead(id);
+  if (lead?.endedAt) return false;
+  const workspaceId = lead?.workspaceId ?? null;
   if (!(await isIdleAgent(id, workspaceId))) return false;
   return orca().send(id, text);
 }
 
 /** Like sendIfIdle, but gives an agent whose turn just ended a few seconds to report idle. */
 async function sendWhenIdle(id: string, text: string, attempts = 8): Promise<boolean> {
+  if (store.lead(id)?.endedAt) return false;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     if (await sendIfIdle(id, text)) return true;
     const member = store.member(id);
-    if (member && !(await agentAlive(id, store.lead(member.leadTerminalId)?.workspaceId ?? null))) return false;
+    const workspaceId = member ? (store.lead(member.leadTerminalId)?.workspaceId ?? null) : (store.lead(id)?.workspaceId ?? null);
+    if (!(await agentAlive(id, workspaceId))) return false;
+    if (orca().isIdle(id) && !(await orca().terminalAlive(id))) return false;
     await sleep(750);
   }
   return false;
@@ -463,6 +478,53 @@ async function memberTurnEnded(terminalId: string, member: RunMember): Promise<{
   return { ended: agent !== "claude" && worked && Date.now() - since > 15_000, text: null };
 }
 
+function closeRunForEndedLead(run: Run, stamp: string): Run {
+  if (run.status !== "active") return run;
+  const note = run.language === "zh" ? "协调器会话已结束。" : "Lead session ended.";
+  let next = run;
+  for (const member of workingMembers(next)) {
+    next = finishMember(next, member.agentId, "failed", note, stamp);
+  }
+  if (next.mode === "team") {
+    next = addPost(next, {
+      author: "lead",
+      agentId: next.leadAgentId,
+      kind: "note",
+      text: next.language === "zh" ? "协调器会话已结束，运行已关闭。" : "Lead session ended; run closed.",
+      to: [],
+      files: [],
+    }, stamp).run;
+  }
+  return { ...next, status: "closed", claims: [], updatedAt: stamp };
+}
+
+const endingLeads = new Set<string>();
+
+/** Ends a lead session and cascade-closes any active runs it led, releasing claims and abandoning dispatches. */
+async function endLead(terminalId: string): Promise<void> {
+  if (endingLeads.has(terminalId)) return;
+  endingLeads.add(terminalId);
+  try {
+    await store.load();
+    const lead = store.lead(terminalId);
+    const stamp = now();
+    if (lead && !lead.endedAt) await store.patchLead(terminalId, { endedAt: stamp });
+    const active = store.activeRuns().filter((run) => run.leadAgentId === terminalId);
+    for (const run of active) {
+      const closed = await store.mutate(run.id, (current) => closeRunForEndedLead(current, stamp));
+      for (const member of closed.members) {
+        const session = store.member(member.agentId);
+        if (orchestra?.holds(session)) {
+          await orchestra.abandon(session.dispatchId).catch(() => undefined);
+          await store.setMember({ ...session, dispatchId: undefined, orcaTaskId: undefined });
+        }
+      }
+    }
+  } finally {
+    endingLeads.delete(terminalId);
+  }
+}
+
 /** Closes the lead's active run so a new one can start; refuses while its members still work. */
 async function closeActive(leadId: string, lang: PromptLanguage): Promise<string | null> {
   const active = store.leadRun(leadId, true);
@@ -492,7 +554,7 @@ function staffableRoles(ctx: LeadContext, run: Run): string[] {
 /** Starts a member for each role that has a ready task but no member in the run yet, up to MAX_TEAM_SIZE. */
 async function staff(runId: string): Promise<void> {
   const run = store.get(runId);
-  if (!run || run.mode !== "team" || run.status !== "active" || !run.brief) return;
+  if (!run || run.mode !== "team" || run.status !== "active" || !run.brief || store.lead(run.leadAgentId)?.endedAt) return;
   const roles = unstaffedRoles(run).filter((role) => !staffing.has(`${runId}:${key(role)}`));
   if (!roles.length) return;
   const ctx = await leadContext({ id: run.leadAgentId, workspaceId: run.workspaceId });
@@ -540,6 +602,12 @@ function advance(runId: string, depth = 0): Promise<void> {
 
 async function moveAlong(runId: string, depth: number): Promise<void> {
   if (depth > 6) return;
+  const live = store.get(runId);
+  if (!live || live.status !== "active") return;
+  if (store.lead(live.leadAgentId)?.endedAt) {
+    await endLead(live.leadAgentId);
+    return;
+  }
   await staff(runId).catch((error) => console.error(`[ensemble] staffing ${runId} failed`, error));
   let action: Action | null = null;
   await store.mutate(runId, (current) => {
@@ -641,8 +709,10 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
     const plans = taken.taskIds.map((id) => taskOf(run, id)).filter((task): task is BoardTask => !!task);
     const sent = await sendWhenIdle(run.leadAgentId, plans.map((task) => promptsFor(run.language).planWaitingPrompt(run, task)).join("\n\n---\n\n"), 4).catch(() => false);
     // Not sent (the lead is busy): agent-team wait shows them, and the lead's turn end or the sweep tries again.
-    if (!sent) await store.mutate(runId, (current) => markPlansNotified(current, taken.taskIds, false, now()));
-    else {
+    if (!sent) {
+      await store.mutate(runId, (current) => markPlansNotified(current, taken.taskIds, false, now()));
+      if (!(await leadAlive(run.leadAgentId))) await endLead(run.leadAgentId);
+    } else {
       const seen = new Set<string>();
       await store.log(runId, plans.flatMap((task) => (seen.has(task.id) ? [] : [{ component: "plans" as const, action: "notify" as const, direction: "out" as const, from: "plugin" as const, to: ["lead"], subject: (seen.add(task.id), task.id), note: excerpt(task.plan?.text, 140) }])));
     }
@@ -663,6 +733,7 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
         for (const entry of taken.attention) if (memberOf(back, entry.agentId)?.attentionTold === entry.told) back = updateMember(back, entry.agentId, { attentionTold: entry.previous }, now());
         return back;
       });
+      if (!(await leadAlive(run.leadAgentId))) await endLead(run.leadAgentId);
     }
     return;
   }
@@ -696,8 +767,10 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
   const run = store.get(runId)!;
   const sent = await sendWhenIdle(run.leadAgentId, promptsFor(run.language).leadNoticePrompt(run), 4).catch(() => false);
   // Not sent (the lead is busy): give the notice back, so the lead's turn end or the sweep sends it.
-  if (!sent) await store.mutate(runId, (current) => (current.notifiedRound === taken.round ? { ...current, notifiedRound: taken.previous } : current));
-  else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : `batch ${taken.round}`, note: "" }]);
+  if (!sent) {
+    await store.mutate(runId, (current) => (current.notifiedRound === taken.round ? { ...current, notifiedRound: taken.previous } : current));
+    if (!(await leadAlive(run.leadAgentId))) await endLead(run.leadAgentId);
+  } else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : `batch ${taken.round}`, note: "" }]);
 }
 
 /**
@@ -769,7 +842,11 @@ async function turnResult(agentId: string, text: string | null): Promise<{ gone:
 /** Catches up members whose lifecycle events were missed, for example while the plugin reloaded. */
 async function reconcile(runId: string): Promise<void> {
   const run = store.get(runId);
-  if (!run) return;
+  if (!run || run.status !== "active") return;
+  if (!(await leadAlive(run.leadAgentId))) {
+    await endLead(run.leadAgentId);
+    return;
+  }
   const workspaceId = store.lead(run.leadAgentId)?.workspaceId ?? null;
   if (workingMembers(run).length) await refreshAgents(workspaceId);
   for (const member of workingMembers(run)) {
@@ -894,7 +971,7 @@ export async function onAgentStatus(payload: { terminalId?: string; state: strin
   }
   const planner = store.planner(terminalId);
   if (planner && planner.status === "planning" && payload.state === "done") await finishPlanner(terminalId);
-  if (lead && payload.state === "done") {
+  if (lead && !lead.endedAt && payload.state === "done") {
     // A delegation lead that collected every report of a batch ends its turn with the batch's summary.
     // The transcript may trail the status by a moment: try again shortly.
     for (const delay of [0, 1500, 4000, 9000]) {
@@ -1870,7 +1947,8 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         // The plugin wakes an idle lead with it (and keeps trying while it's busy); a busy one also gets it in its output.
         await advance(run.id).catch((error) => console.error(`[ensemble] telling the lead of ${run.id}`, error));
         const told = (store.get(run.id)?.leadInboxSeq ?? 0) >= posted;
-        notes.push(told ? tr("The lead was told.", "已通知协调器。") : tr("The lead gets it as soon as it is free.", "协调器空闲时会收到。"));
+        const ended = !!store.lead(run.leadAgentId)?.endedAt;
+        notes.push(told ? tr("The lead was told.", "已通知协调器。") : ended ? tr("The lead session has ended.", "协调器会话已结束。") : tr("The lead gets it as soon as it is free.", "协调器空闲时会收到。"));
       }
       const targets = run.members.filter((entry) => entry.agentId !== agent.id && !entry.retired && entry.state !== "failed" && (everyone || recipients.some((name) => key(name) === key(entry.role) || key(name) === key(entry.title))));
       for (const name of recipients) {
@@ -2176,5 +2254,5 @@ export async function handleShim(request: ShimRequest, caller: ShellCaller | nul
   }
 }
 
-export { advance, lastMessage, leadContext, reconcile, sendIfIdle, userConfirmed };
+export { advance, endLead, lastMessage, leadContext, reconcile, sendIfIdle, userConfirmed };
 export type { LeadContext };
