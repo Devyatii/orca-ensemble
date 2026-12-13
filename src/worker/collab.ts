@@ -708,7 +708,7 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
 async function notReached(runId: string, agentId: string, dispatchedAt: string, missed: { round: boolean; reminded: boolean }): Promise<void> {
   const run = store.get(runId);
   const alive = await agentAlive(agentId, run ? (store.lead(run.leadAgentId)?.workspaceId ?? null) : null).catch(() => false);
-  if (!alive) console.error(`[ensemble] run ${runId}: ${agentId} is gone; its work goes back to the board`);
+  if (!alive) logGone(runId, agentId, dispatchedAt, "its work goes back to the board");
   await store.mutate(runId, (current) => {
     const member = memberOf(current, agentId);
     if (!member || member.dispatchedAt !== dispatchedAt || member.state !== "working") return current;
@@ -751,6 +751,22 @@ async function finishIfCurrent(runId: string, seen: RunMember, endedAt: number, 
 /** A member's result when its agent stopped or its terminal was closed before it reported. */
 const GONE_NOTE = "(the member's agent stopped or its terminal was closed)";
 
+/** How long ago `since` was, as `42 s` or `9.8 min`. */
+export function workedFor(since: string, at: number = Date.now()): string {
+  const ms = Math.max(0, at - Date.parse(since));
+  if (!Number.isFinite(ms)) return "an unknown time";
+  return ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${(ms / 60_000).toFixed(1)} min`;
+}
+
+/**
+ * A line in the plugin's log for a member found gone: how long it had worked on its current work, and what Orca last
+ * said of its terminal. A terminal can vanish with no record of why in Orca's own logs (#32); this at least dates it.
+ */
+function logGone(runId: string, agentId: string, dispatchedAt: string, consequence: string): void {
+  const why = orca().goneReason(agentId);
+  console.error(`[ensemble] run ${runId}: ${agentId} is gone after ${workedFor(dispatchedAt)} of work${why ? ` (${why})` : ""}; ${consequence}`);
+}
+
 /**
  * What a member's ended turn left: its own report, its transcript's last message, or its screen. A member that went
  * idle because its terminal closed did no turn: what is left on its screen (a welcome, the agent's exit summary) is no
@@ -792,6 +808,7 @@ async function reconcile(runId: string): Promise<void> {
         const stale = Date.now() - Date.parse(member.dispatchedAt) > 600_000;
         if (gone || stale) {
           if (!(await agentAlive(member.agentId, workspaceId))) {
+            logGone(runId, member.agentId, member.dispatchedAt, "the member fails");
             await finishIfCurrent(runId, member, Date.now(), "failed", GONE_NOTE);
             continue;
           }
@@ -817,6 +834,7 @@ async function reconcile(runId: string): Promise<void> {
       }
     }
     if (!(await agentAlive(member.agentId, workspaceId))) {
+      logGone(runId, member.agentId, member.dispatchedAt, "the member fails");
       await finishIfCurrent(runId, member, Date.now(), "failed", GONE_NOTE);
       continue;
     }
@@ -828,6 +846,7 @@ async function reconcile(runId: string): Promise<void> {
       const turn = await memberTurnEnded(member.agentId, member);
       if (turn.ended || Date.now() - Date.parse(member.dispatchedAt) > 600_000) {
         const result = await turnResult(member.agentId, turn.text);
+        if (result.gone) logGone(runId, member.agentId, member.dispatchedAt, "the member fails");
         await finishIfCurrent(runId, member, Date.now(), result.gone ? "failed" : "completed", result.message);
       }
     } else if (member.state === "attention") {
@@ -885,6 +904,7 @@ export async function onAgentStatus(payload: { terminalId?: string; state: strin
         const turn = await memberTurnEnded(terminalId, member);
         if (turn.ended) {
           const result = await turnResult(terminalId, turn.text);
+          if (result.gone) logGone(run.id, terminalId, member.dispatchedAt, "the member fails");
           await finishIfCurrent(run.id, member, Date.now(), result.gone ? "failed" : outcomeOf(null, payload.mainAgent), result.message);
           await advance(run.id);
         }
