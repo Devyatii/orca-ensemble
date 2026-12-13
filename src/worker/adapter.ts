@@ -517,6 +517,7 @@ export class OrcaAdapter {
   private noteLaunched(handle: string, agent: string, surface: Surface): void {
     this.agents.set(handle, { terminalId: handle, title: null, agent, state: "working", stateStartedAt: Date.now(), workspaceId: null, at: Date.now() });
     if (surface === "chat") this.goneChats.delete(handle);
+    this.goneReasons.delete(handle);
   }
 
   /**
