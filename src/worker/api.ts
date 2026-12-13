@@ -259,6 +259,8 @@ export function createApi(deps: ApiDeps) {
       ? zh ? `${agent} 只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent} takes a model only as a chat; it was started as one.`
       : note === "effort"
       ? zh ? `${agent} 不接受所指定的推理强度，改用它自己的默认强度。` : `${agent} doesn't take that effort at launch; it runs its own default effort.`
+      : agent === "opencode2"
+      ? zh ? `${agent} 启动时没能设置模型，它可能在用 OpenCode 内置的默认模型。` : `${agent}'s model could not be set at launch; it may run OpenCode's built-in default model.`
       : zh ? `${agent} 不在启动时接收模型，改用它自己配置的模型。` : `${agent} doesn't take a model at launch; it runs its configured model.`;
     await adapter.notify("Ensemble", text).catch(() => undefined);
   }

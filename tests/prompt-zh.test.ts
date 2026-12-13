@@ -100,6 +100,7 @@ function cases(): Array<[string, string, string]> {
     both("modeChangedPrompt (team's mode)", (m) => m.modeChangedPrompt, null, "delegation"),
     both("memberStartPrompt", (m) => m.memberStartPrompt, team, role, "First work."),
     both("chatNote", (m) => m.chatNote, "/plugins/ensemble/bin/agent-team"),
+    both("chatNote (Windows)", (m) => m.chatNote, "C:\\plugins\\ensemble\\bin\\agent-team"),
   ];
 }
 

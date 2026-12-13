@@ -119,6 +119,9 @@ function baseName(path, os = process.platform) {
 function isWslPath(path) {
   return !!path && /^\\\\(?:[.?]\\UNC\\)?wsl(?:\.localhost|\$)\\/i.test(path.replace(/\//g, "\\"));
 }
+function isWindowsPath(path) {
+  return /^[A-Za-z]:[\\/]|^\\\\/.test(path);
+}
 var VERSION_FOLDER = /^[0-9a-f]{64}$/;
 function versionsFolder(pluginRoot2, os = process.platform) {
   const path = os === "win32" ? win32 : posix;
@@ -7670,9 +7673,9 @@ function modeChangedPrompt(mode, configured) {
   return `${PLUGIN_MESSAGE_PREFIX} The user set this session's collaboration mode to ${now2}${mode === null ? " (the team's mode)" : ""}. ${MODE_LINE[now2]} Follow it from the next request; a run already in progress keeps its mode.`;
 }
 function chatNote(bin) {
+  const run = isWindowsPath(bin) ? [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path, in the form for your shell:`, `  '${bin}' status          (Git Bash, sh)`, `  & '${bin}.cmd' status    (PowerShell)`, `  "${bin}.cmd" status      (cmd)`] : [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path:`, `  '${bin}' status`];
   return [
-    `${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path:`,
-    `  '${bin}' status`,
+    ...run,
     `Team messages from the lead or other members arrive as Orca mail (a message from "Ensemble"). Answer with \`${TEAM_BIN}\` tools, such as ${M.report}, not with \`orca orchestration reply\`.`
   ].join("\n");
 }
@@ -7992,9 +7995,9 @@ function modeChangedPrompt2(mode, configured) {
   return `${PLUGIN_MESSAGE_PREFIX} 用户把本会话的协作模式设为 ${now2}${mode === null ? "（团队配置的模式）" : ""}。${MODE_LINE2[now2]}从下一个请求开始按此执行；已在进行的运行保持原来的模式。`;
 }
 function chatNote2(bin) {
+  const run = isWindowsPath(bin) ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请按你的 shell 用对应的完整路径调用：`, `  '${bin}' status          （Git Bash、sh）`, `  & '${bin}.cmd' status    （PowerShell）`, `  "${bin}.cmd" status      （cmd）`] : [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请用完整路径调用：`, `  '${bin}' status`];
   return [
-    `${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请用完整路径调用：`,
-    `  '${bin}' status`,
+    ...run,
     `协调器和其他成员的消息会以 Orca 邮件的形式送达（发件人是「Ensemble」）。请用 \`${TEAM_BIN}\` 的工具回复，例如 ${M2.report}，不要用 \`orca orchestration reply\`。`
   ].join("\n");
 }
@@ -8185,6 +8188,32 @@ var warnedNoFullAccess = /* @__PURE__ */ new Set();
 var sourceText = (session) => session.source.kind === "file" ? session.source.file : session.source.kind === "preset" ? `the preset "${teamTitle(session.team)}"` : "the team chosen at start";
 var execFileAsync = promisify(execFile);
 var OPENCODE_HOOK_BUDGET_MS = 1400;
+var OPENCODE_WARM_START_MS = 15e3;
+var OPENCODE_WARM_CATALOG_MS = 3e3;
+async function warmOpenCode(input, run = (file, args, options) => execFileAsync(file, args, options)) {
+  const env = input.env ?? process.env;
+  const program = (input.os ?? process.platform) === "win32" ? windowsProgram(input.executable, env) : input.executable;
+  if (!program) return { ready: false, error: `no ${input.executable}.exe to run on PATH` };
+  const query = input.cwd ? `?${new URLSearchParams({ "location[directory]": input.cwd })}` : "";
+  const models = async (timeout) => {
+    const result = await run(program, ["api", "GET", `/api/model${query}`], { cwd: input.cwd ?? void 0, env, windowsHide: true, timeout });
+    const parsed = JSON.parse(result.stdout);
+    const rows = Array.isArray(parsed) ? parsed : parsed?.data;
+    if (!Array.isArray(rows)) throw new Error("unexpected OpenCode response from /api/model");
+    return rows.length;
+  };
+  try {
+    let count = await models(input.startMs ?? OPENCODE_WARM_START_MS);
+    const until = Date.now() + (input.catalogMs ?? OPENCODE_WARM_CATALOG_MS);
+    while (!count && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, input.pollMs ?? 250));
+      count = await models(Math.max(250, until - Date.now()));
+    }
+    return count ? { ready: true } : { ready: false, error: "OpenCode lists no models" };
+  } catch (error2) {
+    return { ready: false, error: error2 instanceof Error ? error2.message : String(error2) };
+  }
+}
 var hookLaunchNotes = /* @__PURE__ */ new Map();
 function recordHookLaunchNote(launchId, note) {
   const cutoff = Date.now() - 5 * 6e4;
@@ -8464,6 +8493,12 @@ function terminalGone(terminal) {
   if (terminal.exitCause) return true;
   return terminal.orphaned === true && terminal.connected === false;
 }
+function goneShown(terminal) {
+  if (!terminal) return "terminal show: no terminal";
+  if (terminal.exitCause) return `terminal show: exit cause ${terminal.exitCause.kind ?? "unnamed"}`;
+  if (terminal.status === "exited") return "terminal show: status exited";
+  return `terminal show: orphaned ${String(terminal.orphaned)}, connected ${String(terminal.connected)}`;
+}
 var LINUX_LAUNCHER = "orca-ide";
 function cliBeside(execPath, os = platform()) {
   const name2 = orcaCliName(os);
@@ -8519,6 +8554,17 @@ function cliCommand(cli, args, profile, os = platform(), env = process.env) {
   const systemRoot = windowsVar(env, "SystemRoot") ?? "C:\\Windows";
   const path = [win323.dirname(cli), win323.join(systemRoot, "System32"), systemRoot].join(";");
   return { file: cli, args, options: { env: { ...kept, PATH: path, ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
+}
+var SENDER_NOTE = [
+  "Ensemble: this terminal carries team messages to the lead and members that run as chats.",
+  "Keep it open while a team works; closing it is safe, it comes back when needed.",
+  "Ensemble：这个终端用来给以图形界面（聊天）运行的协调器和成员转发团队消息。团队工作时请保留它；关掉也没关系，需要时会重新打开。"
+];
+function senderCommand(os = platform()) {
+  const lines = SENDER_NOTE.map((line) => line.replace(/'/g, ""));
+  if (os === "win32") return `echo '${lines.join(" ")}'`;
+  return `printf '%b
+' '${lines.join("\n")}'; exec tail -f /dev/null`;
 }
 function listModelsCommand(agent, os = platform(), env = process.env, line = `${agent} --list-models`) {
   if (os === "win32") return { file: windowsVar(env, "ComSpec") ?? "cmd.exe", args: ["/d", "/s", "/c", line] };
@@ -8690,29 +8736,48 @@ var OrcaAdapter = class _OrcaAdapter {
   }
   /** Chats that refused mail as gone: their tab was closed. */
   goneChats = /* @__PURE__ */ new Set();
+  /** What Orca last said of a terminal or chat found gone, for the plugin's log (#32). */
+  goneReasons = /* @__PURE__ */ new Map();
+  /** Why the terminal or chat was last found gone, as Orca put it; null when it wasn't, or nothing was said. */
+  goneReason(terminalId) {
+    return this.goneReasons.get(terminalId) ?? null;
+  }
   /**
    * Whether a chat is still open: Orca lists the agents of its workspace by session, so a chat whose session no longer
    * shows (and that said nothing for a minute) was closed. Without a way to tell, it counts as open.
    */
   async chatAlive(handle) {
-    if (this.goneChats.has(handle)) return false;
+    if (this.goneChats.has(handle)) {
+      this.goneReasons.set(handle, "the chat refused mail as closed");
+      return false;
+    }
     const known = this.agents.get(handle);
     const scoped = this.orca.api.major > 1 || this.orca.api.minor >= 10;
     if (!known?.sessionId || !known.workspaceId || !scoped || Date.now() - known.at < 6e4) return true;
     const rows = await this.listAgents(known.workspaceId);
-    return !rows.length || rows.some((row) => row.sessionId === known.sessionId);
+    const alive = !rows.length || rows.some((row) => row.sessionId === known.sessionId);
+    if (!alive) this.goneReasons.set(handle, "its session is no longer among the workspace's agents");
+    return alive;
   }
   /** Whether the terminal (or chat) still runs; a closed one is gone for good, and drops out of the agents seen. */
   async terminalAlive(terminalId) {
     if (isChatHandle(terminalId)) return this.chatAlive(terminalId);
     let alive;
+    let reason;
     try {
       const result = await this.runCli(["terminal", "show", "--terminal", terminalId], 15e3);
       alive = !terminalGone(result.terminal);
+      reason = goneShown(result.terminal);
     } catch (error2) {
-      alive = !/not.found|unknown|no terminal|exited/i.test(String(error2.message));
+      const message = String(error2.message);
+      alive = !/not.found|unknown|no terminal|exited/i.test(message);
+      const code = error2.code;
+      reason = `terminal show: ${code ? `${code}: ` : ""}${message}`.slice(0, 300);
     }
-    if (!alive) this.agents.delete(terminalId);
+    if (!alive) {
+      this.agents.delete(terminalId);
+      this.goneReasons.set(terminalId, reason);
+    }
     return alive;
   }
   /** Types text into an agent and submits it, when it is idle; returns whether it went in. */
@@ -8750,7 +8815,28 @@ var OrcaAdapter = class _OrcaAdapter {
   noteLaunched(handle, agent, surface) {
     this.agents.set(handle, { terminalId: handle, title: null, agent, state: "working", stateStartedAt: Date.now(), workspaceId: null, at: Date.now() });
     if (surface === "chat") this.goneChats.delete(handle);
+    this.goneReasons.delete(handle);
   }
+  /**
+   * Readies what a launch's hook needs before Orca starts the agent, where that takes longer than the two seconds Orca
+   * gives the hook: OpenCode 2's background service, started and listing its models, so the hook can set the member's
+   * model on the session it prepares (#29). Launches into one folder at the same time share one wait. Replaced in tests.
+   */
+  prepareLaunch = async (agent, path) => {
+    if (agent !== "opencode2") return;
+    const key2 = `${agent}
+${path}`;
+    let warming = this.warming.get(key2);
+    if (!warming) {
+      warming = warmOpenCode({ executable: agent, cwd: path }).then((warmed) => {
+        if (!warmed.ready) this.orca.log(`[ensemble] ${agent}: OpenCode's background service was not ready before the launch (${warmed.error}); its model may not be set.`);
+      });
+      this.warming.set(key2, warming);
+      void warming.finally(() => this.warming.delete(key2));
+    }
+    await warming;
+  };
+  warming = /* @__PURE__ */ new Map();
   /**
    * Starts an agent in the workspace at `path`, as a chat or in a terminal, with an optional model, effort and first
    * prompt. When Orca refuses the model, the launch is retried where the model works (an agent that takes one only as a
@@ -8768,6 +8854,7 @@ var OrcaAdapter = class _OrcaAdapter {
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     if (input.focus) args.push("--focus");
+    if (hookModel) await this.prepareLaunch(input.agent, input.path);
     const result = await this.launchCli(args, 12e4, input.as);
     const terminalId = result.outcome?.handle ?? result.agentTerminalHandle;
     if (!terminalId) throw new Error(`Orca did not start ${input.agent}.`);
@@ -8830,6 +8917,7 @@ var OrcaAdapter = class _OrcaAdapter {
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     if (input.baseBranch) args.push("--base-branch", input.baseBranch);
+    if (hookModel) await this.prepareLaunch(input.agent, input.projectPath);
     const result = await this.launchCli(args, 18e4, input.as);
     const terminalId = result.launch?.outcome?.handle ?? result.agentTerminalHandle;
     if (!terminalId) throw new Error("Orca created the workspace but did not start the lead.");
@@ -8849,13 +8937,7 @@ var OrcaAdapter = class _OrcaAdapter {
   async sender(path) {
     const known = this.senders.get(path);
     if (known && await this.terminalAlive(known)) return known;
-    const note = [
-      "Ensemble: this terminal carries team messages to the lead and members that run as chats.",
-      "Keep it open while a team works; closing it is safe, it comes back when needed.",
-      "Ensemble：这个终端用来给以图形界面（聊天）运行的协调器和成员转发团队消息。团队工作时请保留它；关掉也没关系，需要时会重新打开。"
-    ].join("\n");
-    const created = await this.runCli(["terminal", "create", "--worktree", `path:${path}`, "--title", "Ensemble", "--command", `printf '%b
-' '${note.replace(/'/g, "")}'; exec tail -f /dev/null`], 6e4);
+    const created = await this.runCli(["terminal", "create", "--worktree", `path:${path}`, "--title", "Ensemble", "--command", senderCommand()], 6e4);
     this.senders.set(path, created.terminal.handle);
     return created.terminal.handle;
   }
@@ -9892,6 +9974,7 @@ ${P.memberStartPrompt(ctx.team, spec, prompt)}`;
 function launchNoteText(agent, note, lang) {
   if (note === "chat") return lang === "zh" ? `${agent}：这个智能体只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent}: this agent takes a model only as a chat; it was started as one.`;
   if (note === "effort") return lang === "zh" ? `${agent}：这个智能体不接受所指定的推理强度，改用它自己的默认强度。` : `${agent}: this agent doesn't take that effort at launch; it runs its own default effort.`;
+  if (agent === "opencode2") return lang === "zh" ? `${agent}：启动时没能给它设置模型，它可能在用 OpenCode 内置的默认模型。如果它的回合以「Model unavailable」失败，请关掉它的终端，再重新派发这项工作。` : `${agent}: its model could not be set at launch, so it may run OpenCode's built-in default model. If its turn fails with "Model unavailable", close its terminal and hand the work out again.`;
   return lang === "zh" ? `${agent}：这个智能体不在启动时接收模型，改用它自己配置的模型。` : `${agent}: this agent doesn't take a model at launch; it runs its configured model.`;
 }
 async function attachWorker(ctx, leadId, member, spec, lang) {
@@ -10210,7 +10293,7 @@ async function moveAlong(runId, depth) {
 async function notReached(runId, agentId, dispatchedAt, missed) {
   const run = store.get(runId);
   const alive = await agentAlive(agentId, run ? store.lead(run.leadAgentId)?.workspaceId ?? null : null).catch(() => false);
-  if (!alive) console.error(`[ensemble] run ${runId}: ${agentId} is gone; its work goes back to the board`);
+  if (!alive) logGone(runId, agentId, dispatchedAt, "its work goes back to the board");
   await store.mutate(runId, (current) => {
     const member = memberOf(current, agentId);
     if (!member || member.dispatchedAt !== dispatchedAt || member.state !== "working") return current;
@@ -10238,6 +10321,15 @@ async function finishIfCurrent(runId, seen, endedAt, outcome, message) {
   return after;
 }
 var GONE_NOTE = "(the member's agent stopped or its terminal was closed)";
+function workedFor(since, at = Date.now()) {
+  const ms = Math.max(0, at - Date.parse(since));
+  if (!Number.isFinite(ms)) return "an unknown time";
+  return ms < 6e4 ? `${Math.round(ms / 1e3)} s` : `${(ms / 6e4).toFixed(1)} min`;
+}
+function logGone(runId, agentId, dispatchedAt, consequence) {
+  const why = orca().goneReason(agentId);
+  console.error(`[ensemble] run ${runId}: ${agentId} is gone after ${workedFor(dispatchedAt)} of work${why ? ` (${why})` : ""}; ${consequence}`);
+}
 async function turnResult(agentId, text2) {
   const reported = reports.get(agentId);
   reports.delete(agentId);
@@ -10268,6 +10360,7 @@ async function reconcile(runId) {
         const stale = Date.now() - Date.parse(member.dispatchedAt) > 6e5;
         if (gone || stale) {
           if (!await agentAlive(member.agentId, workspaceId)) {
+            logGone(runId, member.agentId, member.dispatchedAt, "the member fails");
             await finishIfCurrent(runId, member, Date.now(), "failed", GONE_NOTE);
             continue;
           }
@@ -10292,6 +10385,7 @@ async function reconcile(runId) {
       }
     }
     if (!await agentAlive(member.agentId, workspaceId)) {
+      logGone(runId, member.agentId, member.dispatchedAt, "the member fails");
       await finishIfCurrent(runId, member, Date.now(), "failed", GONE_NOTE);
       continue;
     }
@@ -10302,6 +10396,7 @@ async function reconcile(runId) {
       const turn = await memberTurnEnded(member.agentId, member);
       if (turn.ended || Date.now() - Date.parse(member.dispatchedAt) > 6e5) {
         const result = await turnResult(member.agentId, turn.text);
+        if (result.gone) logGone(runId, member.agentId, member.dispatchedAt, "the member fails");
         await finishIfCurrent(runId, member, Date.now(), result.gone ? "failed" : "completed", result.message);
       }
     } else if (member.state === "attention") {
@@ -10348,6 +10443,7 @@ async function onAgentStatus(payload) {
         const turn = await memberTurnEnded(terminalId, member);
         if (turn.ended) {
           const result = await turnResult(terminalId, turn.text);
+          if (result.gone) logGone(run.id, terminalId, member.dispatchedAt, "the member fails");
           await finishIfCurrent(run.id, member, Date.now(), result.gone ? "failed" : outcomeOf(null, payload.mainAgent), result.message);
           await advance(run.id);
         }
@@ -11798,7 +11894,7 @@ function createApi(deps) {
   async function noteLaunchAdjustment(agent, note) {
     if (!note) return;
     const zh = deps.locale().toLowerCase().startsWith("zh");
-    const text2 = note === "chat" ? zh ? `${agent} 只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent} takes a model only as a chat; it was started as one.` : note === "effort" ? zh ? `${agent} 不接受所指定的推理强度，改用它自己的默认强度。` : `${agent} doesn't take that effort at launch; it runs its own default effort.` : zh ? `${agent} 不在启动时接收模型，改用它自己配置的模型。` : `${agent} doesn't take a model at launch; it runs its configured model.`;
+    const text2 = note === "chat" ? zh ? `${agent} 只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent} takes a model only as a chat; it was started as one.` : note === "effort" ? zh ? `${agent} 不接受所指定的推理强度，改用它自己的默认强度。` : `${agent} doesn't take that effort at launch; it runs its own default effort.` : agent === "opencode2" ? zh ? `${agent} 启动时没能设置模型，它可能在用 OpenCode 内置的默认模型。` : `${agent}'s model could not be set at launch; it may run OpenCode's built-in default model.` : zh ? `${agent} 不在启动时接收模型，改用它自己配置的模型。` : `${agent} doesn't take a model at launch; it runs its configured model.`;
     await adapter.notify("Ensemble", text2).catch(() => void 0);
   }
   function notInWsl(path) {

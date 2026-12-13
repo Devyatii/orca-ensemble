@@ -865,6 +865,7 @@ describe("team members whose turn ends before their work does", () => {
   });
 
   it("fails a member whose agent is gone when its work can't reach it", { timeout: 30_000 }, async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { runId, writer, checker } = await teamRun(2);
     await turnEnds(checker);
     fake.gone.add(checker);
@@ -872,6 +873,9 @@ describe("team members whose turn ends before their work does", () => {
     await turnEnds(writer);
     expect(member(runId, checker).state).toBe("failed");
     expect(member(runId, writer).state).toBe("working");
+    // #32: the log dates the loss, so a terminal that vanished with no record of why at least says when.
+    expect(log.mock.calls.map((call) => String(call[0]))).toContainEqual(expect.stringMatching(new RegExp(`^\\[ensemble\\] run ${runId}: ${checker} is gone after \\d+(?:\\.\\d)? (?:s|min) of work; its work goes back to the board$`)));
+    log.mockRestore();
   });
 });
 

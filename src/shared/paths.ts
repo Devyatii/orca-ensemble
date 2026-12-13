@@ -86,6 +86,11 @@ export function isWslPath(path: string | null | undefined): boolean {
   return !!path && /^\\\\(?:[.?]\\UNC\\)?wsl(?:\.localhost|\$)\\/i.test(path.replace(/\//g, "\\"));
 }
 
+/** Whether a path is a Windows one: on a drive (`C:\…`, `C:/…`) or a share (`\\server\…`). */
+export function isWindowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]|^\\\\/.test(path);
+}
+
 /** Orca installs each version of a plugin in a folder named for its content: plugins/<plugin>/<sha-256 in hex>. */
 const VERSION_FOLDER = /^[0-9a-f]{64}$/;
 

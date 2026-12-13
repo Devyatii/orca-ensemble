@@ -12,7 +12,7 @@ import { delimiter, dirname, join, posix, win32 } from "node:path";
 import { chatHandleFromPaneKey, chatSessionId, isChatHandle, parseOmpModels, parsePiModels, type Surface } from "../shared/agents";
 import { commandLineTooLong, orcaCliName } from "../shared/paths";
 import { callerIs } from "./caller";
-import { takeHookLaunchNote } from "./hooks";
+import { takeHookLaunchNote, warmOpenCode } from "./hooks";
 
 /** The `orca` object Orca passes to the worker's activate(). Only what this plugin uses. */
 export interface OrcaWorker {
@@ -117,6 +117,14 @@ export function terminalGone(terminal: TerminalShown | null | undefined): boolea
   return terminal.orphaned === true && terminal.connected === false;
 }
 
+/** What `terminal show` said of a terminal `terminalGone` counts as gone, in a few words for the plugin's log. */
+export function goneShown(terminal: TerminalShown | null | undefined): string {
+  if (!terminal) return "terminal show: no terminal";
+  if (terminal.exitCause) return `terminal show: exit cause ${terminal.exitCause.kind ?? "unnamed"}`;
+  if (terminal.status === "exited") return "terminal show: status exited";
+  return `terminal show: orphaned ${String(terminal.orphaned)}, connected ${String(terminal.connected)}`;
+}
+
 /** Linux's name for the launcher in Orca's resources/bin, which the shim in Orca's profile folder runs. */
 const LINUX_LAUNCHER = "orca-ide";
 
@@ -203,6 +211,25 @@ export function cliCommand(cli: string, args: string[], profile: string, os: Nod
   const systemRoot = windowsVar(env, "SystemRoot") ?? "C:\\Windows";
   const path = [win32.dirname(cli), win32.join(systemRoot, "System32"), systemRoot].join(";");
   return { file: cli, args, options: { env: { ...kept, PATH: path, ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
+}
+
+/** What the workspace's Ensemble terminal says it is for. */
+const SENDER_NOTE = [
+  "Ensemble: this terminal carries team messages to the lead and members that run as chats.",
+  "Keep it open while a team works; closing it is safe, it comes back when needed.",
+  "Ensemble：这个终端用来给以图形界面（聊天）运行的协调器和成员转发团队消息。团队工作时请保留它；关掉也没关系，需要时会重新打开。",
+];
+
+/**
+ * The command the Ensemble terminal starts with: its note, then nothing, so it stays quiet. Orca types the command into
+ * the shell the terminal runs: a login shell on macOS and Linux. On Windows that is whatever shell Orca's terminals use
+ * (PowerShell by default, cmd, Git Bash or WSL), and PowerShell and cmd have no printf, exec or tail (#32): there it is a
+ * single `echo` of the note on one line, which each of those shells runs, and the shell then stays open by itself.
+ */
+export function senderCommand(os: NodeJS.Platform = platform()): string {
+  const lines = SENDER_NOTE.map((line) => line.replace(/'/g, ""));
+  if (os === "win32") return `echo '${lines.join(" ")}'`;
+  return `printf '%b\n' '${lines.join("\n")}'; exec tail -f /dev/null`;
 }
 
 /**
@@ -403,30 +430,51 @@ export class OrcaAdapter {
   /** Chats that refused mail as gone: their tab was closed. */
   private readonly goneChats = new Set<string>();
 
+  /** What Orca last said of a terminal or chat found gone, for the plugin's log (#32). */
+  private readonly goneReasons = new Map<string, string>();
+
+  /** Why the terminal or chat was last found gone, as Orca put it; null when it wasn't, or nothing was said. */
+  goneReason(terminalId: string): string | null {
+    return this.goneReasons.get(terminalId) ?? null;
+  }
+
   /**
    * Whether a chat is still open: Orca lists the agents of its workspace by session, so a chat whose session no longer
    * shows (and that said nothing for a minute) was closed. Without a way to tell, it counts as open.
    */
   private async chatAlive(handle: string): Promise<boolean> {
-    if (this.goneChats.has(handle)) return false;
+    if (this.goneChats.has(handle)) {
+      this.goneReasons.set(handle, "the chat refused mail as closed");
+      return false;
+    }
     const known = this.agents.get(handle);
     const scoped = this.orca.api.major > 1 || this.orca.api.minor >= 10;
     if (!known?.sessionId || !known.workspaceId || !scoped || Date.now() - known.at < 60_000) return true;
     const rows = await this.listAgents(known.workspaceId);
-    return !rows.length || rows.some((row) => row.sessionId === known.sessionId);
+    const alive = !rows.length || rows.some((row) => row.sessionId === known.sessionId);
+    if (!alive) this.goneReasons.set(handle, "its session is no longer among the workspace's agents");
+    return alive;
   }
 
   /** Whether the terminal (or chat) still runs; a closed one is gone for good, and drops out of the agents seen. */
   async terminalAlive(terminalId: string): Promise<boolean> {
     if (isChatHandle(terminalId)) return this.chatAlive(terminalId);
     let alive: boolean;
+    let reason: string;
     try {
       const result = await this.runCli<{ terminal: TerminalShown }>(["terminal", "show", "--terminal", terminalId], 15_000);
       alive = !terminalGone(result.terminal);
+      reason = goneShown(result.terminal);
     } catch (error) {
-      alive = !/not.found|unknown|no terminal|exited/i.test(String((error as Error).message));
+      const message = String((error as Error).message);
+      alive = !/not.found|unknown|no terminal|exited/i.test(message);
+      const code = (error as { code?: string }).code;
+      reason = `terminal show: ${code ? `${code}: ` : ""}${message}`.slice(0, 300);
     }
-    if (!alive) this.agents.delete(terminalId);
+    if (!alive) {
+      this.agents.delete(terminalId);
+      this.goneReasons.set(terminalId, reason);
+    }
     return alive;
   }
 
@@ -469,7 +517,28 @@ export class OrcaAdapter {
   private noteLaunched(handle: string, agent: string, surface: Surface): void {
     this.agents.set(handle, { terminalId: handle, title: null, agent, state: "working", stateStartedAt: Date.now(), workspaceId: null, at: Date.now() });
     if (surface === "chat") this.goneChats.delete(handle);
+    this.goneReasons.delete(handle);
   }
+
+  /**
+   * Readies what a launch's hook needs before Orca starts the agent, where that takes longer than the two seconds Orca
+   * gives the hook: OpenCode 2's background service, started and listing its models, so the hook can set the member's
+   * model on the session it prepares (#29). Launches into one folder at the same time share one wait. Replaced in tests.
+   */
+  prepareLaunch = async (agent: string, path: string): Promise<void> => {
+    if (agent !== "opencode2") return;
+    const key = `${agent}\n${path}`;
+    let warming = this.warming.get(key);
+    if (!warming) {
+      warming = warmOpenCode({ executable: agent, cwd: path }).then((warmed) => {
+        if (!warmed.ready) this.orca.log(`[ensemble] ${agent}: OpenCode's background service was not ready before the launch (${warmed.error}); its model may not be set.`);
+      });
+      this.warming.set(key, warming);
+      void warming.finally(() => this.warming.delete(key));
+    }
+    await warming;
+  };
+  private readonly warming = new Map<string, Promise<void>>();
 
   /**
    * Starts an agent in the workspace at `path`, as a chat or in a terminal, with an optional model, effort and first
@@ -489,6 +558,7 @@ export class OrcaAdapter {
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     if (input.focus) args.push("--focus");
+    if (hookModel) await this.prepareLaunch(input.agent, input.path);
     const result = await this.launchCli<{ outcome: { kind: string; handle?: string }; agentTerminalHandle?: string }>(args, 120_000, input.as);
     const terminalId = result.outcome?.handle ?? result.agentTerminalHandle;
     if (!terminalId) throw new Error(`Orca did not start ${input.agent}.`);
@@ -559,6 +629,7 @@ export class OrcaAdapter {
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     if (input.baseBranch) args.push("--base-branch", input.baseBranch);
+    if (hookModel) await this.prepareLaunch(input.agent, input.projectPath);
     const result = await this.launchCli<{ worktree: { id: string; path: string }; launch?: { outcome?: { kind?: string; handle?: string } }; agentTerminalHandle?: string }>(args, 180_000, input.as);
     const terminalId = result.launch?.outcome?.handle ?? result.agentTerminalHandle;
     if (!terminalId) throw new Error("Orca created the workspace but did not start the lead.");
@@ -582,12 +653,7 @@ export class OrcaAdapter {
   private async sender(path: string): Promise<string> {
     const known = this.senders.get(path);
     if (known && (await this.terminalAlive(known))) return known;
-    const note = [
-      "Ensemble: this terminal carries team messages to the lead and members that run as chats.",
-      "Keep it open while a team works; closing it is safe, it comes back when needed.",
-      "Ensemble：这个终端用来给以图形界面（聊天）运行的协调器和成员转发团队消息。团队工作时请保留它；关掉也没关系，需要时会重新打开。",
-    ].join("\n");
-    const created = await this.runCli<{ terminal: { handle: string } }>(["terminal", "create", "--worktree", `path:${path}`, "--title", "Ensemble", "--command", `printf '%b\n' '${note.replace(/'/g, "")}'; exec tail -f /dev/null`], 60_000);
+    const created = await this.runCli<{ terminal: { handle: string } }>(["terminal", "create", "--worktree", `path:${path}`, "--title", "Ensemble", "--command", senderCommand()], 60_000);
     this.senders.set(path, created.terminal.handle);
     return created.terminal.handle;
   }
