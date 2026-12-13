@@ -2,6 +2,7 @@
 // the `agent-team` command the plugin puts on their PATH: `agent-team <command> '<json>'`, or the JSON on stdin.
 import { briefText, inboxText, stalledTasks, taskBoardText, taskReady, TO_ALL, type BoardPost, type BoardTask, type Brief, type Run, type RunMember } from "./collab";
 import { LEAD_TOOLS, MEMBER_TOOLS, MODE_SPECS, PLUGIN_MESSAGE_PREFIX, TEAM_BIN, type TeamMode } from "./modes";
+import { isWindowsPath } from "./paths";
 import { runtimeLabel, type Role, type Team } from "./team";
 
 const T = LEAD_TOOLS;
@@ -335,11 +336,15 @@ export function modeChangedPrompt(mode: TeamMode | null, configured: TeamMode): 
 /**
  * What a chat needs and a terminal gets from its launch hook: the `agent-team` command is not on a chat's PATH, so it is
  * called by its full path, and the team's messages arrive as Orca mail (answer them with agent-team, not Orca's reply).
+ * On Windows a chat's shell can be PowerShell (Codex) or cmd, which can't run the extensionless script (#31): it gets
+ * the `.cmd` beside it.
  */
 export function chatNote(bin: string): string {
+  const run = isWindowsPath(bin)
+    ? [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path, in the form for your shell:`, `  '${bin}' status          (Git Bash, sh)`, `  & '${bin}.cmd' status    (PowerShell)`, `  "${bin}.cmd" status      (cmd)`]
+    : [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path:`, `  '${bin}' status`];
   return [
-    `${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path:`,
-    `  '${bin}' status`,
+    ...run,
     `Team messages from the lead or other members arrive as Orca mail (a message from "Ensemble"). Answer with \`${TEAM_BIN}\` tools, such as ${M.report}, not with \`orca orchestration reply\`.`,
   ].join("\n");
 }

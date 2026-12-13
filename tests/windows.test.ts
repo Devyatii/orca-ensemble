@@ -1,7 +1,7 @@
 // Windows: Orca ships its CLI there as `resources\bin\orca.exe` (a native launcher, not a shell script), Node serves
 // local sockets as named pipes, PATH is split by `;` under a key of any case, and workspaces can be in WSL.
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,8 @@ import { Store } from "../src/worker/store";
 import { baseName, commandLineTooLong, dataDir, isWslPath, orcaCliName, rootKey, socketPath } from "../src/shared/paths";
 import type { AppState, ProjectView } from "../src/shared/views";
 import { projectOfFocus } from "../src/ui/team/project";
+import * as enPrompts from "../src/shared/prompt";
+import * as zhPrompts from "../src/shared/prompt-zh";
 
 const worker: OrcaWorker = {
   api: { major: 1, minor: 9 },
@@ -455,5 +457,46 @@ describe("the program an OpenCode command runs on Windows", () => {
     expect(windowsProgram("opencode2", { PATH: "C:\\bin" }, fs)).toBeNull();
     expect(windowsProgram("opencode2", { PATH: "C:\\gone" }, fs)).toBeNull();
     expect(windowsProgram("opencode2", { PATH: "C:\\nowhere" }, fs)).toBeNull();
+  });
+});
+
+// #31: PowerShell and cmd can't run the extensionless `bin/agent-team` script; PowerShell hands it to Windows, which asks
+// "How do you want to open this file?". A `.cmd` beside it is what those shells find for `agent-team` (PATHEXT).
+describe("agent-team in PowerShell and cmd", () => {
+  const pluginRoot = join(__dirname, "..");
+  const script = () => readFileSync(join(pluginRoot, "bin", "agent-team.cmd"), "utf8");
+
+  it("ships bin\\agent-team.cmd beside the shell script, for PATHEXT to find", () => {
+    const pathext = ".COM;.EXE;.BAT;.CMD".split(";").map((ext) => `agent-team${ext.toLowerCase()}`);
+    expect(readdirSync(join(pluginRoot, "bin")).filter((name) => pathext.includes(name.toLowerCase()))).toEqual(["agent-team.cmd"]);
+  });
+
+  it("runs the same command as the shell script: dist/agent-team.cjs on Node, else on Orca's runtime as Node", () => {
+    const text = script();
+    expect(text).toContain('set "AGENT_TEAM_SCRIPT=%~dp0..\\dist\\agent-team.cjs"');
+    expect(text).toContain('node "%AGENT_TEAM_SCRIPT%" %*');
+    expect(text).toContain('set "ELECTRON_RUN_AS_NODE=1"');
+    expect(text).toContain('"%AGENT_TEAM_NODE%" "%AGENT_TEAM_SCRIPT%" %*');
+    expect(text).toMatch(/no Node\.js found to run the command\. 1>&2\r\nexit \/b 2\r\n$/);
+    // Every run passes its exit code on, so an agent sees a failed call fail.
+    expect(text.match(/%\*\r\nexit \/b %errorlevel%\r\n/g)).toHaveLength(2);
+  });
+
+  it("has Windows line endings, which cmd needs to find its labels, and git keeps them", () => {
+    const text = script();
+    expect(text.split("\r\n").length).toBe(text.split("\n").length);
+    expect(text.endsWith("\r\n")).toBe(true);
+    expect(readFileSync(join(pluginRoot, ".gitattributes"), "utf8")).toMatch(/^bin\/\*\.cmd -text$/m);
+  });
+
+  it("is what a chat on Windows is told to run from PowerShell or cmd", () => {
+    const bin = "C:\\Users\\me\\AppData\\Roaming\\orca\\plugins\\duegin.ensemble\\abc\\bin\\agent-team";
+    for (const note of [enPrompts.chatNote(bin), zhPrompts.chatNote(bin)]) {
+      expect(note).toContain(`'${bin}' status`);
+      expect(note).toContain(`& '${bin}.cmd' status`);
+      expect(note).toContain(`"${bin}.cmd" status`);
+    }
+    // macOS and Linux chats keep the one form.
+    for (const note of [enPrompts.chatNote("/plugins/ensemble/bin/agent-team"), zhPrompts.chatNote("/plugins/ensemble/bin/agent-team")]) expect(note).not.toContain(".cmd");
   });
 });

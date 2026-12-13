@@ -1,2 +1,4 @@
 bin/agent-team text eol=lf
 bin/orca-ensemble text eol=lf
+# cmd reads a batch file with Windows line endings; kept as they are, never converted.
+bin/*.cmd -text
