@@ -294,9 +294,12 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
 }
 
 /** What a retried launch gave up (the model, or the terminal), for the lead and the run's report. */
-function launchNoteText(agent: string, note: Exclude<LaunchNote, null>, lang: PromptLanguage): string {
+export function launchNoteText(agent: string, note: Exclude<LaunchNote, null>, lang: PromptLanguage): string {
   if (note === "chat") return lang === "zh" ? `${agent}：这个智能体只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent}: this agent takes a model only as a chat; it was started as one.`;
   if (note === "effort") return lang === "zh" ? `${agent}：这个智能体不接受所指定的推理强度，改用它自己的默认强度。` : `${agent}: this agent doesn't take that effort at launch; it runs its own default effort.`;
+  // OpenCode 2 gets its model on the session the launch hook prepares; when that fails, OpenCode can fall back to its
+  // built-in default rather than the configured model (#29).
+  if (agent === "opencode2") return lang === "zh" ? `${agent}：启动时没能给它设置模型，它可能在用 OpenCode 内置的默认模型。如果它的回合以「Model unavailable」失败，请关掉它的终端，再重新派发这项工作。` : `${agent}: its model could not be set at launch, so it may run OpenCode's built-in default model. If its turn fails with "Model unavailable", close its terminal and hand the work out again.`;
   return lang === "zh" ? `${agent}：这个智能体不在启动时接收模型，改用它自己配置的模型。` : `${agent}: this agent doesn't take a model at launch; it runs its configured model.`;
 }
 

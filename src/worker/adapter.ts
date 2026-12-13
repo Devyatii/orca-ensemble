@@ -12,7 +12,7 @@ import { delimiter, dirname, join, posix, win32 } from "node:path";
 import { chatHandleFromPaneKey, chatSessionId, isChatHandle, parseOmpModels, parsePiModels, type Surface } from "../shared/agents";
 import { commandLineTooLong, orcaCliName } from "../shared/paths";
 import { callerIs } from "./caller";
-import { takeHookLaunchNote } from "./hooks";
+import { takeHookLaunchNote, warmOpenCode } from "./hooks";
 
 /** The `orca` object Orca passes to the worker's activate(). Only what this plugin uses. */
 export interface OrcaWorker {
@@ -520,6 +520,26 @@ export class OrcaAdapter {
   }
 
   /**
+   * Readies what a launch's hook needs before Orca starts the agent, where that takes longer than the two seconds Orca
+   * gives the hook: OpenCode 2's background service, started and listing its models, so the hook can set the member's
+   * model on the session it prepares (#29). Launches into one folder at the same time share one wait. Replaced in tests.
+   */
+  prepareLaunch = async (agent: string, path: string): Promise<void> => {
+    if (agent !== "opencode2") return;
+    const key = `${agent}\n${path}`;
+    let warming = this.warming.get(key);
+    if (!warming) {
+      warming = warmOpenCode({ executable: agent, cwd: path }).then((warmed) => {
+        if (!warmed.ready) this.orca.log(`[ensemble] ${agent}: OpenCode's background service was not ready before the launch (${warmed.error}); its model may not be set.`);
+      });
+      this.warming.set(key, warming);
+      void warming.finally(() => this.warming.delete(key));
+    }
+    await warming;
+  };
+  private readonly warming = new Map<string, Promise<void>>();
+
+  /**
    * Starts an agent in the workspace at `path`, as a chat or in a terminal, with an optional model, effort and first
    * prompt. When Orca refuses the model, the launch is retried where the model works (an agent that takes one only as a
    * chat) or without it, and `note` says which. Throws LaunchRefused when Orca refuses the surface before starting.
@@ -537,6 +557,7 @@ export class OrcaAdapter {
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     if (input.focus) args.push("--focus");
+    if (hookModel) await this.prepareLaunch(input.agent, input.path);
     const result = await this.launchCli<{ outcome: { kind: string; handle?: string }; agentTerminalHandle?: string }>(args, 120_000, input.as);
     const terminalId = result.outcome?.handle ?? result.agentTerminalHandle;
     if (!terminalId) throw new Error(`Orca did not start ${input.agent}.`);
@@ -607,6 +628,7 @@ export class OrcaAdapter {
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     if (input.baseBranch) args.push("--base-branch", input.baseBranch);
+    if (hookModel) await this.prepareLaunch(input.agent, input.projectPath);
     const result = await this.launchCli<{ worktree: { id: string; path: string }; launch?: { outcome?: { kind?: string; handle?: string } }; agentTerminalHandle?: string }>(args, 180_000, input.as);
     const terminalId = result.launch?.outcome?.handle ?? result.agentTerminalHandle;
     if (!terminalId) throw new Error("Orca created the workspace but did not start the lead.");
