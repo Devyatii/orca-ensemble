@@ -334,15 +334,18 @@ export function modeChangedPrompt(mode: TeamMode | null, configured: TeamMode): 
 }
 
 /**
- * What a chat needs and a terminal gets from its launch hook: the `agent-team` command is not on a chat's PATH, so it is
- * called by its full path, and the team's messages arrive as Orca mail (answer them with agent-team, not Orca's reply).
- * On Windows a chat's shell can be PowerShell (Codex) or cmd, which can't run the extensionless script (#31): it gets
- * the `.cmd` beside it.
+ * What a chat needs and a terminal gets from its launch hook: chats have no PATH from the launch hook, so the plugin
+ * installs `agent-team` in ~/.local/bin (the stable `shim`) and the first message names it; without a shim (as on
+ * Windows) it falls back to the plugin's full path. The team's messages arrive as Orca mail (answer them with
+ * agent-team, not Orca's reply). On Windows a chat's shell can be PowerShell (Codex) or cmd, which can't run the
+ * extensionless script (#31): it gets the `.cmd` beside it.
  */
-export function chatNote(bin: string): string {
+export function chatNote(bin: string, shim: string | null = null): string {
   const run = isWindowsPath(bin)
     ? [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path, in the form for your shell:`, `  '${bin}' status          (Git Bash, sh)`, `  & '${bin}.cmd' status    (PowerShell)`, `  "${bin}.cmd" status      (cmd)`]
-    : [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path:`, `  '${bin}' status`];
+    : shim
+      ? [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat. Run the team's commands as \`${TEAM_BIN}\` (the plugin installed it; if your shell can't find it, run \`${shim}\`).`]
+      : [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path:`, `  '${bin}' status`];
   return [
     ...run,
     `Team messages from the lead or other members arrive as Orca mail (a message from "Ensemble"). Answer with \`${TEAM_BIN}\` tools, such as ${M.report}, not with \`orca orchestration reply\`.`,

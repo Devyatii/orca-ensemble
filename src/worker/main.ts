@@ -13,7 +13,7 @@ import type { AppState } from "../shared/views";
 import { OrcaAdapter, type OrcaWorker } from "./adapter";
 import { createApi } from "./api";
 import { CLIENT_BIN, handleClient } from "./client";
-import { installClientCommand, removeCurrent, writeCurrent } from "./client-install";
+import { installAgentTeamCommand, installClientCommand, removeCurrent, writeCurrent } from "./client-install";
 import { handleShim, initCollaboration, lastMessage, noteAgentWorking, onAgentStatus, startSweep } from "./collab";
 import { onAgentLaunch, onAgentPrompt, type HookDeps } from "./hooks";
 import { listenRetrying, listenWhenFree, privateSocketFolder } from "./listen";
@@ -45,7 +45,17 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   if (adopted.length) orca.log(`took in the teams of earlier versions from ${adopted.join(", ")}`);
   const store = new Store(dataDir(pluginRoot));
   await store.load();
-  initCollaboration(adapter, store, (lead) => teamOfLead(orca, lead), join(pluginRoot, "bin", "agent-team"));
+  // A chat has no PATH from the launch hook: give its first message a stable command to name. Best effort: without the
+  // shim (or on Windows), chats get the plugin's full path instead.
+  let teamShim: string | null = null;
+  if (process.platform !== "win32") {
+    try {
+      teamShim = installAgentTeamCommand(homedir());
+    } catch (error) {
+      orca.log(`installing agent-team in ~/.local/bin: ${String(error)}`);
+    }
+  }
+  initCollaboration(adapter, store, (lead) => teamOfLead(orca, lead), join(pluginRoot, "bin", "agent-team"), teamShim);
   const problems: string[] = [];
   if (!adapter.cliPath) problems.push("The orca CLI was not found (it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH), so members can't be started or messaged in the background.");
 
@@ -152,9 +162,10 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     const zh = locale.startsWith("zh");
     try {
       const path = installClientCommand(homedir());
+      const team = process.platform === "win32" ? null : installAgentTeamCommand(homedir());
       return zh
-        ? `已安装 ${path}。其他 agent 或终端可以运行 \`${CLIENT_BIN} help\` 来驱动团队（需要 ~/.local/bin 在 PATH 上，否则用完整路径）。`
-        : `Installed ${path}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`;
+        ? `已安装 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或终端可以运行 \`${CLIENT_BIN} help\` 来驱动团队（需要 ~/.local/bin 在 PATH 上，否则用完整路径）。`
+        : `Installed ${path}${team ? ` and ${team}` : ""}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`;
     } catch (error) {
       return zh ? `安装失败：${String(error)}` : `Could not install the command: ${String(error)}`;
     }
