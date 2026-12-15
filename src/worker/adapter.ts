@@ -9,7 +9,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { delimiter, dirname, join, posix, win32 } from "node:path";
-import { chatHandleFromPaneKey, chatSessionId, isChatHandle, parseOmpModels, parsePiModels, type Surface } from "../shared/agents";
+import { CHAT_HANDLE_PREFIX, chatHandleFromPaneKey, chatSessionId, isChatHandle, parseOmpModels, parsePiModels, type Surface } from "../shared/agents";
 import { commandLineTooLong, orcaCliName } from "../shared/paths";
 import { callerIs } from "./caller";
 import { takeHookLaunchNote, warmOpenCode } from "./hooks";
@@ -387,13 +387,14 @@ export class OrcaAdapter {
 
   /**
    * An agent's state when no status event told it yet (the worker just started, or its workspace isn't focused):
-   * idle when its terminal printed nothing for a while, else working. Cached for 10 s; null when the terminal is gone.
+   * idle when its terminal printed nothing for a while, else working; a chat's as `orca agent list` shows it (`path`: the
+   * chat's workspace). Cached for 10 s; null when the terminal is gone or the chat isn't listed.
    */
   private probes = new Map<string, { at: number; state: AgentState | null }>();
-  async probeState(terminalId: string): Promise<AgentState | null> {
+  async probeState(terminalId: string, path?: string | null): Promise<AgentState | null> {
     const known = this.agents.get(terminalId);
     if (known) return known.state;
-    if (isChatHandle(terminalId)) return null;
+    if (isChatHandle(terminalId)) return ((await this.listedChats(path)) ?? (path ? await this.listedChats() : null))?.get(terminalId) ?? null;
     const cached = this.probes.get(terminalId);
     if (cached && Date.now() - cached.at < 10_000) return cached.state;
     let state: AgentState | null = null;
@@ -406,6 +407,31 @@ export class OrcaAdapter {
     }
     this.probes.set(terminalId, { at: Date.now(), state });
     return state;
+  }
+
+  /**
+   * The states of the chats `orca agent list` shows (of the workspace at `path`, or all), by handle: agents.list names a
+   * chat only by its agent's session, which a worker learns from a status event, and a chat idle since before the worker
+   * started sends none (#38). Cached for 10 s; null when the CLI can't tell.
+   */
+  private chatListings = new Map<string, { at: number; chats: Promise<Map<string, AgentState> | null> }>();
+  private listedChats(path?: string | null): Promise<Map<string, AgentState> | null> {
+    const scope = path ?? "";
+    const cached = this.chatListings.get(scope);
+    if (cached && Date.now() - cached.at < 10_000) return cached.chats;
+    type Listed = { agents?: { kind?: string; orcaSessionId?: string; paneKey?: string; state?: AgentState }[] };
+    const chats = this.runCli<Listed>(["agent", "list", ...(path ? ["--worktree", `path:${path}`] : [])], 15_000)
+      .then((result) => {
+        const states = new Map<string, AgentState>();
+        for (const row of result.agents ?? []) {
+          const handle = chatHandleFromPaneKey(row.paneKey) ?? (row.kind === "chat" && row.orcaSessionId ? `${CHAT_HANDLE_PREFIX}${row.orcaSessionId}` : null);
+          if (handle && row.state) states.set(handle, row.state);
+        }
+        return states;
+      })
+      .catch(() => null);
+    this.chatListings.set(scope, { at: Date.now(), chats });
+    return chats;
   }
 
   async listWorkspaces(): Promise<WorkspaceRow[]> {

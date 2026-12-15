@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +7,7 @@ import { OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { handleShim, initCollaboration, onAgentStatus } from "../src/worker/collab";
 import { LAUNCH_MARKER, onAgentLaunch, OPENCODE_HOOK_BUDGET_MS, parseDirective, shellQuote, shellTokens, shellWords, takeHookLaunchNote, type HookDeps } from "../src/worker/hooks";
 import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
-import { Store, type LeadSession } from "../src/worker/store";
+import { MEMBER_LAUNCH_TTL_MS, Store, type LeadSession } from "../src/worker/store";
 import { lastReplyFromScreen, typedAfter } from "../src/worker/transcripts";
 import { addTasks, claimTask, createRun, finishMember, updateMember, upsertMember, type Run } from "../src/shared/collab";
 import { checkTeam, type Team } from "../src/shared/team";
@@ -256,6 +256,37 @@ describe("delegation through agent-team", () => {
     expect(launch.prompt).toContain("Write notes/a.txt");
   });
 
+  it("gives work to an idle chat member of an earlier run after the worker restarted, instead of calling it busy (#38)", async () => {
+    // A restarted worker has had no status event from a chat that has stayed idle since: only `orca agent list` knows it.
+    class RestartedOrca extends FakeOrca {
+      listCalls: string[][] = [];
+      override async runCli<T>(args: string[]): Promise<T> {
+        if (args[0] !== "agent" || args[1] !== "list") return super.runCli<T>(args);
+        this.listCalls.push(args);
+        return { agents: [{ orcaSessionId: "old1", kind: "chat", agent: "codex", state: "done", paneKey: "structured-agent-session-old1:pane1" }] } as T;
+      }
+    }
+    const restarted = new RestartedOrca();
+    initCollaboration(restarted, store, async (session) => ({ team: session.team, source: "the test team" }), "/plugins/ensemble/bin/agent-team");
+    const chatted = checkTeam({
+      version: 1,
+      name: "chat",
+      mode: "delegation",
+      lead: { agent: "claude", model: "haiku", surface: "terminal" },
+      roles: [{ name: "writer", agent: "codex", model: "gpt-5.5", surface: "chat", folders: ["notes"], instructions: "Writes notes." }],
+    });
+    if (!chatted.ok) throw new Error(chatted.errors.join("\n"));
+    await store.setLead({ ...lead("delegation"), team: chatted.team });
+    const old = "structured-agent-session-old1";
+    await store.setMember({ terminalId: old, leadTerminalId: "lead1", role: "writer", agent: "codex", model: "gpt-5.5", surface: "chat", title: "writer", createdAt: new Date(Date.now() - 86_400_000).toISOString() });
+    const delegated = await shim("lead1", "delegate", { tasks: [{ role: "writer", task: "Write notes/b.txt" }], title: "Docs" });
+    expect(delegated.isError).toBe(false);
+    expect(delegated.text).not.toContain("busy");
+    expect(restarted.launched).toEqual([]);
+    expect(restarted.sent.filter((entry) => entry.terminalId === old).at(-1)?.text).toContain("Write notes/b.txt");
+    expect(restarted.listCalls[0]).toEqual(["agent", "list", "--worktree", `path:${root}`]);
+  });
+
   it("starts a pi member in a terminal even when its team asks for a chat, with the provider/id model", async () => {
     const piTeam = checkTeam({
       version: 1,
@@ -372,6 +403,23 @@ describe("agent-team help", () => {
 });
 
 describe("team mode through agent-team", () => {
+  it("tells the lead why no member works when a role with work can't be started, instead of \"still working\" (#38)", async () => {
+    await store.setLead(lead("team"));
+    await shim("lead1", "brief", { brief: { title: "Todo", goal: "A todo list", requirements: ["three items"], acceptance: ["three lines"] }, tasks: [{ title: "Write the list", role: "writer" }] });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    const launch = vi.spyOn(fake, "launch").mockRejectedValue(new Error("no seat for writer"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect((await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel" })).isError).toBe(false);
+    const waited = await shim("lead1", "wait");
+    expect(waited.text).toContain("No member is working: the plugin could not start a member for writer (no seat for writer)");
+    expect(waited.text).not.toContain("Members are still working");
+    // Once the role is staffed (here when the lead edits the board), the note is gone.
+    launch.mockRestore();
+    await shim("lead1", "tasks", { update: [{ id: "T1", detail: "Three lines." }] });
+    expect(fake.launched).toHaveLength(1);
+    expect((await shim("lead1", "wait")).text).not.toContain("could not start");
+    vi.restoreAllMocks();
+  });
   it("needs a brief and the user's confirmation, then fills the board and starts the roles", async () => {
     await store.setLead(lead("team"));
     expect((await shim("lead1", "kickoff", { userConfirmation: "yes" })).text).toContain("No brief is recorded");
@@ -690,6 +738,40 @@ describe("members that ride Orca's orchestration", () => {
   });
 });
 
+describe("launch records in the index (#35)", () => {
+  const onDisk = () => Object.keys(JSON.parse(readFileSync(join(root, ".data", "index.json"), "utf8")).launches);
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+  it("drops a member's launch no hook took after 15 minutes, on any change to the index, and keeps a lead's for a day", async () => {
+    const member = { leadTerminalId: "lead1", role: "writer", agent: "claude", title: "writer" };
+    await store.addLaunch({ id: "L00000001", kind: "member", prompt: "x".repeat(1000), systemPrompt: "", member, createdAt: ago(MEMBER_LAUNCH_TTL_MS + 1000) });
+    await store.addLaunch({ id: "L00000002", kind: "member", prompt: "the task", systemPrompt: "", member, createdAt: ago(60_000) });
+    await store.addLaunch({ id: "L00000003", kind: "lead", prompt: "lead", systemPrompt: "", createdAt: ago(MEMBER_LAUNCH_TTL_MS + 1000) });
+    expect(onDisk().sort()).toEqual(["L00000002", "L00000003"]);
+    // A launch already in the file from an earlier version goes with the next change of any kind.
+    await store.updateIndex((index) => void (index.launches.L00000004 = { id: "L00000004", kind: "member", prompt: "", systemPrompt: "", createdAt: ago(3600_000) }));
+    await store.setLead(lead("team"));
+    expect(onDisk().sort()).toEqual(["L00000002", "L00000003"]);
+    expect(store.launch("L00000002")?.prompt).toBe("the task");
+  });
+
+  it("keeps no launch record for a member started as a chat, which has no launch hook", async () => {
+    const chatted = checkTeam({
+      version: 1,
+      name: "chat",
+      mode: "delegation",
+      lead: { agent: "claude", model: "haiku", surface: "terminal" },
+      roles: [{ name: "writer", agent: "codex", model: "gpt-5.5", surface: "chat", folders: ["notes"], instructions: "Writes notes." }, { name: "checker", agent: "codex", model: "gpt-5.5", surface: "terminal", folders: ["checks"], instructions: "Writes checks." }],
+    });
+    if (!chatted.ok) throw new Error(chatted.errors.join("\n"));
+    await store.setLead({ ...lead("delegation"), team: chatted.team });
+    await shim("lead1", "delegate", { tasks: [{ role: "writer", task: "Write notes/a.txt" }, { role: "checker", task: "Write checks/a.check" }], title: "Docs" });
+    // The terminal member's record waits for Orca's launch hook (the fake has none).
+    const terminal = fake.launched.find((entry) => entry.surface === "terminal")!;
+    expect(onDisk()).toEqual([terminal.prompt.match(LAUNCH_MARKER)![1]]);
+  });
+});
+
 describe("the launch hook", () => {
   const deps = (): HookDeps => ({ orca: worker, store, pluginRoot: "/plugins/agent-team", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" });
 
@@ -750,6 +832,21 @@ describe("the launch hook", () => {
     await store.addLaunch({ id: "L0000BBBB", kind: "member", prompt: "the task", systemPrompt: "", member: { leadTerminalId: "lead1", role: "worker", agent: "pi", title: "worker#1" }, model: "fluxcode-国模/deepseek-v4.1-flash", effort: "high", createdAt: new Date().toISOString() });
     const event = await onAgentLaunch(deps(), { agent: "pi", workspaceId: "p::/repo", terminalId: "t7", command: `pi '[ensemble:L0000BBBB]\nthe task'`, env: {} });
     expect(shellWords(event.command)).toEqual(["pi", "--model", "fluxcode-国模/deepseek-v4.1-flash", "--thinking", "high", "the task"]);
+  });
+
+  it("puts full access before the flag Orca passes the prompt as, not between the flag and the prompt (#34)", async () => {
+    // Orca starts antigravity, gemini and qoder as `<cmd> --prompt-interactive <prompt>`, and copilot as `<cmd> -i <prompt>`.
+    const cases: Array<[agent: string, command: string, flag: string, full: string[]]> = [
+      ["antigravity", "agy '--model' 'gemini-4-neon'", "--prompt-interactive", ["--dangerously-skip-permissions"]],
+      ["gemini", "gemini", "--prompt-interactive", ["--yolo"]],
+      ["copilot", "copilot", "-i", ["--yolo"]],
+    ];
+    for (const [k, [agent, command, flag, full]] of cases.entries()) {
+      const id = `L0000C0${k}0`;
+      await store.addLaunch({ id, kind: "member", prompt: "the task", systemPrompt: "", member: { leadTerminalId: "lead1", role: "editor", agent, title: "editor#1" }, createdAt: new Date().toISOString() });
+      const event = await onAgentLaunch(deps(), { agent, workspaceId: "p::/repo", terminalId: `t-${agent}`, command: `${command} ${flag} ${shellQuote(`[ensemble:${id}]\nthe task`)}`, env: {} });
+      expect(shellWords(event.command)).toEqual([...shellWords(command), ...full, flag, "the task"]);
+    }
   });
 
   it("keeps the shell syntax of Orca's compound omp launch, so omp still gets its fresh config", async () => {
