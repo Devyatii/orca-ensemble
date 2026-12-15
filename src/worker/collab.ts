@@ -210,7 +210,9 @@ async function agentAlive(terminalId: string, workspaceId: string | null): Promi
 async function isIdleAgent(terminalId: string, workspaceId: string | null): Promise<boolean> {
   if (!orca().stateOf(terminalId)) await refreshAgents(workspaceId);
   if (!orca().stateOf(terminalId)) {
-    const probed = await orca().probeState(terminalId);
+    // A chat is found in its team's workspace.
+    const lead = store.lead(store.member(terminalId)?.leadTerminalId ?? terminalId);
+    const probed = await orca().probeState(terminalId, lead?.path);
     return probed === "done" || probed === "waiting";
   }
   return orca().isIdle(terminalId);
@@ -484,6 +486,9 @@ async function closeActive(leadId: string, lang: PromptLanguage): Promise<string
 
 const staffing = new Set<string>();
 const isStaffing = (runId: string) => [...staffing].some((lock) => lock.startsWith(`${runId}:`));
+/** Why a role of a run could not be staffed at its last try, by `<run>:<role>`: for the lead, not only the plugin log (#38). */
+const staffFailures = new Map<string, { role: string; message: string }>();
+const staffFailuresOf = (runId: string) => [...staffFailures].filter(([lock]) => lock.startsWith(`${runId}:`)).map(([, failure]) => failure);
 
 /** Roles with ready work and no member that the plugin can still staff: known roles, while the run has room. */
 function staffableRoles(ctx: LeadContext, run: Run): string[] {
@@ -514,8 +519,10 @@ async function staff(runId: string): Promise<void> {
         return addPost(upsertMember(reopened, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now()), { author: "lead", agentId: run.leadAgentId, kind: "note", text: latest.language === "zh" ? `${memberName({ title: started.title, role: spec.name }, true)}为它的待办任务加入了运行。` : `${memberName({ title: started.title, role: spec.name })} joined the run for its open tasks.`, to: [], files: [] }, now()).run;
       });
       if (!started.continued) await attachWorker(ctx, run.leadAgentId, started, spec, current.language);
+      staffFailures.delete(lock);
     } catch (error) {
       console.error(`[ensemble] run ${runId}: could not staff ${role}`, error);
+      staffFailures.set(lock, { role: spec.name, message: error instanceof Error ? error.message : String(error) });
     } finally {
       staffing.delete(lock);
     }
@@ -1523,6 +1530,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
             if (attached) lines.push(`  ${attached}`);
           } catch (error) {
             lines.push(`- ${spec.name}: ${tr("not started", "未启动")}: ${error instanceof Error ? error.message : String(error)}`);
+            staffFailures.set(`${run.id}:${key(spec.name)}`, { role: spec.name, message: error instanceof Error ? error.message : String(error) });
           }
         }
       } finally {
@@ -1749,6 +1757,8 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       await store.mutate(run.id, (current) => ({ ...markCollected(current, now(), readSeq), notifiedRound: final ? Math.max(current.notifiedRound, current.round) : current.notifiedRound }));
       const endTurn = tr("End your turn now; the plugin messages you when the run needs you.", "现在结束你的回合；运行需要你时插件会给你发消息。");
       const stalled = promptsFor(lang).stalledLine(run);
+      // No member at work, and a role with work could not be started: that, not "still working", is why nothing moves.
+      const unstaffed = !final && run.mode === "team" && !workingMembers(run).length ? staffFailuresOf(run.id).filter((failure) => staffableRoles(ctx, run).some((role) => key(role) === key(failure.role))) : [];
       const head = final
         ? run.mode === "team"
           ? tr("The team run has finished. Check the done tasks against the brief's acceptance criteria, send back what misses them, and report to the user.", "团队运行已结束。请对照简报的验收标准检查已完成的任务，把不达标的打回，然后向用户汇报。") + (stalled ? `\n${stalled}` : "")
@@ -1757,7 +1767,12 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
           ? tr(`Plans wait for your approval: review them with ${L.tasks}, then end your turn.`, `有计划等你审批：用 ${L.tasks} 审批，然后结束你的回合。`)
           : run.members.some((member) => member.state === "attention")
             ? tr(`A member needs the user (a permission prompt or an error): tell the user which one. ${endTurn}`, `有成员需要用户处理（权限请求或出错）：告诉用户是哪一个。${endTurn}`)
-            : tr(`Members are still working. ${endTurn}`, `成员还在工作。${endTurn}`);
+            : unstaffed.length
+              ? tr(
+                  `No member is working: the plugin could not start a member for ${unstaffed.map((failure) => `${failure.role} (${failure.message})`).join("; ")}. It tries again every 30 seconds. Remove the cause, or give the tasks to another role (${L.tasks}), and tell the user if it needs them.`,
+                  `没有成员在工作：插件无法为 ${unstaffed.map((failure) => `${failure.role}（${failure.message}）`).join("；")} 启动成员，每 30 秒会重试一次。请排除原因，或把任务交给别的角色（${L.tasks}）；需要用户处理时告诉用户。`,
+                )
+              : tr(`Members are still working. ${endTurn}`, `成员还在工作。${endTurn}`);
       return leadMail(agent.id, ok(`${head}\n\n${text}`, { runId: run.id, final, members: run.members.map(({ role, title, state }) => ({ role, title, state })) }));
     },
   });

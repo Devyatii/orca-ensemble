@@ -256,6 +256,37 @@ describe("delegation through agent-team", () => {
     expect(launch.prompt).toContain("Write notes/a.txt");
   });
 
+  it("gives work to an idle chat member of an earlier run after the worker restarted, instead of calling it busy (#38)", async () => {
+    // A restarted worker has had no status event from a chat that has stayed idle since: only `orca agent list` knows it.
+    class RestartedOrca extends FakeOrca {
+      listCalls: string[][] = [];
+      override async runCli<T>(args: string[]): Promise<T> {
+        if (args[0] !== "agent" || args[1] !== "list") return super.runCli<T>(args);
+        this.listCalls.push(args);
+        return { agents: [{ orcaSessionId: "old1", kind: "chat", agent: "codex", state: "done", paneKey: "structured-agent-session-old1:pane1" }] } as T;
+      }
+    }
+    const restarted = new RestartedOrca();
+    initCollaboration(restarted, store, async (session) => ({ team: session.team, source: "the test team" }), "/plugins/ensemble/bin/agent-team");
+    const chatted = checkTeam({
+      version: 1,
+      name: "chat",
+      mode: "delegation",
+      lead: { agent: "claude", model: "haiku", surface: "terminal" },
+      roles: [{ name: "writer", agent: "codex", model: "gpt-5.5", surface: "chat", folders: ["notes"], instructions: "Writes notes." }],
+    });
+    if (!chatted.ok) throw new Error(chatted.errors.join("\n"));
+    await store.setLead({ ...lead("delegation"), team: chatted.team });
+    const old = "structured-agent-session-old1";
+    await store.setMember({ terminalId: old, leadTerminalId: "lead1", role: "writer", agent: "codex", model: "gpt-5.5", surface: "chat", title: "writer", createdAt: new Date(Date.now() - 86_400_000).toISOString() });
+    const delegated = await shim("lead1", "delegate", { tasks: [{ role: "writer", task: "Write notes/b.txt" }], title: "Docs" });
+    expect(delegated.isError).toBe(false);
+    expect(delegated.text).not.toContain("busy");
+    expect(restarted.launched).toEqual([]);
+    expect(restarted.sent.filter((entry) => entry.terminalId === old).at(-1)?.text).toContain("Write notes/b.txt");
+    expect(restarted.listCalls[0]).toEqual(["agent", "list", "--worktree", `path:${root}`]);
+  });
+
   it("starts a pi member in a terminal even when its team asks for a chat, with the provider/id model", async () => {
     const piTeam = checkTeam({
       version: 1,
@@ -372,6 +403,23 @@ describe("agent-team help", () => {
 });
 
 describe("team mode through agent-team", () => {
+  it("tells the lead why no member works when a role with work can't be started, instead of \"still working\" (#38)", async () => {
+    await store.setLead(lead("team"));
+    await shim("lead1", "brief", { brief: { title: "Todo", goal: "A todo list", requirements: ["three items"], acceptance: ["three lines"] }, tasks: [{ title: "Write the list", role: "writer" }] });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    const launch = vi.spyOn(fake, "launch").mockRejectedValue(new Error("no seat for writer"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect((await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel" })).isError).toBe(false);
+    const waited = await shim("lead1", "wait");
+    expect(waited.text).toContain("No member is working: the plugin could not start a member for writer (no seat for writer)");
+    expect(waited.text).not.toContain("Members are still working");
+    // Once the role is staffed (here when the lead edits the board), the note is gone.
+    launch.mockRestore();
+    await shim("lead1", "tasks", { update: [{ id: "T1", detail: "Three lines." }] });
+    expect(fake.launched).toHaveLength(1);
+    expect((await shim("lead1", "wait")).text).not.toContain("could not start");
+    vi.restoreAllMocks();
+  });
   it("needs a brief and the user's confirmation, then fills the board and starts the roles", async () => {
     await store.setLead(lead("team"));
     expect((await shim("lead1", "kickoff", { userConfirmation: "yes" })).text).toContain("No brief is recorded");
