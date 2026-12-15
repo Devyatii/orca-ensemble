@@ -289,6 +289,8 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
   if (started.note) notes.push(launchNoteText(spec.agent, started.note, lang));
   const { terminalId } = started;
   const ran = started.surface;
+  // A chat has no launch hook to take the launch's record.
+  if (ran === "chat") await store.dropLaunch(launchId);
   if (!store.member(terminalId)) await store.setMember({ terminalId, ...member, surface: ran, createdAt: now() });
   void orca().rename(terminalId, title);
   seenWorking.delete(terminalId);

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +7,7 @@ import { OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { handleShim, initCollaboration, onAgentStatus } from "../src/worker/collab";
 import { LAUNCH_MARKER, onAgentLaunch, OPENCODE_HOOK_BUDGET_MS, parseDirective, shellQuote, shellTokens, shellWords, takeHookLaunchNote, type HookDeps } from "../src/worker/hooks";
 import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
-import { Store, type LeadSession } from "../src/worker/store";
+import { MEMBER_LAUNCH_TTL_MS, Store, type LeadSession } from "../src/worker/store";
 import { lastReplyFromScreen, typedAfter } from "../src/worker/transcripts";
 import { addTasks, claimTask, createRun, finishMember, updateMember, upsertMember, type Run } from "../src/shared/collab";
 import { checkTeam, type Team } from "../src/shared/team";
@@ -735,6 +735,40 @@ describe("members that ride Orca's orchestration", () => {
     expect(reply.text).not.toContain("Stopped");
     expect(closed).toHaveBeenCalledWith(writer);
     expect(store.leadRun("lead1", false)!.status).toBe("closed");
+  });
+});
+
+describe("launch records in the index (#35)", () => {
+  const onDisk = () => Object.keys(JSON.parse(readFileSync(join(root, ".data", "index.json"), "utf8")).launches);
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+  it("drops a member's launch no hook took after 15 minutes, on any change to the index, and keeps a lead's for a day", async () => {
+    const member = { leadTerminalId: "lead1", role: "writer", agent: "claude", title: "writer" };
+    await store.addLaunch({ id: "L00000001", kind: "member", prompt: "x".repeat(1000), systemPrompt: "", member, createdAt: ago(MEMBER_LAUNCH_TTL_MS + 1000) });
+    await store.addLaunch({ id: "L00000002", kind: "member", prompt: "the task", systemPrompt: "", member, createdAt: ago(60_000) });
+    await store.addLaunch({ id: "L00000003", kind: "lead", prompt: "lead", systemPrompt: "", createdAt: ago(MEMBER_LAUNCH_TTL_MS + 1000) });
+    expect(onDisk().sort()).toEqual(["L00000002", "L00000003"]);
+    // A launch already in the file from an earlier version goes with the next change of any kind.
+    await store.updateIndex((index) => void (index.launches.L00000004 = { id: "L00000004", kind: "member", prompt: "", systemPrompt: "", createdAt: ago(3600_000) }));
+    await store.setLead(lead("team"));
+    expect(onDisk().sort()).toEqual(["L00000002", "L00000003"]);
+    expect(store.launch("L00000002")?.prompt).toBe("the task");
+  });
+
+  it("keeps no launch record for a member started as a chat, which has no launch hook", async () => {
+    const chatted = checkTeam({
+      version: 1,
+      name: "chat",
+      mode: "delegation",
+      lead: { agent: "claude", model: "haiku", surface: "terminal" },
+      roles: [{ name: "writer", agent: "codex", model: "gpt-5.5", surface: "chat", folders: ["notes"], instructions: "Writes notes." }, { name: "checker", agent: "codex", model: "gpt-5.5", surface: "terminal", folders: ["checks"], instructions: "Writes checks." }],
+    });
+    if (!chatted.ok) throw new Error(chatted.errors.join("\n"));
+    await store.setLead({ ...lead("delegation"), team: chatted.team });
+    await shim("lead1", "delegate", { tasks: [{ role: "writer", task: "Write notes/a.txt" }, { role: "checker", task: "Write checks/a.check" }], title: "Docs" });
+    // The terminal member's record waits for Orca's launch hook (the fake has none).
+    const terminal = fake.launched.find((entry) => entry.surface === "terminal")!;
+    expect(onDisk()).toEqual([terminal.prompt.match(LAUNCH_MARKER)![1]]);
   });
 });
 
