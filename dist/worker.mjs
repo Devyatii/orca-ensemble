@@ -8126,6 +8126,7 @@ function shellQuote(word) {
 }
 var LAUNCH_MARKER = /^\[ensemble:(L[0-9A-F]{8})\]\n?/;
 var TEAM_DIRECTIVE = /^@team(?:[ \t]+([^\n]*))?(?:\n|$)/i;
+var PROMPT_FLAGS = /* @__PURE__ */ new Set(["--prompt", "-p", "--prompt-interactive", "-i"]);
 function parseDirective(prompt) {
   const match = prompt.match(TEAM_DIRECTIVE);
   if (!match) return null;
@@ -8398,7 +8399,7 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
     }
   }
   const dashes = words.indexOf("--", 1);
-  const promptFlag = promptIndex > 1 && (words[promptIndex - 1] === "--prompt" || words[promptIndex - 1] === "-p");
+  const promptFlag = promptIndex > 1 && PROMPT_FLAGS.has(words[promptIndex - 1]);
   const optionsEnd = dashes > 0 && dashes < promptIndex ? dashes : promptFlag ? promptIndex - 1 : promptIndex;
   const added = (...values) => values.map((value) => ({ value }));
   let next = [...tokens];
@@ -8698,13 +8699,14 @@ var OrcaAdapter = class _OrcaAdapter {
   }
   /**
    * An agent's state when no status event told it yet (the worker just started, or its workspace isn't focused):
-   * idle when its terminal printed nothing for a while, else working. Cached for 10 s; null when the terminal is gone.
+   * idle when its terminal printed nothing for a while, else working; a chat's as `orca agent list` shows it (`path`: the
+   * chat's workspace). Cached for 10 s; null when the terminal is gone or the chat isn't listed.
    */
   probes = /* @__PURE__ */ new Map();
-  async probeState(terminalId) {
+  async probeState(terminalId, path) {
     const known = this.agents.get(terminalId);
     if (known) return known.state;
-    if (isChatHandle(terminalId)) return null;
+    if (isChatHandle(terminalId)) return (await this.listedChats(path) ?? (path ? await this.listedChats() : null))?.get(terminalId) ?? null;
     const cached2 = this.probes.get(terminalId);
     if (cached2 && Date.now() - cached2.at < 1e4) return cached2.state;
     let state = null;
@@ -8717,6 +8719,27 @@ var OrcaAdapter = class _OrcaAdapter {
     }
     this.probes.set(terminalId, { at: Date.now(), state });
     return state;
+  }
+  /**
+   * The states of the chats `orca agent list` shows (of the workspace at `path`, or all), by handle: agents.list names a
+   * chat only by its agent's session, which a worker learns from a status event, and a chat idle since before the worker
+   * started sends none (#38). Cached for 10 s; null when the CLI can't tell.
+   */
+  chatListings = /* @__PURE__ */ new Map();
+  listedChats(path) {
+    const scope = path ?? "";
+    const cached2 = this.chatListings.get(scope);
+    if (cached2 && Date.now() - cached2.at < 1e4) return cached2.chats;
+    const chats = this.runCli(["agent", "list", ...path ? ["--worktree", `path:${path}`] : []], 15e3).then((result) => {
+      const states = /* @__PURE__ */ new Map();
+      for (const row of result.agents ?? []) {
+        const handle = chatHandleFromPaneKey(row.paneKey) ?? (row.kind === "chat" && row.orcaSessionId ? `${CHAT_HANDLE_PREFIX}${row.orcaSessionId}` : null);
+        if (handle && row.state) states.set(handle, row.state);
+      }
+      return states;
+    }).catch(() => null);
+    this.chatListings.set(scope, { at: Date.now(), chats });
+    return chats;
   }
   async listWorkspaces() {
     const result = await this.orca.host.call("workspace.list", {});
@@ -9452,6 +9475,14 @@ async function writeAtomic(file, text2) {
   await writeFile2(temp, text2);
   await rename(temp, file);
 }
+var MEMBER_LAUNCH_TTL_MS = 15 * 6e4;
+var LAUNCH_TTL_MS = 24 * 36e5;
+function dropStaleLaunches(index, at = Date.now()) {
+  for (const [id, entry] of Object.entries(index.launches)) {
+    const age = at - Date.parse(entry.createdAt);
+    if (!(age < (entry.kind === "member" ? MEMBER_LAUNCH_TTL_MS : LAUNCH_TTL_MS))) delete index.launches[id];
+  }
+}
 var Store = class {
   constructor(dir) {
     this.dir = dir;
@@ -9567,6 +9598,7 @@ var Store = class {
   updateIndex(change) {
     const next = this.indexQueue.catch(() => void 0).then(async () => {
       change(this.index);
+      dropStaleLaunches(this.index);
       await writeAtomic(join4(this.dir, "index.json"), JSON.stringify(this.index, null, 2) + "\n");
       this.onChange(null);
     });
@@ -9603,14 +9635,17 @@ var Store = class {
   addLaunch(launch) {
     return this.updateIndex((index) => {
       index.launches[launch.id] = launch;
-      const old = Date.now() - 24 * 36e5;
-      for (const [id, entry] of Object.entries(index.launches)) if (Date.parse(entry.createdAt) < old) delete index.launches[id];
     });
   }
   takeLaunch(id) {
     const launch = this.index.launches[id];
     if (launch) void this.updateIndex((index) => void delete index.launches[id]);
     return launch;
+  }
+  /** Forgets a launch no hook will take (it started as a chat, which has no launch hook). */
+  dropLaunch(id) {
+    if (!this.index.launches[id]) return Promise.resolve();
+    return this.updateIndex((index) => void delete index.launches[id]);
   }
   // ----- Session state, as the tools read it
   sessionMode(leadTerminalId) {
@@ -9907,7 +9942,8 @@ async function agentAlive(terminalId, workspaceId) {
 async function isIdleAgent(terminalId, workspaceId) {
   if (!orca().stateOf(terminalId)) await refreshAgents(workspaceId);
   if (!orca().stateOf(terminalId)) {
-    const probed = await orca().probeState(terminalId);
+    const lead = store.lead(store.member(terminalId)?.leadTerminalId ?? terminalId);
+    const probed = await orca().probeState(terminalId, lead?.path);
     return probed === "done" || probed === "waiting";
   }
   return orca().isIdle(terminalId);
@@ -9966,6 +10002,7 @@ ${P.memberStartPrompt(ctx.team, spec, prompt)}`;
   if (started.note) notes.push(launchNoteText(spec.agent, started.note, lang));
   const { terminalId } = started;
   const ran = started.surface;
+  if (ran === "chat") await store.dropLaunch(launchId);
   if (!store.member(terminalId)) await store.setMember({ terminalId, ...member, surface: ran, createdAt: now() });
   void orca().rename(terminalId, title);
   seenWorking.delete(terminalId);
@@ -10101,6 +10138,8 @@ async function closeActive(leadId, lang) {
 }
 var staffing = /* @__PURE__ */ new Set();
 var isStaffing = (runId) => [...staffing].some((lock) => lock.startsWith(`${runId}:`));
+var staffFailures = /* @__PURE__ */ new Map();
+var staffFailuresOf = (runId) => [...staffFailures].filter(([lock]) => lock.startsWith(`${runId}:`)).map(([, failure2]) => failure2);
 function staffableRoles(ctx, run) {
   if (run.members.filter((member) => !member.retired).length >= MAX_TEAM_SIZE) return [];
   return unstaffedRoles(run).filter((role) => {
@@ -10129,8 +10168,10 @@ async function staff(runId) {
         return addPost(upsertMember(reopened, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now()), { author: "lead", agentId: run.leadAgentId, kind: "note", text: latest.language === "zh" ? `${memberName({ title: started.title, role: spec.name }, true)}为它的待办任务加入了运行。` : `${memberName({ title: started.title, role: spec.name })} joined the run for its open tasks.`, to: [], files: [] }, now()).run;
       });
       if (!started.continued) await attachWorker(ctx, run.leadAgentId, started, spec, current.language);
+      staffFailures.delete(lock);
     } catch (error2) {
       console.error(`[ensemble] run ${runId}: could not staff ${role}`, error2);
+      staffFailures.set(lock, { role: spec.name, message: error2 instanceof Error ? error2.message : String(error2) });
     } finally {
       staffing.delete(lock);
     }
@@ -10985,6 +11026,7 @@ ${check.errors.map((error2) => `- ${error2}`).join("\n")}`);
             if (attached) lines.push(`  ${attached}`);
           } catch (error2) {
             lines.push(`- ${spec.name}: ${tr("not started", "未启动")}: ${error2 instanceof Error ? error2.message : String(error2)}`);
+            staffFailures.set(`${run.id}:${key(spec.name)}`, { role: spec.name, message: error2 instanceof Error ? error2.message : String(error2) });
           }
         }
       } finally {
@@ -11199,8 +11241,12 @@ ${message}` : message)).catch(() => false);
       await store.mutate(run.id, (current) => ({ ...markCollected(current, now(), readSeq), notifiedRound: final ? Math.max(current.notifiedRound, current.round) : current.notifiedRound }));
       const endTurn = tr("End your turn now; the plugin messages you when the run needs you.", "现在结束你的回合；运行需要你时插件会给你发消息。");
       const stalled = promptsFor(lang).stalledLine(run);
+      const unstaffed = !final && run.mode === "team" && !workingMembers(run).length ? staffFailuresOf(run.id).filter((failure2) => staffableRoles(ctx, run).some((role) => key(role) === key(failure2.role))) : [];
       const head = final ? run.mode === "team" ? tr("The team run has finished. Check the done tasks against the brief's acceptance criteria, send back what misses them, and report to the user.", "团队运行已结束。请对照简报的验收标准检查已完成的任务，把不达标的打回，然后向用户汇报。") + (stalled ? `
-${stalled}` : "") : tr("Every member has finished.", "所有成员都已完成。") : pendingPlans(run).length ? tr(`Plans wait for your approval: review them with ${L.tasks}, then end your turn.`, `有计划等你审批：用 ${L.tasks} 审批，然后结束你的回合。`) : run.members.some((member) => member.state === "attention") ? tr(`A member needs the user (a permission prompt or an error): tell the user which one. ${endTurn}`, `有成员需要用户处理（权限请求或出错）：告诉用户是哪一个。${endTurn}`) : tr(`Members are still working. ${endTurn}`, `成员还在工作。${endTurn}`);
+${stalled}` : "") : tr("Every member has finished.", "所有成员都已完成。") : pendingPlans(run).length ? tr(`Plans wait for your approval: review them with ${L.tasks}, then end your turn.`, `有计划等你审批：用 ${L.tasks} 审批，然后结束你的回合。`) : run.members.some((member) => member.state === "attention") ? tr(`A member needs the user (a permission prompt or an error): tell the user which one. ${endTurn}`, `有成员需要用户处理（权限请求或出错）：告诉用户是哪一个。${endTurn}`) : unstaffed.length ? tr(
+        `No member is working: the plugin could not start a member for ${unstaffed.map((failure2) => `${failure2.role} (${failure2.message})`).join("; ")}. It tries again every 30 seconds. Remove the cause, or give the tasks to another role (${L.tasks}), and tell the user if it needs them.`,
+        `没有成员在工作：插件无法为 ${unstaffed.map((failure2) => `${failure2.role}（${failure2.message}）`).join("；")} 启动成员，每 30 秒会重试一次。请排除原因，或把任务交给别的角色（${L.tasks}）；需要用户处理时告诉用户。`
+      ) : tr(`Members are still working. ${endTurn}`, `成员还在工作。${endTurn}`);
       return leadMail(agent.id, ok(`${head}
 
 ${text2}`, { runId: run.id, final, members: run.members.map(({ role, title, state }) => ({ role, title, state })) }));
