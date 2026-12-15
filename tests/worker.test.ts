@@ -752,6 +752,21 @@ describe("the launch hook", () => {
     expect(shellWords(event.command)).toEqual(["pi", "--model", "fluxcode-国模/deepseek-v4.1-flash", "--thinking", "high", "the task"]);
   });
 
+  it("puts full access before the flag Orca passes the prompt as, not between the flag and the prompt (#34)", async () => {
+    // Orca starts antigravity, gemini and qoder as `<cmd> --prompt-interactive <prompt>`, and copilot as `<cmd> -i <prompt>`.
+    const cases: Array<[agent: string, command: string, flag: string, full: string[]]> = [
+      ["antigravity", "agy '--model' 'gemini-4-neon'", "--prompt-interactive", ["--dangerously-skip-permissions"]],
+      ["gemini", "gemini", "--prompt-interactive", ["--yolo"]],
+      ["copilot", "copilot", "-i", ["--yolo"]],
+    ];
+    for (const [k, [agent, command, flag, full]] of cases.entries()) {
+      const id = `L0000C0${k}0`;
+      await store.addLaunch({ id, kind: "member", prompt: "the task", systemPrompt: "", member: { leadTerminalId: "lead1", role: "editor", agent, title: "editor#1" }, createdAt: new Date().toISOString() });
+      const event = await onAgentLaunch(deps(), { agent, workspaceId: "p::/repo", terminalId: `t-${agent}`, command: `${command} ${flag} ${shellQuote(`[ensemble:${id}]\nthe task`)}`, env: {} });
+      expect(shellWords(event.command)).toEqual([...shellWords(command), ...full, flag, "the task"]);
+    }
+  });
+
   it("keeps the shell syntax of Orca's compound omp launch, so omp still gets its fresh config", async () => {
     // Orca starts omp behind a check that its fresh-session config exists, and points --config at it through the shell.
     const check = `printenv ORCA_OMP_FRESH_CONFIG >/dev/null && test -f "$ORCA_OMP_FRESH_CONFIG"`;

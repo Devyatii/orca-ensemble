@@ -70,6 +70,11 @@ export function shellQuote(word: string): string {
 export const LAUNCH_MARKER = /^\[ensemble:(L[0-9A-F]{8})\]\n?/;
 /** `@team [name] [mode]` on the first line of a new agent's first prompt. */
 export const TEAM_DIRECTIVE = /^@team(?:[ \t]+([^\n]*))?(?:\n|$)/i;
+/**
+ * The flags Orca passes a prompt as the value of: `--prompt` (OpenCode, mimo-code; `-p` its short form),
+ * `--prompt-interactive` (antigravity, gemini, qoder) and `-i` (copilot).
+ */
+const PROMPT_FLAGS = new Set(["--prompt", "-p", "--prompt-interactive", "-i"]);
 
 export function parseDirective(prompt: string): { name: string; mode: TeamMode | null; request: string } | null {
   const match = prompt.match(TEAM_DIRECTIVE);
@@ -414,9 +419,9 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     }
   }
   // Orca can end the options with `--` before the prompt (Claude's agent view: `claude --plugin-dir <dir> -- <prompt>`),
-  // or pass `--prompt <prompt>` / `-p <prompt>` (OpenCode). Every added flag goes before that boundary so it isn't read as the prompt.
+  // or pass the prompt as a flag's value (PROMPT_FLAGS). Every added flag goes before that boundary so it isn't read as the prompt.
   const dashes = words.indexOf("--", 1);
-  const promptFlag = promptIndex > 1 && (words[promptIndex - 1] === "--prompt" || words[promptIndex - 1] === "-p");
+  const promptFlag = promptIndex > 1 && PROMPT_FLAGS.has(words[promptIndex - 1]!);
   const optionsEnd = dashes > 0 && dashes < promptIndex ? dashes : promptFlag ? promptIndex - 1 : promptIndex;
   // Words the plugin adds or changes are quoted; every other word keeps the text it was written as.
   const added = (...values: string[]): ShellWord[] => values.map((value) => ({ value }));
