@@ -108,13 +108,19 @@ export function sharedCallerProblem(provider: string | null, detail?: string | n
  */
 export const CLI_MODEL_FLAGS: Readonly<Record<string, { model: string; effort?: string }>> = {
   pi: { model: "--model", effort: "--thinking" },
+  claude: { model: "--model", effort: "--effort" },
+  codex: { model: "--model" },
 };
 
-/** The words to add to an agent's command line for its model and effort, or null when its CLI flags are unknown. */
-export function cliModelArgs(agent: string, model: string | undefined, effort: string | undefined): string[] | null {
+/** The words to add to an agent's command line for its model and effort, or null when its CLI flags are unknown or already present. */
+export function cliModelArgs(agent: string, model: string | undefined, effort: string | undefined, existing: readonly string[] = []): string[] | null {
   const flags = CLI_MODEL_FLAGS[agent.trim()];
   if (!flags || !model) return null;
-  return [flags.model, model, ...(effort && flags.effort ? [flags.effort, effort] : [])];
+  const has = (flag: string) => existing.some((word) => word === flag || (flag === "--model" && (word === "-m" || word.startsWith("-m="))) || word.startsWith(`${flag}=`));
+  const args: string[] = [];
+  if (!has(flags.model)) args.push(flags.model, model);
+  if (effort && flags.effort && !has(flags.effort)) args.push(flags.effort, effort);
+  return args.length ? args : null;
 }
 
 // ----- Members run with full access
