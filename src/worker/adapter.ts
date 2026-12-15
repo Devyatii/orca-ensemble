@@ -563,7 +563,23 @@ export class OrcaAdapter {
     return marker ? marker[1]! : prompt;
   }
 
-  private async deliverFallback(terminalId: string, text: string): Promise<boolean> {
+  private async deliverFallback(terminalId: string, agent: string, text: string): Promise<boolean> {
+    // An accepted send can still land before the agent takes over the terminal.
+    try {
+      const { wait } = await this.runCli<{ wait: { satisfied: boolean } }>(
+        ["terminal", "wait", "--terminal", terminalId, "--for", "tui-idle", "--timeout-ms", "30000"],
+        35_000,
+      );
+      if (!wait.satisfied) {
+        this.orca.log(`[ensemble] fallback delivery to ${terminalId} skipped: the agent did not become ready for input.`);
+        return false;
+      }
+    } catch (error) {
+      this.orca.log(`[ensemble] fallback delivery to ${terminalId} skipped: could not wait for the agent (${String(error)}).`);
+      return false;
+    }
+    // OpenCode can report idle before its composer takes input.
+    if (agent === "opencode") await new Promise((resolve) => setTimeout(resolve, 2_000));
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (await this.send(terminalId, text)) return true;
       if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 400));
@@ -588,7 +604,7 @@ export class OrcaAdapter {
       const body = input.prompt.slice(marker[0].length);
       const fallbackText = skipped?.systemPrompt && input.agent === "claude" ? `${skipped.systemPrompt}\n\n${body}` : (skipped?.prompt || body);
       this.orca.log(`[ensemble] launch hook skipped for ${input.terminalId} (${input.agent}); delivering full assignment via fallback.`);
-      await this.deliverFallback(input.terminalId, fallbackText);
+      await this.deliverFallback(input.terminalId, input.agent, fallbackText);
     }
   }
 

@@ -135,7 +135,7 @@ describe("launch refusals", () => {
     }
   });
 
-  it("delivers the full assignment via fallback when the launch hook is skipped on a long prompt", async () => {
+  it.each([true, false])("waits for the terminal before falling back to send (ready: %s)", async (ready) => {
     if (process.platform === "win32") return;
     const dir = mkdtempSync(join(tmpdir(), "oat-mr-b-skip-"));
     const store = new Store(dir);
@@ -149,15 +149,19 @@ describe("launch refusals", () => {
       const calls: string[][] = [];
       vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
         calls.push(args);
+        if (args[0] === "terminal" && args[1] === "wait") return { wait: { satisfied: ready } };
         if (args[0] === "terminal" && args[1] === "send") return { send: { accepted: true } };
         return { outcome: { kind: "terminal", handle: "term_skip" } };
       }) as never);
       await adapter.launch({ path: "/repo", agent: "claude", model: "claude-sonnet-4-6", prompt: `[ensemble:L0000AB03]\n${longBody}`, surface: "terminal" });
-      expect(calls).toHaveLength(2);
+      expect(calls).toHaveLength(ready ? 3 : 2);
       expect(calls[0]![calls[0]!.indexOf("--prompt") + 1]).toBe("[ensemble:L0000AB03]");
-      expect(calls[1]!.slice(0, 4)).toEqual(["terminal", "send", "--terminal", "term_skip"]);
-      expect(calls[1]![calls[1]!.indexOf("--text") + 1]).toContain("System instructions");
-      expect(calls[1]![calls[1]!.indexOf("--text") + 1]).toContain(longBody);
+      expect(calls[1]).toEqual(["terminal", "wait", "--terminal", "term_skip", "--for", "tui-idle", "--timeout-ms", "30000"]);
+      if (ready) {
+        expect(calls[2]).toEqual(["terminal", "send", "--terminal", "term_skip", "--text", `System instructions
+
+${longBody}`, "--enter"]);
+      }
       expect(store.launch("L0000AB03")).toBeUndefined();
       expect(logs.some((line) => line.includes("launch hook skipped"))).toBe(true);
     } finally {
