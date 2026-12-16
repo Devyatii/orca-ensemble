@@ -3,6 +3,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { plannerPrompt } from "../src/shared/planner";
 import { OrcaAdapter, launchRefusal, type OrcaWorker } from "../src/worker/adapter";
+import { onAgentLaunch, OPENCODE_HOOK_BUDGET_MS, OPENCODE_WARM_CATALOG_MS, OPENCODE_WARM_START_MS, warmOpenCode, type HookDeps } from "../src/worker/hooks";
+import { launchNoteText } from "../src/worker/collab";
+import { Store } from "../src/worker/store";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const worker: OrcaWorker = {
   api: { major: 1, minor: 9 },
@@ -35,6 +41,28 @@ function launchOrca(refuse: (args: string[]) => string | null) {
 }
 
 describe("launch refusals", () => {
+  it.each(["opencode", "opencode2"])("focuses the %s terminal only after Orca returns its handle", async (agent) => {
+    const { adapter, calls } = launchOrca((args) => args.includes("--focus") ? "agent_launch_pane_already_live" : null);
+    const focus = vi.spyOn(adapter, "focusTerminal").mockImplementation(async () => {
+      expect(calls).toHaveLength(1);
+    });
+    await adapter.launch({ path: "/repo", agent, prompt: "the task", focus: true });
+    expect(calls[0]).not.toContain("--focus");
+    expect(focus).toHaveBeenCalledExactlyOnceWith("term_1");
+  });
+
+  it("reveals a new OpenCode workspace after its terminal starts", async () => {
+    const adapter = new OrcaAdapter(worker);
+    const launch = vi.spyOn(adapter, "runCli").mockResolvedValue({
+      worktree: { id: "workspace_1", path: "/worktree" },
+      launch: { outcome: { kind: "terminal", handle: "term_1" } },
+    } as never);
+    const focus = vi.spyOn(adapter, "focusTerminal").mockResolvedValue(undefined);
+    await adapter.createWorkspace({ projectPath: "/repo", name: "new", agent: "opencode", prompt: "the task" });
+    expect(launch.mock.calls[0]![0]).not.toContain("--activate");
+    expect(focus).toHaveBeenCalledExactlyOnceWith("term_1");
+  });
+
   it("knows the three refusals: as a chat, a model it can't pass, and dsh's model only in chat", () => {
     expect(launchRefusal(chatRefusal)).toBe("chat");
     expect(launchRefusal(zcodeRefusal)).toBe("model");
@@ -90,6 +118,158 @@ describe("launch refusals", () => {
   it("keeps a chat refusal for the caller, which retries in a terminal", async () => {
     const { adapter } = launchOrca((args) => (args.includes("chat") ? chatRefusal : null));
     await expect(adapter.launch({ path: "/repo", agent: "claude", prompt: "x", surface: "chat" })).rejects.toMatchObject({ reason: "chat" });
+  });
+
+  it("recognizes opencode2 and empty-catalog model refusals", () => {
+    expect(launchRefusal("Agent opencode2 does not support --model at launch.")).toBe("model");
+    expect(launchRefusal("Model protei/qwen is not available: model catalog is empty.")).toBe("model");
+    expect(launchRefusal("Unknown model protei/qwen for agent opencode.", "model_not_found")).toBe("model");
+  });
+
+  it("retries opencode with the same model without effort when effort is refused", async () => {
+    const { adapter, calls } = launchOrca((args) => (args.includes("--effort") ? "Agent opencode model protei/qwen does not support effort xhigh." : null));
+    const started = await adapter.launch({ path: "/repo", agent: "opencode", model: "protei/qwen", effort: "xhigh", prompt: "the task" });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toContain("--model");
+    expect(calls[1]).toContain("protei/qwen");
+    expect(calls[1]).not.toContain("--effort");
+    expect(started.note).toBe("effort");
+  });
+
+  it("launches opencode with its default model when Orca refuses the model or catalog is empty", async () => {
+    const { adapter, calls } = launchOrca((args) => (args.includes("--model") ? "Model protei/qwen is not available: model catalog is empty." : null));
+    const started = await adapter.launch({ path: "/repo", agent: "opencode", model: "protei/qwen", effort: "high", prompt: "the task" });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).not.toContain("--model");
+    expect(calls[1]).not.toContain("--effort");
+    expect(started.note).toBe("model");
+  });
+
+  it("omits --model for opencode2 terminal launches and reports unapplied settings when session seeding fails", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "oat-launch-"));
+    try {
+      const store = new Store(dir);
+      await store.load();
+      await store.addLaunch({ id: "L0000ABCD", kind: "member", prompt: "the task", systemPrompt: "", member: { leadTerminalId: "lead1", role: "writer", agent: "opencode2", title: "writer#1" }, model: "protei/qwen", effort: "high", createdAt: new Date().toISOString() });
+      const logs: string[] = [];
+      const hookDeps: HookDeps = {
+        orca: { ...worker, log: (m) => logs.push(m) },
+        store,
+        pluginRoot: "/plugins/ensemble",
+        socket: "/tmp/s.sock",
+        nodeBin: "/bin/node",
+        settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }),
+        locale: () => "en",
+        platform: "darwin",
+        seedOpenCodeSession: async () => null,
+      };
+      const adapter = new OrcaAdapter(worker);
+      const calls: string[][] = [];
+      adapter.prepareLaunch = async () => undefined;
+      vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+        calls.push(args);
+        await onAgentLaunch(hookDeps, { agent: "opencode2", workspaceId: "p::/repo", terminalId: "term_oc2", command: "opencode2 --prompt '[ensemble:L0000ABCD]\nthe task'", env: {} });
+        return { outcome: { kind: "terminal", handle: "term_oc2" } };
+      }) as never);
+      const started = await adapter.launch({ path: "/repo", agent: "opencode2", model: "protei/qwen", effort: "high", prompt: "[ensemble:L0000ABCD]\nthe task", surface: "terminal" });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).not.toContain("--model");
+      expect(calls[0]).not.toContain("--effort");
+      expect(started.note).toBe("model");
+      expect(logs.some((line) => line.includes("protei/qwen") && line.includes("high"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// #29: the launch hook prepares an OpenCode 2 session within Orca's two seconds, and a cold OpenCode service takes
+// several to start, then lists no models for a moment. The service is started, and its models waited for, before the
+// launch, where Orca sets no deadline.
+describe("OpenCode's background service before an OpenCode 2 launch", () => {
+  const answer = (rows: unknown[]) => ({ stdout: JSON.stringify({ data: rows }) });
+  const model = { providerID: "opencode-go", id: "deepseek-v4.1-flash" };
+
+  it("waits for a cold service to start, then for it to list models", async () => {
+    const calls: { file: string; args: string[]; timeout: number; cwd?: string }[] = [];
+    const replies = [answer([]), answer([]), answer([model])];
+    const warmed = await warmOpenCode({ executable: "opencode2", cwd: "/repo", os: "darwin", pollMs: 1 }, async (file, args, options) => {
+      calls.push({ file, args, timeout: options.timeout, cwd: options.cwd });
+      return replies.shift()!;
+    });
+    expect(warmed).toEqual({ ready: true });
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toEqual({ file: "opencode2", args: ["api", "GET", "/api/model?location%5Bdirectory%5D=%2Frepo"], timeout: OPENCODE_WARM_START_MS, cwd: "/repo" });
+    // The first call, which starts the service, gets far more than the hook's whole budget.
+    expect(OPENCODE_WARM_START_MS).toBeGreaterThan(5 * OPENCODE_HOOK_BUDGET_MS);
+    expect(calls[2]!.timeout).toBeLessThanOrEqual(OPENCODE_WARM_CATALOG_MS);
+  });
+
+  it("stops waiting for models after a few seconds, and says so", async () => {
+    let count = 0;
+    const warmed = await warmOpenCode({ executable: "opencode2", cwd: null, os: "linux", catalogMs: 30, pollMs: 5 }, async () => (count++, answer([])));
+    expect(warmed).toEqual({ ready: false, error: "OpenCode lists no models" });
+    expect(count).toBeGreaterThan(1);
+  });
+
+  it("waits for the launch's own model, which a service just started can list after its built-in ones (#37)", async () => {
+    const builtIn = { providerID: "opencode", id: "gpt-6.3-astra" };
+    const replies = [answer([builtIn]), answer([builtIn]), answer([builtIn, model])];
+    let count = 0;
+    const warmed = await warmOpenCode({ executable: "opencode2", cwd: "/repo", model: "opencode-go/deepseek-v4.1-flash#high", os: "darwin", pollMs: 1 }, async () => (count++, replies.shift()!));
+    expect(warmed).toEqual({ ready: true });
+    expect(count).toBe(3);
+    const missing = await warmOpenCode({ executable: "opencode2", cwd: null, model: "opencode-go/nope", os: "linux", catalogMs: 30, pollMs: 5 }, async () => answer([builtIn, model]));
+    expect(missing).toEqual({ ready: false, error: "OpenCode doesn't list opencode-go/nope" });
+  });
+
+  it("gives up at once when OpenCode can't run, and never throws", async () => {
+    let count = 0;
+    const warmed = await warmOpenCode({ executable: "opencode2", cwd: "/repo", os: "darwin" }, async () => {
+      count += 1;
+      throw Object.assign(new Error("spawn opencode2 ENOENT"), { code: "ENOENT" });
+    });
+    expect(warmed).toEqual({ ready: false, error: "spawn opencode2 ENOENT" });
+    expect(count).toBe(1);
+    // Windows: only an .exe can be started directly, as for the hook.
+    expect(await warmOpenCode({ executable: "opencode2", cwd: "C:\\repo", os: "win32", env: { PATH: "C:\\nowhere" } }, async () => answer([model]))).toEqual({ ready: false, error: "no opencode2.exe to run on PATH" });
+  });
+
+  it("is done before Orca launches an OpenCode 2 terminal whose hook sets the model, and for no other launch", async () => {
+    const order: string[] = [];
+    const adapter = new OrcaAdapter(worker);
+    adapter.prepareLaunch = async (agent, path, model) => {
+      order.push(`prepare ${agent} ${path} ${model}`);
+    };
+    vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+      order.push(args.slice(0, 2).join(" "));
+      const chat = args.includes("chat");
+      return { outcome: { kind: chat ? "structured" : "terminal", handle: chat ? "structured-agent-session-1" : "term_1" } };
+    }) as never);
+    await adapter.launch({ path: "/repo", agent: "opencode2", model: "opencode-go/deepseek-v4.1-flash", prompt: "[ensemble:L0000AB29]\nthe task", surface: "terminal" });
+    expect(order).toEqual(["prepare opencode2 /repo opencode-go/deepseek-v4.1-flash", "agent launch"]);
+    order.length = 0;
+    await adapter.launch({ path: "/repo", agent: "opencode2", model: "m", prompt: "the chat task", surface: "chat" });
+    await adapter.launch({ path: "/repo", agent: "claude", model: "haiku", prompt: "[ensemble:L0000AB30]\nthe task", surface: "terminal" });
+    expect(order).toEqual(["agent launch", "agent launch"]);
+  });
+
+  it("is done before a new workspace's OpenCode 2 lead starts, in the project", async () => {
+    const adapter = new OrcaAdapter(worker);
+    const prepared: string[] = [];
+    adapter.prepareLaunch = async (agent, path, model) => {
+      prepared.push(`${agent} ${path} ${model}`);
+    };
+    vi.spyOn(adapter, "runCli").mockResolvedValue({ worktree: { id: "w1", path: "/repo/.worktrees/x" }, launch: { outcome: { kind: "terminal", handle: "term_lead" } } } as never);
+    await adapter.createWorkspace({ projectPath: "/repo", name: "x", agent: "opencode2", model: "m", prompt: "[ensemble:L0000AB31]\nlead", surface: "terminal" });
+    expect(prepared).toEqual(["opencode2 /repo m"]);
+  });
+
+  it("tells the lead an OpenCode 2 member may be on OpenCode's own default model, not its configured one", () => {
+    expect(launchNoteText("opencode2", "model", "en")).toContain("may run OpenCode's built-in default model");
+    expect(launchNoteText("opencode2", "model", "en")).toContain('"Model unavailable"');
+    expect(launchNoteText("opencode2", "model", "zh")).toContain("OpenCode 内置的默认模型");
+    expect(launchNoteText("zcode", "model", "en")).toBe("zcode: this agent doesn't take a model at launch; it runs its configured model.");
   });
 });
 

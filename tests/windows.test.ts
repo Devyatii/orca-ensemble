@@ -1,7 +1,7 @@
 // Windows: Orca ships its CLI there as `resources\bin\orca.exe` (a native launcher, not a shell script), Node serves
 // local sockets as named pipes, PATH is split by `;` under a key of any case, and workspaces can be in WSL.
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,12 +9,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runOrca } from "../src/cli/orca-cli";
 import { cliBeside, cliCommand, cliFromEnv, cliMissing, terminalGone, cliOnPath, listModelsCommand, OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { createApi } from "../src/worker/api";
-import { onAgentLaunch, onAgentPrompt, type HookDeps } from "../src/worker/hooks";
+import { onAgentLaunch, onAgentPrompt, shellQuote, shellWords, takeHookLaunchNote, windowsProgram, type HookDeps } from "../src/worker/hooks";
 import { listenRetrying } from "../src/worker/listen";
 import { Store } from "../src/worker/store";
 import { baseName, commandLineTooLong, dataDir, isWslPath, orcaCliName, rootKey, socketPath } from "../src/shared/paths";
 import type { AppState, ProjectView } from "../src/shared/views";
 import { projectOfFocus } from "../src/ui/team/project";
+import * as enPrompts from "../src/shared/prompt";
+import * as zhPrompts from "../src/shared/prompt-zh";
 
 const worker: OrcaWorker = {
   api: { major: 1, minor: 9 },
@@ -403,5 +405,98 @@ describe("the launch hook on Windows", () => {
     expect(store.member("t2")).toBeFalsy();
     for (const path of ["C:\\repo", "\\\\server\\wsl$\\repo", "\\\\wslhost\\share", "\\\\?\\C:\\wsl$\\repo", "\\\\.\\pipe\\wsl$\\x"]) expect(isWslPath(path)).toBe(false);
     expect(isWslPath(null)).toBe(false);
+  });
+
+  // #27: OpenCode 2's `--standalone` server can start with no models; a `--prompt` that submits at once then fails with
+  // "Model unavailable" on a catalog default. The session is prepared on the background server, as on macOS and Linux.
+  it("prepares an OpenCode 2 session before the terminal attaches, as on macOS and Linux", async () => {
+    const seedOpenCodeSession = vi.fn(async () => ({ sessionId: "ses_win", submitted: true }));
+    await store.addLaunch({ id: "L0000AC27", kind: "member", prompt: "the task", systemPrompt: "", member: { leadTerminalId: "lead1", role: "writer", agent: "opencode2", title: "writer#1" }, model: "opencode-go/deepseek-v4.1-flash", createdAt: new Date().toISOString() });
+    const event = await onAgentLaunch({ ...deps(), seedOpenCodeSession }, {
+      agent: "opencode2", workspaceId: "p::C:\\repo", terminalId: "t_oc2", command: `opencode2 --standalone --auto --prompt ${shellQuote("[ensemble:L0000AC27]\nthe task")}`, env: {},
+    });
+    expect(seedOpenCodeSession).toHaveBeenCalledWith(expect.objectContaining({ executable: "opencode2", cwd: "C:\\repo", model: "opencode-go/deepseek-v4.1-flash", prompt: "the task" }));
+    expect(shellWords(event.command)).toEqual(["opencode2", "--auto", "--session", "ses_win"]);
+    expect(takeHookLaunchNote("L0000AC27")).toBeNull();
+  });
+});
+
+describe("the program an OpenCode command runs on Windows", () => {
+  const files = (entries: Record<string, string>) => ({
+    exists: (path: string) => Object.keys(entries).some((file) => file.toLowerCase() === path.toLowerCase()),
+    read: (path: string) => {
+      const file = Object.keys(entries).find((entry) => entry.toLowerCase() === path.toLowerCase());
+      if (file === undefined) throw new Error(`ENOENT ${path}`);
+      return entries[file]!;
+    },
+  });
+  const npmShim = (target: string) => `@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n"%dp0%\\${target}"   %*\r\n`;
+
+  it("runs the .exe an npm shim starts, as `npm install --prefix` puts opencode2.cmd on PATH", () => {
+    const bin = "C:\\tools\\orca-opencode2\\node_modules\\.bin";
+    const fs = files({ [`${bin}\\opencode2.cmd`]: npmShim("..\\@opencode\\cli\\bin\\opencode.exe"), "C:\\tools\\orca-opencode2\\node_modules\\@opencode\\cli\\bin\\opencode.exe": "" });
+    expect(windowsProgram("opencode2", { Path: `C:\\Windows;"${bin}"`, PATHEXT: ".COM;.EXE;.BAT;.CMD" }, fs)).toBe("C:\\tools\\orca-opencode2\\node_modules\\@opencode\\cli\\bin\\opencode.exe");
+    // A global install's shim, in an older `%~dp0` form.
+    const global = files({ "C:\\Users\\me\\AppData\\Roaming\\npm\\opencode2.cmd": `@"%~dp0\\node_modules\\@opencode\\cli\\bin\\opencode.exe"   %*\r\n`, "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@opencode\\cli\\bin\\opencode.exe": "" });
+    expect(windowsProgram("opencode2", { PATH: "C:\\Users\\me\\AppData\\Roaming\\npm" }, global)).toBe("C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@opencode\\cli\\bin\\opencode.exe");
+  });
+
+  it("takes the first match on PATH, an .exe as it is", () => {
+    const fs = files({ "C:\\scoop\\shims\\opencode2.exe": "", "C:\\later\\opencode2.cmd": npmShim("opencode.exe"), "C:\\later\\opencode.exe": "" });
+    expect(windowsProgram("opencode2", { PATH: "C:\\scoop\\shims;C:\\later" }, fs)).toBe("C:\\scoop\\shims\\opencode2.exe");
+    expect(windowsProgram("C:\\scoop\\shims\\opencode2", {}, fs)).toBe("C:\\scoop\\shims\\opencode2.exe");
+  });
+
+  it("reads the PATH key Node's spawn would keep when two differ in case", () => {
+    const fs = files({ "C:\\b\\opencode2.exe": "", "C:\\a\\opencode2.exe": "" });
+    expect(windowsProgram("opencode2", { Path: "C:\\a", PATH: "C:\\b" }, fs)).toBe("C:\\b\\opencode2.exe");
+  });
+
+  it("gives null rather than cmd.exe for a script it can't map to an .exe, or a command that isn't there", () => {
+    const fs = files({ "C:\\bin\\opencode2.cmd": "@node \"%~dp0\\opencode.js\" %*\r\n", "C:\\gone\\opencode2.cmd": npmShim("missing\\opencode.exe") });
+    expect(windowsProgram("opencode2", { PATH: "C:\\bin" }, fs)).toBeNull();
+    expect(windowsProgram("opencode2", { PATH: "C:\\gone" }, fs)).toBeNull();
+    expect(windowsProgram("opencode2", { PATH: "C:\\nowhere" }, fs)).toBeNull();
+  });
+});
+
+// #31: PowerShell and cmd can't run the extensionless `bin/agent-team` script; PowerShell hands it to Windows, which asks
+// "How do you want to open this file?". A `.cmd` beside it is what those shells find for `agent-team` (PATHEXT).
+describe("agent-team in PowerShell and cmd", () => {
+  const pluginRoot = join(__dirname, "..");
+  const script = () => readFileSync(join(pluginRoot, "bin", "agent-team.cmd"), "utf8");
+
+  it("ships bin\\agent-team.cmd beside the shell script, for PATHEXT to find", () => {
+    const pathext = ".COM;.EXE;.BAT;.CMD".split(";").map((ext) => `agent-team${ext.toLowerCase()}`);
+    expect(readdirSync(join(pluginRoot, "bin")).filter((name) => pathext.includes(name.toLowerCase()))).toEqual(["agent-team.cmd"]);
+  });
+
+  it("runs the same command as the shell script: dist/agent-team.cjs on Node, else on Orca's runtime as Node", () => {
+    const text = script();
+    expect(text).toContain('set "AGENT_TEAM_SCRIPT=%~dp0..\\dist\\agent-team.cjs"');
+    expect(text).toContain('node "%AGENT_TEAM_SCRIPT%" %*');
+    expect(text).toContain('set "ELECTRON_RUN_AS_NODE=1"');
+    expect(text).toContain('"%AGENT_TEAM_NODE%" "%AGENT_TEAM_SCRIPT%" %*');
+    expect(text).toMatch(/no Node\.js found to run the command\. 1>&2\r\nexit \/b 2\r\n$/);
+    // Every run passes its exit code on, so an agent sees a failed call fail.
+    expect(text.match(/%\*\r\nexit \/b %errorlevel%\r\n/g)).toHaveLength(2);
+  });
+
+  it("has Windows line endings, which cmd needs to find its labels, and git keeps them", () => {
+    const text = script();
+    expect(text.split("\r\n").length).toBe(text.split("\n").length);
+    expect(text.endsWith("\r\n")).toBe(true);
+    expect(readFileSync(join(pluginRoot, ".gitattributes"), "utf8")).toMatch(/^bin\/\*\.cmd -text$/m);
+  });
+
+  it("is what a chat on Windows is told to run from PowerShell or cmd", () => {
+    const bin = "C:\\Users\\me\\AppData\\Roaming\\orca\\plugins\\duegin.ensemble\\abc\\bin\\agent-team";
+    for (const note of [enPrompts.chatNote(bin), zhPrompts.chatNote(bin)]) {
+      expect(note).toContain(`'${bin}' status`);
+      expect(note).toContain(`& '${bin}.cmd' status`);
+      expect(note).toContain(`"${bin}.cmd" status`);
+    }
+    // macOS and Linux chats keep the one form.
+    for (const note of [enPrompts.chatNote("/plugins/ensemble/bin/agent-team"), zhPrompts.chatNote("/plugins/ensemble/bin/agent-team")]) expect(note).not.toContain(".cmd");
   });
 });

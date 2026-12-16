@@ -60,6 +60,9 @@ function fakeOrcaDocument(applyEditImpl?: (edit: { baseVersion: number; content:
   return {
     orcaStub,
     edits,
+    emitReadOnly() {
+      for (const handler of changeHandlers) handler({ version: 2, readOnly: true, content: { kind: "text", text: baseText } });
+    },
     async emitFlush() {
       await Promise.all([...flushHandlers].map((handler) => handler()));
     },
@@ -108,6 +111,27 @@ describe("team editor document session", () => {
     await fake.emitFlush();
     expect(fake.edits).toHaveLength(3);
     expect(JSON.parse(fake.edits[2]!.text).name).toBe("native-saved");
+    session.dispose?.();
+  });
+
+  it("settles a flush when a pending edit becomes read-only", async () => {
+    const fake = fakeOrcaDocument();
+    (globalThis as { window: unknown }).window = { orca: fake.orcaStub };
+    const session = await openDocument();
+    session.change(draft("pending"));
+    fake.emitReadOnly();
+    await fake.emitFlush();
+    expect(fake.edits).toHaveLength(0);
+    session.dispose?.();
+  });
+
+  it("handles write failures in native editor.flush", async () => {
+    const fake = fakeOrcaDocument(async () => { throw new Error("write failed"); });
+    (globalThis as { window: unknown }).window = { orca: fake.orcaStub };
+    const session = await openDocument();
+    session.change(draft("pending"));
+    await expect(fake.emitFlush()).resolves.toBeUndefined();
+    expect(fake.edits).toHaveLength(1);
     session.dispose?.();
   });
 

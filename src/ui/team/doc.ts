@@ -82,13 +82,17 @@ async function fallbackSession(doc: NonNullable<ReturnType<typeof orca>["documen
       clearTimeout(timer);
       timer = null;
     }
-    while (inFlight || dirty) {
-      if (inFlight) await inFlight;
-      if (dirty) await send();
+    while (!disposed) {
+      if (inFlight) {
+        await inFlight;
+        continue;
+      }
+      if (!dirty || latest.readOnly) break;
+      await send();
     }
   }
 
-  const flushSub = typeof orca()?.on === "function" ? orca().on("editor.flush", () => flush()) : { dispose() {} };
+  const flushSub = typeof orca()?.on === "function" ? orca().on("editor.flush", () => flush().catch(() => undefined)) : { dispose() {} };
 
   return {
     get value() {

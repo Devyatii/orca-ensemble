@@ -1,13 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { handleShim, initCollaboration, onAgentStatus } from "../src/worker/collab";
-import { LAUNCH_MARKER, onAgentLaunch, parseDirective, shellQuote, shellTokens, shellWords, type HookDeps } from "../src/worker/hooks";
+import { LAUNCH_MARKER, onAgentLaunch, OPENCODE_HOOK_BUDGET_MS, parseDirective, shellQuote, shellTokens, shellWords, takeHookLaunchNote, type HookDeps } from "../src/worker/hooks";
 import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
-import { Store, type LeadSession } from "../src/worker/store";
+import { MEMBER_LAUNCH_TTL_MS, Store, type LeadSession } from "../src/worker/store";
 import { lastReplyFromScreen, typedAfter } from "../src/worker/transcripts";
 import { addTasks, claimTask, createRun, finishMember, updateMember, upsertMember, type Run } from "../src/shared/collab";
 import { checkTeam, type Team } from "../src/shared/team";
@@ -60,7 +60,11 @@ class FakeOrca extends OrcaAdapter {
   override async readTerminal() {
     return [] as string[];
   }
-  override async runCli<T>(_args?: string[]): Promise<T> {
+  /** When each terminal last printed, as `orca terminal show` reports it; others show nothing. */
+  outputAt = new Map<string, number>();
+  override async runCli<T>(args?: string[]): Promise<T> {
+    const terminal = args?.[0] === "terminal" && args[1] === "show" ? args[args.indexOf("--terminal") + 1] : undefined;
+    if (terminal && this.outputAt.has(terminal)) return { terminal: { connected: true, lastOutputAt: this.outputAt.get(terminal) } } as T;
     return {} as T;
   }
   /** Help and other non-JSON probes answer like any other call (the CLI is "there"). */
@@ -256,6 +260,37 @@ describe("delegation through agent-team", () => {
     expect(launch.prompt).toContain("Write notes/a.txt");
   });
 
+  it("gives work to an idle chat member of an earlier run after the worker restarted, instead of calling it busy (#38)", async () => {
+    // A restarted worker has had no status event from a chat that has stayed idle since: only `orca agent list` knows it.
+    class RestartedOrca extends FakeOrca {
+      listCalls: string[][] = [];
+      override async runCli<T>(args: string[]): Promise<T> {
+        if (args[0] !== "agent" || args[1] !== "list") return super.runCli<T>(args);
+        this.listCalls.push(args);
+        return { agents: [{ orcaSessionId: "old1", kind: "chat", agent: "codex", state: "done", paneKey: "structured-agent-session-old1:pane1" }] } as T;
+      }
+    }
+    const restarted = new RestartedOrca();
+    initCollaboration(restarted, store, async (session) => ({ team: session.team, source: "the test team" }), "/plugins/ensemble/bin/agent-team");
+    const chatted = checkTeam({
+      version: 1,
+      name: "chat",
+      mode: "delegation",
+      lead: { agent: "claude", model: "haiku", surface: "terminal" },
+      roles: [{ name: "writer", agent: "codex", model: "gpt-5.5", surface: "chat", folders: ["notes"], instructions: "Writes notes." }],
+    });
+    if (!chatted.ok) throw new Error(chatted.errors.join("\n"));
+    await store.setLead({ ...lead("delegation"), team: chatted.team });
+    const old = "structured-agent-session-old1";
+    await store.setMember({ terminalId: old, leadTerminalId: "lead1", role: "writer", agent: "codex", model: "gpt-5.5", surface: "chat", title: "writer", createdAt: new Date(Date.now() - 86_400_000).toISOString() });
+    const delegated = await shim("lead1", "delegate", { tasks: [{ role: "writer", task: "Write notes/b.txt" }], title: "Docs" });
+    expect(delegated.isError).toBe(false);
+    expect(delegated.text).not.toContain("busy");
+    expect(restarted.launched).toEqual([]);
+    expect(restarted.sent.filter((entry) => entry.terminalId === old).at(-1)?.text).toContain("Write notes/b.txt");
+    expect(restarted.listCalls[0]).toEqual(["agent", "list", "--worktree", `path:${root}`]);
+  });
+
   it("starts a pi member in a terminal even when its team asks for a chat, with the provider/id model", async () => {
     const piTeam = checkTeam({
       version: 1,
@@ -372,6 +407,23 @@ describe("agent-team help", () => {
 });
 
 describe("team mode through agent-team", () => {
+  it("tells the lead why no member works when a role with work can't be started, instead of \"still working\" (#38)", async () => {
+    await store.setLead(lead("team"));
+    await shim("lead1", "brief", { brief: { title: "Todo", goal: "A todo list", requirements: ["three items"], acceptance: ["three lines"] }, tasks: [{ title: "Write the list", role: "writer" }] });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    const launch = vi.spyOn(fake, "launch").mockRejectedValue(new Error("no seat for writer"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect((await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel" })).isError).toBe(false);
+    const waited = await shim("lead1", "wait");
+    expect(waited.text).toContain("No member is working: the plugin could not start a member for writer (no seat for writer)");
+    expect(waited.text).not.toContain("Members are still working");
+    // Once the role is staffed (here when the lead edits the board), the note is gone.
+    launch.mockRestore();
+    await shim("lead1", "tasks", { update: [{ id: "T1", detail: "Three lines." }] });
+    expect(fake.launched).toHaveLength(1);
+    expect((await shim("lead1", "wait")).text).not.toContain("could not start");
+    vi.restoreAllMocks();
+  });
   it("needs a brief and the user's confirmation, then fills the board and starts the roles", async () => {
     await store.setLead(lead("team"));
     expect((await shim("lead1", "kickoff", { userConfirmation: "yes" })).text).toContain("No brief is recorded");
@@ -406,6 +458,18 @@ describe("team mode through agent-team", () => {
     expect((await shim(writer, "task", { action: "show", id: "T1" })).text).toContain("Result:\n  wrote three lines");
     expect((await shim(writer, "task", { action: "show" })).isError).toBe(true);
     expect((await shim("lead1", "board", { task: "T9" })).text).toContain("There is no task T9. Tasks: T1, T2.");
+  });
+
+  it("starts members for roles given work later only up to the team's maxMembers (#35)", async () => {
+    await store.setLead({ ...lead("team"), team: { ...team("team"), maxMembers: 1 } });
+    await shim("lead1", "brief", { brief: { title: "Todo", goal: "A todo list", requirements: ["three items"], acceptance: ["three lines"] }, tasks: [{ title: "Write the list", role: "writer" }] });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    expect((await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel" })).isError).toBe(false);
+    expect(fake.launched).toHaveLength(1);
+    // Work for a role with no member: the team is full, so no checker is started (the default of 8 would start one).
+    await shim("lead1", "tasks", { add: [{ title: "Write the checks", role: "checker" }] });
+    expect(fake.launched).toHaveLength(1);
+    expect(store.leadRun("lead1", true)!.members.map((member) => member.role)).toEqual(["writer"]);
   });
 });
 
@@ -690,6 +754,40 @@ describe("members that ride Orca's orchestration", () => {
   });
 });
 
+describe("launch records in the index (#35)", () => {
+  const onDisk = () => Object.keys(JSON.parse(readFileSync(join(root, ".data", "index.json"), "utf8")).launches);
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+  it("drops a member's launch no hook took after 15 minutes, on any change to the index, and keeps a lead's for a day", async () => {
+    const member = { leadTerminalId: "lead1", role: "writer", agent: "claude", title: "writer" };
+    await store.addLaunch({ id: "L00000001", kind: "member", prompt: "x".repeat(1000), systemPrompt: "", member, createdAt: ago(MEMBER_LAUNCH_TTL_MS + 1000) });
+    await store.addLaunch({ id: "L00000002", kind: "member", prompt: "the task", systemPrompt: "", member, createdAt: ago(60_000) });
+    await store.addLaunch({ id: "L00000003", kind: "lead", prompt: "lead", systemPrompt: "", createdAt: ago(MEMBER_LAUNCH_TTL_MS + 1000) });
+    expect(onDisk().sort()).toEqual(["L00000002", "L00000003"]);
+    // A launch already in the file from an earlier version goes with the next change of any kind.
+    await store.updateIndex((index) => void (index.launches.L00000004 = { id: "L00000004", kind: "member", prompt: "", systemPrompt: "", createdAt: ago(3600_000) }));
+    await store.setLead(lead("team"));
+    expect(onDisk().sort()).toEqual(["L00000002", "L00000003"]);
+    expect(store.launch("L00000002")?.prompt).toBe("the task");
+  });
+
+  it("keeps no launch record for a member started as a chat, which has no launch hook", async () => {
+    const chatted = checkTeam({
+      version: 1,
+      name: "chat",
+      mode: "delegation",
+      lead: { agent: "claude", model: "haiku", surface: "terminal" },
+      roles: [{ name: "writer", agent: "codex", model: "gpt-5.5", surface: "chat", folders: ["notes"], instructions: "Writes notes." }, { name: "checker", agent: "codex", model: "gpt-5.5", surface: "terminal", folders: ["checks"], instructions: "Writes checks." }],
+    });
+    if (!chatted.ok) throw new Error(chatted.errors.join("\n"));
+    await store.setLead({ ...lead("delegation"), team: chatted.team });
+    await shim("lead1", "delegate", { tasks: [{ role: "writer", task: "Write notes/a.txt" }, { role: "checker", task: "Write checks/a.check" }], title: "Docs" });
+    // The terminal member's record waits for Orca's launch hook (the fake has none).
+    const terminal = fake.launched.find((entry) => entry.surface === "terminal")!;
+    expect(onDisk()).toEqual([terminal.prompt.match(LAUNCH_MARKER)![1]]);
+  });
+});
+
 describe("the launch hook", () => {
   const deps = (): HookDeps => ({ orca: worker, store, pluginRoot: "/plugins/agent-team", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" });
 
@@ -705,12 +803,14 @@ describe("the launch hook", () => {
     expect(event.env.AGENT_TEAM_SOCKET).toBe("/tmp/s.sock");
   });
 
-  it("names agent-team's folder for Orca's shell wrapper to restore after a login profile rebuilds PATH", async () => {
+  it("keeps agent-team on PATH without returning env keys reserved by Orca", async () => {
     const bin = join("/plugins/agent-team", "bin");
-    const plain = await onAgentLaunch(deps(), { agent: "codex", workspaceId: "p::/repo", terminalId: "t1", command: "codex", env: {} });
-    expect(plain.env.ORCA_AGENT_TEAMS_SHIM_DIR).toBe(bin);
-    const shared = await onAgentLaunch(deps(), { agent: "claude", workspaceId: "p::/repo", terminalId: "t1", command: "claude", env: { ORCA_AGENT_TEAMS_SHIM_DIR: "/orca/shims" } });
-    expect(shared.env.ORCA_AGENT_TEAMS_SHIM_DIR).toBe(`${bin}:/orca/shims`);
+    const event = await onAgentLaunch({ ...deps(), platform: "darwin" }, {
+      agent: "opencode2", workspaceId: "p::/repo", terminalId: "t1", command: "opencode2",
+      env: { PATH: "/usr/bin", ORCA_AGENT_TEAMS_SHIM_DIR: "/orca/shims", orca_context: "reserved", CUSTOM: "kept" },
+    });
+    expect(event.env).toMatchObject({ PATH: `${bin}:/usr/bin`, CUSTOM: "kept", AGENT_TEAM_SOCKET: "/tmp/s.sock" });
+    expect(Object.keys(event.env).some((key) => key.toUpperCase().startsWith("ORCA_"))).toBe(false);
   });
 
   it("ties a launch to its terminal, drops the marker, and gives Claude its standing instructions", async () => {
@@ -748,6 +848,21 @@ describe("the launch hook", () => {
     await store.addLaunch({ id: "L0000BBBB", kind: "member", prompt: "the task", systemPrompt: "", member: { leadTerminalId: "lead1", role: "worker", agent: "pi", title: "worker#1" }, model: "fluxcode-国模/deepseek-v4.1-flash", effort: "high", createdAt: new Date().toISOString() });
     const event = await onAgentLaunch(deps(), { agent: "pi", workspaceId: "p::/repo", terminalId: "t7", command: `pi '[ensemble:L0000BBBB]\nthe task'`, env: {} });
     expect(shellWords(event.command)).toEqual(["pi", "--model", "fluxcode-国模/deepseek-v4.1-flash", "--thinking", "high", "the task"]);
+  });
+
+  it("puts full access before the flag Orca passes the prompt as, not between the flag and the prompt (#34)", async () => {
+    // Orca starts antigravity, gemini and qoder as `<cmd> --prompt-interactive <prompt>`, and copilot as `<cmd> -i <prompt>`.
+    const cases: Array<[agent: string, command: string, flag: string, full: string[]]> = [
+      ["antigravity", "agy '--model' 'gemini-4-neon'", "--prompt-interactive", ["--dangerously-skip-permissions"]],
+      ["gemini", "gemini", "--prompt-interactive", ["--yolo"]],
+      ["copilot", "copilot", "-i", ["--yolo"]],
+    ];
+    for (const [k, [agent, command, flag, full]] of cases.entries()) {
+      const id = `L0000C0${k}0`;
+      await store.addLaunch({ id, kind: "member", prompt: "the task", systemPrompt: "", member: { leadTerminalId: "lead1", role: "editor", agent, title: "editor#1" }, createdAt: new Date().toISOString() });
+      const event = await onAgentLaunch(deps(), { agent, workspaceId: "p::/repo", terminalId: `t-${agent}`, command: `${command} ${flag} ${shellQuote(`[ensemble:${id}]\nthe task`)}`, env: {} });
+      expect(shellWords(event.command)).toEqual([...shellWords(command), ...full, flag, "the task"]);
+    }
   });
 
   it("keeps the shell syntax of Orca's compound omp launch, so omp still gets its fresh config", async () => {
@@ -811,18 +926,18 @@ describe("reading screens", () => {
 describe("team members whose turn ends before their work does", () => {
   const minuteAgo = () => new Date(Date.now() - 60_000).toISOString();
   /** A team run of two codex members, both at work for a minute; `tasks` go on its board. */
-  const teamRun = async (rounds: number, tasks: { title: string; role: string }[] = []): Promise<{ runId: string; writer: string; checker: string }> => {
+  const teamRun = async (rounds: number, tasks: { title: string; role: string }[] = [], ids: readonly [string, string] = ["term_w", "term_c"]): Promise<{ runId: string; writer: string; checker: string }> => {
     await store.setLead(lead("team"));
     const at = minuteAgo();
     let run = createRun({ id: "run_turns", leadAgentId: "lead1", workspaceId: "w", mode: "team", title: "t", rounds, language: "en", now: at });
-    for (const [role, terminalId] of [["writer", "term_w"], ["checker", "term_c"]] as const) {
+    for (const [role, terminalId] of [["writer", ids[0]], ["checker", ids[1]]] as const) {
       await store.setMember({ terminalId, leadTerminalId: "lead1", role, agent: "codex", surface: "terminal", title: role, createdAt: at });
       fake.agents.set(terminalId, { terminalId, title: null, agent: "codex", state: "working", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
       run = upsertMember(run, { role, agentId: terminalId, title: role, task: "" }, at);
     }
     run = addTasks(run, tasks, "lead", at).run;
     await store.create(run);
-    return { runId: run.id, writer: "term_w", checker: "term_c" };
+    return { runId: run.id, writer: ids[0], checker: ids[1] };
   };
   /** The member worked, and its turn ended a moment ago. */
   const turnEnds = async (terminalId: string) => {
@@ -863,6 +978,7 @@ describe("team members whose turn ends before their work does", () => {
   });
 
   it("fails a member whose agent is gone when its work can't reach it", { timeout: 30_000 }, async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { runId, writer, checker } = await teamRun(2);
     await turnEnds(checker);
     fake.gone.add(checker);
@@ -870,5 +986,109 @@ describe("team members whose turn ends before their work does", () => {
     await turnEnds(writer);
     expect(member(runId, checker).state).toBe("failed");
     expect(member(runId, writer).state).toBe("working");
+    // #32: the log dates the loss, so a terminal that vanished with no record of why at least says when.
+    expect(log.mock.calls.map((call) => String(call[0]))).toContainEqual(expect.stringMatching(new RegExp(`^\\[ensemble\\] run ${runId}: ${checker} is gone after \\d+(?:\\.\\d)? (?:s|min) of work; its work goes back to the board$`)));
+    log.mockRestore();
+  });
+
+  /** A member given its work two minutes ago, whose terminal last printed `silentFor` ms ago. */
+  const quietFor = async (runId: string, terminalId: string, silentFor: number) => {
+    await store.mutate(runId, (current) => updateMember(current, terminalId, { dispatchedAt: new Date(Date.now() - 120_000).toISOString() }, new Date().toISOString()));
+    fake.outputAt.set(terminalId, Date.now() - silentFor);
+  };
+
+  it("ends a short turn Orca never reported once the member's terminal has been silent for a minute, and takes the lead's message (#37)", async () => {
+    const { runId, writer, checker } = await teamRun(1, [], ["term_q1w", "term_q1c"]);
+    // The checker answered in a few seconds: no "working" and no "done" from Orca, whose listing still says working.
+    await quietFor(runId, checker, 90_000);
+    // The writer's terminal still prints: it is at work.
+    await quietFor(runId, writer, 2_000);
+    await shim("lead1", "wait");
+    expect(member(runId, checker).state).toBe("done");
+    expect(member(runId, writer).state).toBe("working");
+    // Orca may go on listing the checker as working; its silent terminal takes the lead's message all the same.
+    fake.busy(checker);
+    const sent = await shim("lead1", "send", { role: "checker", message: "One more check, please." });
+    expect(sent.isError).toBe(false);
+    expect(fake.sent.at(-1)).toMatchObject({ terminalId: checker });
+  });
+
+  it("ends a turn Orca called done without a working before it, once the terminal has been silent for a minute (#37)", async () => {
+    const { runId, checker } = await teamRun(1, [], ["term_q2w", "term_q2c"]);
+    await quietFor(runId, checker, 5_000);
+    fake.idle(checker);
+    await onAgentStatus({ terminalId: checker, state: "done" });
+    await shim("lead1", "wait");
+    // No "working" seen since its work: a "done" alone could be the idle start of that work.
+    expect(member(runId, checker).state).toBe("working");
+    fake.outputAt.set(checker, Date.now() - 90_000);
+    await shim("lead1", "wait");
+    expect(member(runId, checker).state).toBe("done");
+  });
+
+  it("keeps a member working whose silent terminal was just typed into, and a Claude member, whose transcript tells (#37)", async () => {
+    const { runId, writer, checker } = await teamRun(1, [], ["term_q3w", "term_q3c"]);
+    await quietFor(runId, checker, 90_000);
+    fake.noteWorking(checker);
+    await quietFor(runId, writer, 90_000);
+    await store.setMember({ ...store.member(writer)!, agent: "claude" });
+    await shim("lead1", "wait");
+    expect(member(runId, checker).state).toBe("working");
+    expect(member(runId, writer).state).toBe("working");
+  });
+});
+
+describe("OpenCode 2 launch hook", () => {
+  const deps = (): HookDeps => ({ orca: worker, store, pluginRoot: "/plugins/agent-team", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" });
+
+  it("keeps --auto and --session before --prompt and seeds within the 2s hook budget", async () => {
+    const seedOpenCodeSession = vi.fn(async () => ({ sessionId: "ses_oc2", submitted: true }));
+    await store.addLaunch({ id: "L0000AC01", kind: "member", prompt: "the task", systemPrompt: "", model: "protei/Qwen", effort: "high", createdAt: new Date().toISOString() });
+    const event = await onAgentLaunch({ ...deps(), platform: "darwin", seedOpenCodeSession }, {
+      agent: "opencode2", workspaceId: "p::/repo", terminalId: "t_oc2", command: `opencode2 --standalone --prompt ${shellQuote("[ensemble:L0000AC01]\nthe task")}`, env: {},
+    });
+    expect(seedOpenCodeSession).toHaveBeenCalledWith(expect.objectContaining({ executable: "opencode2", cwd: "/repo", model: "protei/Qwen", effort: "high", prompt: "the task", timeoutMs: OPENCODE_HOOK_BUDGET_MS }));
+    expect(OPENCODE_HOOK_BUDGET_MS).toBeLessThan(2_000);
+    expect(shellWords(event.command)).toEqual(["opencode2", "--session", "ses_oc2", "--auto"]);
+    expect(takeHookLaunchNote("L0000AC01")).toBeNull();
+  });
+
+  it("prepares a default session when Orca launches the v2 binary as opencode", async () => {
+    const seedOpenCodeSession = vi.fn(async () => "ses_default");
+    await store.addLaunch({ id: "L0000AC05", kind: "lead", prompt: "the task", systemPrompt: "", createdAt: new Date().toISOString() });
+    const event = await onAgentLaunch({ ...deps(), platform: "darwin", seedOpenCodeSession }, {
+      agent: "opencode", workspaceId: "p::/repo", terminalId: "t_oc", command: `opencode --standalone --prompt ${shellQuote("[ensemble:L0000AC05]\nthe task")}`, env: {},
+    });
+    expect(seedOpenCodeSession).toHaveBeenCalledWith(expect.objectContaining({ executable: "opencode", model: undefined }));
+    expect(event.command).toContain("'--session' 'ses_default'");
+  });
+
+  it("continues launch and reports unapplied settings when OpenCode 2 session seeding fails or times out", async () => {
+    const logs: string[] = [];
+    const customDeps = (): HookDeps => ({ ...deps(), orca: { ...worker, log: (m) => logs.push(m) }, platform: "darwin" });
+    await store.addLaunch({ id: "L0000AC02", kind: "member", prompt: "the task", systemPrompt: "", model: "protei/qwen", effort: "high", createdAt: new Date().toISOString() });
+    const failed = await onAgentLaunch({ ...customDeps(), seedOpenCodeSession: async () => null }, {
+      agent: "opencode2", workspaceId: "p::/repo", terminalId: "t_oc3", command: `opencode2 --standalone --prompt ${shellQuote("[ensemble:L0000AC02]\nthe task")}`, env: {},
+    });
+    expect(shellWords(failed.command)).toEqual(["opencode2", "--standalone", "--auto", "--prompt", "the task"]);
+    expect(takeHookLaunchNote("L0000AC02")).toBe("model");
+    expect(logs.at(-1)).toContain("protei/qwen");
+    expect(logs.at(-1)).toContain("high");
+
+    await store.addLaunch({ id: "L0000AC03", kind: "member", prompt: "the task", systemPrompt: "", model: "protei/qwen", effort: "xhigh", createdAt: new Date().toISOString() });
+    const effortOnly = await onAgentLaunch({ ...customDeps(), seedOpenCodeSession: async () => ({ sessionId: "ses_ok", note: "effort", error: "variant rejected" }) }, {
+      agent: "opencode2", workspaceId: "p::/repo", terminalId: "t_oc4", command: `opencode2 --prompt ${shellQuote("[ensemble:L0000AC03]\nthe task")}`, env: {},
+    });
+    expect(shellWords(effortOnly.command)).toEqual(["opencode2", "--session", "ses_ok", "--auto", "--prompt", "the task"]);
+    expect(takeHookLaunchNote("L0000AC03")).toBe("effort");
+    expect(logs.at(-1)).toContain("effort=xhigh");
+
+    await store.addLaunch({ id: "L0000AC04", kind: "member", prompt: "the task", systemPrompt: "", model: "protei/qwen", createdAt: new Date().toISOString() });
+    const threw = await onAgentLaunch({ ...customDeps(), seedOpenCodeSession: async () => { throw new Error("server down"); } }, {
+      agent: "opencode2", workspaceId: "p::/repo", terminalId: "t_oc5", command: `opencode2 --prompt ${shellQuote("[ensemble:L0000AC04]\nthe task")}`, env: {},
+    });
+    expect(shellWords(threw.command)).toEqual(["opencode2", "--auto", "--prompt", "the task"]);
+    expect(takeHookLaunchNote("L0000AC04")).toBe("model");
+    expect(logs.at(-1)).toContain("server down");
   });
 });
