@@ -41,6 +41,28 @@ function launchOrca(refuse: (args: string[]) => string | null) {
 }
 
 describe("launch refusals", () => {
+  it.each(["opencode", "opencode2"])("focuses the %s terminal only after Orca returns its handle", async (agent) => {
+    const { adapter, calls } = launchOrca((args) => args.includes("--focus") ? "agent_launch_pane_already_live" : null);
+    const focus = vi.spyOn(adapter, "focusTerminal").mockImplementation(async () => {
+      expect(calls).toHaveLength(1);
+    });
+    await adapter.launch({ path: "/repo", agent, prompt: "the task", focus: true });
+    expect(calls[0]).not.toContain("--focus");
+    expect(focus).toHaveBeenCalledExactlyOnceWith("term_1");
+  });
+
+  it("reveals a new OpenCode workspace after its terminal starts", async () => {
+    const adapter = new OrcaAdapter(worker);
+    const launch = vi.spyOn(adapter, "runCli").mockResolvedValue({
+      worktree: { id: "workspace_1", path: "/worktree" },
+      launch: { outcome: { kind: "terminal", handle: "term_1" } },
+    } as never);
+    const focus = vi.spyOn(adapter, "focusTerminal").mockResolvedValue(undefined);
+    await adapter.createWorkspace({ projectPath: "/repo", name: "new", agent: "opencode", prompt: "the task" });
+    expect(launch.mock.calls[0]![0]).not.toContain("--activate");
+    expect(focus).toHaveBeenCalledExactlyOnceWith("term_1");
+  });
+
   it("knows the three refusals: as a chat, a model it can't pass, and dsh's model only in chat", () => {
     expect(launchRefusal(chatRefusal)).toBe("chat");
     expect(launchRefusal(zcodeRefusal)).toBe("model");

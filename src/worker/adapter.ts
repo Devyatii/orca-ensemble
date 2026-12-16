@@ -242,6 +242,11 @@ export function listModelsCommand(agent: "pi" | "omp", os: NodeJS.Platform = pla
   return { file: shell, args: ["-lc", line] };
 }
 
+/** Orca can open the reserved pane before OpenCode attaches when the launch is revealed immediately. */
+function deferOpenCodeFocus(agent: string, surface: Surface): boolean {
+  return surface === "terminal" && (agent === "opencode" || agent === "opencode2");
+}
+
 export class OrcaAdapter {
   /** Agents by terminal id, kept from agent.status.changed and agents.list. */
   readonly agents = new Map<string, AgentRow & { workspaceId: string | null; workspaceListId?: string; at: number }>();
@@ -583,7 +588,8 @@ export class OrcaAdapter {
     const args = ["agent", "launch", "--agent", input.agent, "--worktree", `path:${input.path}`, "--surface", surface, "--prompt", input.prompt];
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
-    if (input.focus) args.push("--focus");
+    const focusAfterLaunch = input.focus && deferOpenCodeFocus(input.agent, surface);
+    if (input.focus && !focusAfterLaunch) args.push("--focus");
     if (hookModel) await this.prepareLaunch(input.agent, input.path);
     const result = await this.launchCli<{ outcome: { kind: string; handle?: string }; agentTerminalHandle?: string }>(args, 120_000, input.as);
     const terminalId = result.outcome?.handle ?? result.agentTerminalHandle;
@@ -591,6 +597,7 @@ export class OrcaAdapter {
     // Orca may still open a terminal when it couldn't check that the agent can be a chat there.
     const ran: Surface = result.outcome?.kind === "structured" || isChatHandle(terminalId) ? "chat" : "terminal";
     this.noteLaunched(terminalId, input.agent, ran);
+    if (focusAfterLaunch) await this.focusTerminal(terminalId);
     return { terminalId, surface: ran, hookNote: marker ? takeHookLaunchNote(marker[1]) : null };
   }
 
@@ -651,7 +658,9 @@ export class OrcaAdapter {
     const surface = input.surface ?? "terminal";
     const marker = input.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\](?:\n|$)/);
     const hookModel = input.agent === "opencode2" && surface === "terminal" && !!marker;
-    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", surface, "--prompt", input.prompt, "--activate"];
+    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", surface, "--prompt", input.prompt];
+    const focusAfterLaunch = deferOpenCodeFocus(input.agent, surface);
+    if (!focusAfterLaunch) args.push("--activate");
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     if (input.baseBranch) args.push("--base-branch", input.baseBranch);
@@ -661,6 +670,7 @@ export class OrcaAdapter {
     if (!terminalId) throw new Error("Orca created the workspace but did not start the lead.");
     const ran: Surface = result.launch?.outcome?.kind === "structured" || isChatHandle(terminalId) ? "chat" : "terminal";
     this.noteLaunched(terminalId, input.agent, ran);
+    if (focusAfterLaunch) await this.focusTerminal(terminalId);
     return { terminalId, workspaceId: result.worktree.id, path: result.worktree.path, surface: ran, hookNote: marker ? takeHookLaunchNote(marker[1]) : null };
   }
 
