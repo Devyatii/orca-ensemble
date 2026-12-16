@@ -223,7 +223,7 @@ async function isIdleAgent(terminalId: string, workspaceId: string | null): Prom
 }
 
 /** How long a member's terminal is silent before it counts as waiting for input, whatever Orca's status says (#37). */
-export const QUIET_TURN_MS = 60_000;
+const QUIET_TURN_MS = 60_000;
 
 /**
  * Whether a member's terminal has printed nothing, and had nothing typed into it, for QUIET_TURN_MS (since `since`, when
