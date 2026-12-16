@@ -34,10 +34,10 @@ describe("where an agent runs", () => {
   it("adds known CLI model flags when Orca couldn't pass them, without duplicating existing ones", () => {
     expect(cliModelArgs("pi", "fluxcode/deepseek-v4.1-flash", "high")).toEqual(["--model", "fluxcode/deepseek-v4.1-flash", "--thinking", "high"]);
     expect(cliModelArgs("pi", "fluxcode/deepseek-v4.1-flash", undefined)).toEqual(["--model", "fluxcode/deepseek-v4.1-flash"]);
-    expect(cliModelArgs("claude", "haiku", "low")).toEqual(["--model", "haiku", "--effort", "low"]);
-    expect(cliModelArgs("claude", "haiku", "low", ["claude", "--model", "haiku"])).toEqual(["--effort", "low"]);
-    expect(cliModelArgs("claude", "haiku", "low", ["claude", "-m", "haiku", "--effort=low"])).toBeNull();
-    expect(cliModelArgs("codex", "gpt-5.4", "high")).toEqual(["--model", "gpt-5.4"]);
+    expect(cliModelArgs("pi", "provider/model", "high", ["pi", "-m=provider/model"])).toEqual(["--thinking", "high"]);
+    expect(cliModelArgs("pi", "provider/model", "high", ["pi", "--model=provider/model", "--thinking=high"])).toBeNull();
+    expect(cliModelArgs("claude", "haiku", "low")).toBeNull();
+    expect(cliModelArgs("codex", "gpt-5.4", "high")).toBeNull();
     expect(cliModelArgs("zcode", "glm-5.4", "low")).toBeNull();
     expect(cliModelArgs("pi", undefined, "low")).toBeNull();
   });

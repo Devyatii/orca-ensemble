@@ -1096,10 +1096,10 @@ describe("OpenCode 2 launch hook", () => {
 describe("MR B launch hook flags, prompt flags, and TTL", () => {
   const deps = (): HookDeps => ({ orca: worker, store, pluginRoot: "/plugins/agent-team", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" });
 
-  it("places Claude/Codex flags before --prompt / -p without duplicating existing flags and restores long prompts", async () => {
+  it("preserves the flags Orca supplies for Claude and Codex and restores marked prompts", async () => {
     await store.addLaunch({ id: "L0000B001", kind: "member", prompt: "long claude task", systemPrompt: "You are writer", member: { leadTerminalId: "lead1", role: "writer", agent: "claude", model: "claude-sonnet-4-6", effort: "high", title: "writer#1" }, model: "claude-sonnet-4-6", effort: "high", createdAt: new Date().toISOString() });
-    const claudeEvent = await onAgentLaunch(deps(), { agent: "claude", workspaceId: "p::/repo", terminalId: "tb1", command: "claude -p '[ensemble:L0000B001]'", env: {} });
-    expect(shellWords(claudeEvent.command)).toEqual(["claude", "--append-system-prompt", "You are writer", "--model", "claude-sonnet-4-6", "--effort", "high", "--dangerously-skip-permissions", "-p", "long claude task"]);
+    const claudeEvent = await onAgentLaunch(deps(), { agent: "claude", workspaceId: "p::/repo", terminalId: "tb1", command: "claude --model claude-sonnet-4-6 --effort high -p '[ensemble:L0000B001]'", env: {} });
+    expect(shellWords(claudeEvent.command)).toEqual(["claude", "--model", "claude-sonnet-4-6", "--effort", "high", "--append-system-prompt", "You are writer", "--dangerously-skip-permissions", "-p", "long claude task"]);
     await store.updateIndex(() => undefined);
     expect(store.launch("L0000B001")).toBeUndefined();
 

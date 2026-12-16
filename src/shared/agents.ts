@@ -108,8 +108,6 @@ export function sharedCallerProblem(provider: string | null, detail?: string | n
  */
 export const CLI_MODEL_FLAGS: Readonly<Record<string, { model: string; effort?: string }>> = {
   pi: { model: "--model", effort: "--thinking" },
-  claude: { model: "--model", effort: "--effort" },
-  codex: { model: "--model" },
 };
 
 /** The words to add to an agent's command line for its model and effort, or null when its CLI flags are unknown or already present. */

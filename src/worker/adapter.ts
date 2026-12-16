@@ -733,11 +733,11 @@ export class OrcaAdapter {
         } catch (again) {
           if (!(again instanceof LaunchRefused) || again.reason !== "chat") throw again;
         }
-        const { hookNote, ...rest } = await run({ ...input, model: undefined, effort: undefined, surface: "terminal" });
+        const { hookNote, ...rest } = await run({ ...input, model: undefined, surface: "terminal" });
         return { ...rest, note: hookNote ?? "model" };
       }
       if (error.reason === "model" || error.reason === "model-chat") {
-        const { hookNote, ...rest } = await run({ ...input, model: undefined, effort: undefined });
+        const { hookNote, ...rest } = await run({ ...input, model: undefined });
         return { ...rest, note: hookNote ?? "model" };
       }
       throw error;

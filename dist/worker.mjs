@@ -181,9 +181,7 @@ function chatHandleFromPaneKey(paneKey) {
   return at < 0 ? paneKey : paneKey.slice(0, at);
 }
 var CLI_MODEL_FLAGS = {
-  pi: { model: "--model", effort: "--thinking" },
-  claude: { model: "--model", effort: "--effort" },
-  codex: { model: "--model" }
+  pi: { model: "--model", effort: "--thinking" }
 };
 function cliModelArgs(agent, model, effort, existing = []) {
   const flags = CLI_MODEL_FLAGS[agent.trim()];
@@ -8412,8 +8410,8 @@ async function onAgentLaunch(deps, event) {
     if (!inlinePrompt && !launch) return { ...event, env };
     prompt = inlinePrompt || launch?.prompt || word;
     const attempt = launchAttempts.get(launchId);
-    const model = event.agent === "pi" ? launch?.model ?? attempt?.model : attempt ? attempt.model : launch?.model;
-    const effort = event.agent === "pi" && !attempt?.model ? launch?.effort : attempt ? attempt.effort : launch?.effort;
+    const model = event.agent === "pi" ? attempt?.model ?? launch?.model : attempt ? attempt.model : launch?.model;
+    const effort = attempt ? attempt.effort : launch?.effort;
     cliArgs = cliModelArgs(event.agent, model, effort, words) ?? [];
     selectedModel = attempt?.model ?? launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
     selectedEffort = attempt ? attempt.effort : launch?.effort ?? launch?.lead?.team.lead.effort ?? launch?.member?.effort;
@@ -9070,11 +9068,11 @@ ${model ?? ""}`;
         } catch (again) {
           if (!(again instanceof LaunchRefused) || again.reason !== "chat") throw again;
         }
-        const { hookNote, ...rest } = await run({ ...input, model: void 0, effort: void 0, surface: "terminal" });
+        const { hookNote, ...rest } = await run({ ...input, model: void 0, surface: "terminal" });
         return { ...rest, note: hookNote ?? "model" };
       }
       if (error2.reason === "model" || error2.reason === "model-chat") {
-        const { hookNote, ...rest } = await run({ ...input, model: void 0, effort: void 0 });
+        const { hookNote, ...rest } = await run({ ...input, model: void 0 });
         return { ...rest, note: hookNote ?? "model" };
       }
       throw error2;

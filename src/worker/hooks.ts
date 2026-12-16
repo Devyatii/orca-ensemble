@@ -425,10 +425,9 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     if (!inlinePrompt && !launch) return { ...event, env };
     prompt = inlinePrompt || launch?.prompt || word;
     const attempt = launchAttempts.get(launchId);
-    const model = event.agent === "pi" ? launch?.model ?? attempt?.model : attempt ? attempt.model : launch?.model;
-    const effort = event.agent === "pi" && !attempt?.model ? launch?.effort : attempt ? attempt.effort : launch?.effort;
-    // Orca passes most agents their model; when a launch couldn't pass them (pi, or a fallback for claude/codex),
-    // add the CLI's own flags from the current attempt unless Orca already put them on the command line.
+    const model = event.agent === "pi" ? attempt?.model ?? launch?.model : attempt ? attempt.model : launch?.model;
+    const effort = attempt ? attempt.effort : launch?.effort;
+    // On older Orca versions pi needs its own CLI flags when Orca can't pass the model.
     cliArgs = cliModelArgs(event.agent, model, effort, words) ?? [];
     selectedModel = attempt?.model ?? launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
     selectedEffort = attempt ? attempt.effort : launch?.effort ?? launch?.lead?.team.lead.effort ?? launch?.member?.effort;

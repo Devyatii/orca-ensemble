@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { plannerPrompt } from "../src/shared/planner";
 import { OrcaAdapter, launchRefusal, type OrcaWorker } from "../src/worker/adapter";
-import { onAgentLaunch, onAgentPrompt, shellWords, OPENCODE_HOOK_BUDGET_MS, OPENCODE_WARM_CATALOG_MS, OPENCODE_WARM_START_MS, warmOpenCode, type HookDeps } from "../src/worker/hooks";
+import { onAgentLaunch, onAgentPrompt, takeHookHandled, shellWords, OPENCODE_HOOK_BUDGET_MS, OPENCODE_WARM_CATALOG_MS, OPENCODE_WARM_START_MS, warmOpenCode, type HookDeps } from "../src/worker/hooks";
 import { launchNoteText } from "../src/worker/collab";
 import { Store } from "../src/worker/store";
 
@@ -193,7 +193,7 @@ ${longBody}`, "--enter"]);
     }
   });
 
-  it.each(["pi", "opencode"])("keeps %s's configured model when Orca refuses it", async (agent) => {
+  it.each([["pi", false], ["pi", true], ["opencode", false], ["opencode", true]])("keeps %s's model after Orca refuses it (effort refused first: %s)", async (agent, refusedEffort) => {
     const dir = mkdtempSync(join(tmpdir(), "oat-model-retry-"));
     const store = new Store(dir);
     const id = "L0000AA55";
@@ -206,6 +206,7 @@ ${longBody}`, "--enter"]);
       const adapter = new OrcaAdapter(worker);
       let command = "";
       vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+        if (refusedEffort && args.includes("--effort")) throw new Error(`Agent ${agent} model prov/m does not support effort high.`);
         if (args.includes("--model")) throw new Error(`Agent ${agent} does not support launch-time model selection. Omit --model to run the model from its own config.`);
         const prompt = args[args.indexOf("--prompt") + 1];
         command = (await onAgentLaunch(deps, { agent, workspaceId: "p::/repo", terminalId: "term_retry", command: `${agent} '${prompt}'`, env: {} })).command;
@@ -213,10 +214,37 @@ ${longBody}`, "--enter"]);
       }) as never);
       await adapter.launch({ path: "/repo", agent, model: "prov/m", effort: "high", prompt: task });
       if (agent === "pi") {
-        expect(shellWords(command)).toEqual(["pi", "--model", "prov/m", "--thinking", "high", "the task"]);
+        expect(shellWords(command)).toEqual(["pi", "--model", "prov/m", ...(refusedEffort ? [] : ["--thinking", "high"]), "the task"]);
       } else {
-        expect(seed).toHaveBeenCalledWith(expect.objectContaining({ model: "prov/m", prompt: "the task" }));
+        expect(seed).toHaveBeenCalledWith(expect.objectContaining({ model: "prov/m", effort: refusedEffort ? undefined : "high", prompt: "the task" }));
       }
+    } finally {
+      await store.updateIndex(() => undefined);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a marked assignment recoverable if launch-hook registration fails", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "oat-launch-hook-fail-"));
+    const store = new Store(dir);
+    const id = "L0000AA57";
+    const prompt = `[ensemble:${id}]`;
+    try {
+      await store.load();
+      await store.addLaunch({
+        id, kind: "member", prompt: "the task", systemPrompt: "", createdAt: new Date().toISOString(),
+        member: { leadTerminalId: "lead", role: "writer", agent: "codex", title: "writer" },
+      });
+      vi.spyOn(store, "setMember").mockRejectedValueOnce(new Error("store unavailable"));
+      const deps: HookDeps = { orca: worker, store, pluginRoot: "/plugin", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" };
+      await expect(onAgentLaunch(deps, { agent: "codex", workspaceId: "p::/repo", terminalId: "term_start", command: `codex --prompt '${prompt}'`, env: {} })).rejects.toThrow("store unavailable");
+      expect(takeHookHandled(id)).toBe(false);
+      expect(store.pendingLaunch(id)?.prompt).toBe("the task");
+
+      const recovered = await onAgentPrompt(deps, { agent: "codex", terminalId: "term_start", prompt, inputKind: "launch" }, async () => null);
+      expect(recovered?.prompt).toBe("the task");
+      expect(takeHookHandled(id)).toBe(true);
+      expect(store.member("term_start")?.role).toBe("writer");
     } finally {
       await store.updateIndex(() => undefined);
       rmSync(dir, { recursive: true, force: true });
@@ -240,7 +268,7 @@ ${longBody}`, "--enter"]);
     }
   });
 
-  it("derives Claude and Codex hook flags from the current retry attempt rather than stale store settings", async () => {
+  it("keeps the model Orca passes to Claude without re-adding refused effort", async () => {
     const dir = mkdtempSync(join(tmpdir(), "oat-mr-b-retry-"));
     const store = new Store(dir);
     try {
@@ -251,13 +279,13 @@ ${longBody}`, "--enter"]);
       let hookCommand = "";
       vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
         if (args.includes("--effort")) throw new Error("Agent claude model claude-sonnet-4-6 does not support effort xhigh.");
-        const hooked = await onAgentLaunch(hookDeps, { agent: "claude", workspaceId: "p::/repo", terminalId: "term_retry", command: "claude '[ensemble:L0000AB04]\nthe task'", env: {} });
+        const hooked = await onAgentLaunch(hookDeps, { agent: "claude", workspaceId: "p::/repo", terminalId: "term_retry", command: "claude --model claude-sonnet-4-6 '[ensemble:L0000AB04]\nthe task'", env: {} });
         hookCommand = hooked.command;
         return { outcome: { kind: "terminal", handle: "term_retry" } };
       }) as never);
       const started = await adapter.launch({ path: "/repo", agent: "claude", model: "claude-sonnet-4-6", effort: "xhigh", prompt: "[ensemble:L0000AB04]\nthe task", surface: "terminal" });
       expect(started.note).toBe("effort");
-      expect(shellWords(hookCommand)).toEqual(["claude", "--append-system-prompt", "You are writer", "--model", "claude-sonnet-4-6", "--dangerously-skip-permissions", "the task"]);
+      expect(shellWords(hookCommand)).toEqual(["claude", "--model", "claude-sonnet-4-6", "--append-system-prompt", "You are writer", "--dangerously-skip-permissions", "the task"]);
       expect(shellWords(hookCommand)).not.toContain("--effort");
     } finally {
       await store.updateIndex(() => undefined);
