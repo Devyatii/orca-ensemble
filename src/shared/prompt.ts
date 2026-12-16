@@ -344,7 +344,7 @@ export function chatNote(bin: string, shim: string | null = null): string {
   const run = isWindowsPath(bin)
     ? [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path, in the form for your shell:`, `  '${bin}' status          (Git Bash, sh)`, `  & '${bin}.cmd' status    (PowerShell)`, `  "${bin}.cmd" status      (cmd)`]
     : shim
-      ? [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat. Run the team's commands as \`${TEAM_BIN}\` (the plugin installed it; if your shell can't find it, run \`${shim}\`).`]
+      ? [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat. Run the team's commands as \`${TEAM_BIN}\` (the plugin installed it; if your shell can't find it, run \`'${shim}'\`).`]
       : [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path:`, `  '${bin}' status`];
   return [
     ...run,

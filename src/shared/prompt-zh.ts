@@ -357,7 +357,7 @@ export function chatNote(bin: string, shim: string | null = null): string {
   const run = isWindowsPath(bin)
     ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请按你的 shell 用对应的完整路径调用：`, `  '${bin}' status          （Git Bash、sh）`, `  & '${bin}.cmd' status    （PowerShell）`, `  "${bin}.cmd" status      （cmd）`]
     : shim
-      ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行。团队命令直接用 \`${TEAM_BIN}\`（插件已安装；如果你的 shell 找不到它，就用 \`${shim}\`）。`]
+      ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行。团队命令直接用 \`${TEAM_BIN}\`（插件已安装；如果你的 shell 找不到它，就用 \`'${shim}'\`）。`]
       : [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请用完整路径调用：`, `  '${bin}' status`];
   return [
     ...run,

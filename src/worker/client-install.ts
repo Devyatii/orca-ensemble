@@ -1,7 +1,7 @@
 // How `orca-ensemble` and `agent-team` find the running plugin from any shell: the plugin writes where it listens
 // (current.json), and the commands installed in ~/.local/bin read it, so they keep working when an update moves the
 // plugin's folder.
-import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { dirname, join } from "node:path";
 import { TEAM_BIN } from "../shared/modes";
 import { currentFile } from "../shared/paths";
@@ -44,22 +44,37 @@ export const CLIENT_SCRIPT = [
   "",
 ].join("\n");
 
+/** The second line of every script this plugin installs: it says whose file it is, so a later run may replace it. */
+const SHIM_MARKER = "# Installed by the Ensemble plugin";
+
+/** `value` as one POSIX shell word, so a home or plugin folder with a space still works. */
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
 /** The script installed as ~/.local/bin/agent-team. A chat has no PATH from the launch hook, so its first message names
- * this stable path; the script runs the plugin's own `agent-team` (see `team` in current.json) whichever version runs. */
-export const TEAM_SCRIPT = [
-  "#!/bin/sh",
-  "# Installed by the Ensemble plugin for Orca: runs the agent-team command of the plugin Orca is running now.",
-  'info="$HOME/.orca-ensemble/current.json"',
-  'field() { sed -n "s/.*\\"$1\\": *\\"\\([^\\"]*\\)\\".*/\\1/p" "$info" 2>/dev/null | head -n 1; }',
-  "team=$(field team)",
-  '[ -n "$team" ] || team="$(dirname "$(field bin)")/agent-team"',
-  'if [ ! -x "$team" ]; then',
-  '  echo "agent-team: Orca with the Ensemble plugin is not running (open Orca and enable the plugin)." >&2',
-  "  exit 2",
-  "fi",
-  'AGENT_TEAM_SOCKET="${AGENT_TEAM_SOCKET:-$(field socket)}" AGENT_TEAM_NODE="${AGENT_TEAM_NODE:-$(field node)}" exec "$team" "$@"',
-  "",
-].join("\n");
+ * this stable path; the script runs the plugin's own `agent-team` (see `team` in current.json) whichever version runs.
+ * `fallback` is this plugin's own agent-team, baked in: a reload or update removes current.json for a moment, and the
+ * script should still reach a plugin then (the original CLI retries while no plugin answers). */
+function teamScript(fallback: string): string {
+  return [
+    "#!/bin/sh",
+    `${SHIM_MARKER} for Orca: runs the agent-team command of the plugin Orca is running now.`,
+    'info="$HOME/.orca-ensemble/current.json"',
+    'field() { sed -n "s/.*\\"$1\\": *\\"\\([^\\"]*\\)\\".*/\\1/p" "$info" 2>/dev/null | head -n 1; }',
+    `fallback=${shellQuote(fallback)}`,
+    "team=$(field team)",
+    "bin=$(field bin)",
+    'if [ -z "$team" ] && [ -n "$bin" ]; then team="$(dirname "$bin")/agent-team"; fi',
+    'if [ -z "$team" ] || [ ! -x "$team" ]; then team="$fallback"; fi',
+    'if [ -z "$team" ] || [ ! -x "$team" ]; then',
+    '  echo "agent-team: Orca with the Ensemble plugin is not running (open Orca and enable the plugin)." >&2',
+    "  exit 2",
+    "fi",
+    'AGENT_TEAM_SOCKET="${AGENT_TEAM_SOCKET:-$(field socket)}" AGENT_TEAM_NODE="${AGENT_TEAM_NODE:-$(field node)}" exec "$team" "$@"',
+    "",
+  ].join("\n");
+}
 
 /** Writes ~/.local/bin/orca-ensemble; returns its path. */
 export function installClientCommand(home: string): string {
@@ -71,12 +86,30 @@ export function installClientCommand(home: string): string {
   return path;
 }
 
-/** Writes ~/.local/bin/agent-team; returns its path. POSIX only (Windows chats get the plugin's full path in the prompt). */
-export function installAgentTeamCommand(home: string): string {
+/** Whether this plugin may write `path`: nothing there yet, or our own regular file (never through a symlink). */
+function mayWriteShim(path: string): boolean {
+  let stat: Stats;
+  try {
+    stat = lstatSync(path);
+  } catch {
+    return true;
+  }
+  if (!stat.isFile()) return false;
+  try {
+    return (readFileSync(path, "utf8").split("\n")[1] ?? "").startsWith(SHIM_MARKER);
+  } catch {
+    return false;
+  }
+}
+
+/** Writes ~/.local/bin/agent-team; returns its path, or null when something else is already there and is left alone.
+ * POSIX only (Windows chats get the plugin's full path in the prompt). `fallback` is the plugin's own agent-team. */
+export function installAgentTeamCommand(home: string, fallback = ""): string | null {
   const dir = join(home, ".local", "bin");
   mkdirSync(dir, { recursive: true });
   const path = join(dir, TEAM_BIN);
-  writeFileSync(path, TEAM_SCRIPT, { mode: 0o755 });
+  if (!mayWriteShim(path)) return null;
+  writeFileSync(path, teamScript(fallback), { mode: 0o755 });
   chmodSync(path, 0o755);
   return path;
 }
