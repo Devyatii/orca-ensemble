@@ -363,6 +363,33 @@ export class OrcaAdapter {
   noteWorking(terminalId: string): void {
     const was = this.agents.get(terminalId);
     if (was) this.agents.set(terminalId, { ...was, state: "working", at: Date.now() });
+    this.workedAt.set(terminalId, Date.now());
+  }
+  /** When each agent was last typed into or ran a command: its terminal may not have printed the turn yet. */
+  private readonly workedAt = new Map<string, number>();
+
+  /** Marks an agent idle: its turn is over, though Orca didn't say so (see quietFor). */
+  noteIdle(terminalId: string): void {
+    const was = this.agents.get(terminalId);
+    if (was) this.agents.set(terminalId, { ...was, state: "done", at: Date.now() });
+  }
+
+  /**
+   * How long, in ms, a terminal has printed nothing and had nothing typed into it. A TUI agent repaints while it works,
+   * so a long silence means it waits for input, whatever its status says: Orca can miss a short turn, and then reports no
+   * end of it either (#37). Null when it can't be told: a chat, a gone terminal, or no output since Orca attached the
+   * terminal (Orca's own idle check reads that the same way).
+   */
+  async quietFor(terminalId: string): Promise<number | null> {
+    if (isChatHandle(terminalId)) return null;
+    try {
+      const result = await this.runCli<{ terminal?: { connected?: boolean; lastOutputAt?: number | null } }>(["terminal", "show", "--terminal", terminalId], 15_000);
+      const last = result?.terminal?.lastOutputAt;
+      if (result?.terminal?.connected === false || typeof last !== "number") return null;
+      return Math.max(0, Date.now() - Math.max(last, this.workedAt.get(terminalId) ?? 0));
+    } catch {
+      return null;
+    }
   }
 
   stateOf(terminalId: string): AgentState | null {

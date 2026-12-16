@@ -215,7 +215,27 @@ async function isIdleAgent(terminalId: string, workspaceId: string | null): Prom
     const probed = await orca().probeState(terminalId, lead?.path);
     return probed === "done" || probed === "waiting";
   }
-  return orca().isIdle(terminalId);
+  if (orca().isIdle(terminalId)) return true;
+  // Still "working", but its terminal has been silent: a turn Orca missed is over (#37).
+  if (orca().stateOf(terminalId) !== "working" || !(await quietMember(terminalId))) return false;
+  orca().noteIdle(terminalId);
+  return true;
+}
+
+/** How long a member's terminal is silent before it counts as waiting for input, whatever Orca's status says (#37). */
+export const QUIET_TURN_MS = 60_000;
+
+/**
+ * Whether a member's terminal has printed nothing, and had nothing typed into it, for QUIET_TURN_MS (since `since`, when
+ * given): its TUI would repaint if it worked. Orca can miss a short turn: no "working", so no "done" after it either, and
+ * the member would count as working for good (#37). Not for Claude, whose transcript tells, nor a chat, which prints nothing.
+ */
+async function quietMember(terminalId: string, since?: number): Promise<boolean> {
+  const member = store.member(terminalId);
+  if (!member || member.agent === "claude" || isChatHandle(terminalId)) return false;
+  if (since !== undefined && Date.now() - since < QUIET_TURN_MS) return false;
+  const quiet = await orca().quietFor(terminalId);
+  return quiet !== null && quiet >= QUIET_TURN_MS;
 }
 
 /** When each member was last seen working since it was given work; a "done" before that is the idle start, not an end. */
@@ -851,16 +871,22 @@ async function reconcile(runId: string): Promise<void> {
       continue;
     }
     const state = orca().stateOf(member.agentId);
+    const since = Date.parse(member.dispatchedAt);
+    const finishTurn = async (text: string | null) => {
+      const result = await turnResult(member.agentId, text);
+      if (result.gone) logGone(runId, member.agentId, member.dispatchedAt, "the member fails");
+      await finishIfCurrent(runId, member, Date.now(), result.gone ? "failed" : "completed", result.message);
+    };
     if (state === "blocked") {
       if (member.state !== "attention") await store.mutate(runId, (current) => (memberOf(current, member.agentId)?.state === "working" ? updateMember(current, member.agentId, { state: "attention" }, now()) : current));
     } else if (state === "done" || state === "waiting") {
-      // Its turn ended, or it has been idle for long enough that it never will.
+      // Its turn ended, or it has been idle for long enough that it never will, or (no "working" seen) since its terminal fell silent.
       const turn = await memberTurnEnded(member.agentId, member);
-      if (turn.ended || Date.now() - Date.parse(member.dispatchedAt) > 600_000) {
-        const result = await turnResult(member.agentId, turn.text);
-        if (result.gone) logGone(runId, member.agentId, member.dispatchedAt, "the member fails");
-        await finishIfCurrent(runId, member, Date.now(), result.gone ? "failed" : "completed", result.message);
-      }
+      if (turn.ended || Date.now() - since > 600_000 || (await quietMember(member.agentId, since))) await finishTurn(turn.text);
+    } else if (member.state === "working" && (await quietMember(member.agentId, since))) {
+      // Orca says "working", or nothing, but its terminal has been silent: Orca missed a short turn and its end (#37).
+      orca().noteIdle(member.agentId);
+      await finishTurn(null);
     } else if (member.state === "attention") {
       await store.mutate(runId, (current) => (memberOf(current, member.agentId)?.state === "attention" ? updateMember(current, member.agentId, { state: "working" }, now()) : current));
     }

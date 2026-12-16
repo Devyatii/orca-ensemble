@@ -186,4 +186,16 @@ describe("a member terminal found gone", () => {
     expect(workedFor("2026-12-13T09:50:12Z", at)).toBe("9.8 min");
     expect(workedFor("not a date", at)).toBe("an unknown time");
   });
+
+  it("says how long it has been silent only when Orca saw it print, counting what the plugin typed into it (#37)", async () => {
+    const silent = shown({ connected: true, lastOutputAt: Date.now() - 90_000 });
+    expect(await silent.quietFor("term_e")).toBeGreaterThanOrEqual(90_000);
+    silent.noteWorking("term_e");
+    expect(await silent.quietFor("term_e")).toBeLessThan(1_000);
+    // No output since Orca attached the terminal, an Orca that doesn't say, a lost connection, a chat: unknown.
+    expect(await shown({ connected: true, lastOutputAt: null }).quietFor("term_f")).toBeNull();
+    expect(await shown({ connected: true }).quietFor("term_f")).toBeNull();
+    expect(await shown({ connected: false, lastOutputAt: Date.now() - 90_000 }).quietFor("term_f")).toBeNull();
+    expect(await shown({ connected: true, lastOutputAt: Date.now() - 90_000 }).quietFor("structured-agent-session-1")).toBeNull();
+  });
 });
