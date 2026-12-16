@@ -5,7 +5,7 @@ import * as z from "zod";
 import {
   addBatch, addPost, addTasks, assignTasks, attachPacket, batchToSummarize, briefText, claimPaths, claimTask, completeTask, confirmsBrief, createRun,
   DEFAULT_TEAM_ROUNDS, excerpt, finishMember, heldTasks, inboxOf, inboxText, leadInbox, markCollected, markInbox, markPlansNotified, markVerdictsDelivered, MAX_NUDGES,
-  MAX_ROUNDS, MAX_TEAM_SIZE, MEMBER_POST_KINDS, memberName, memberOf, memberTitle, nextStep, pathsOverlap, pendingPlans, rejectTask, releaseClaims, releaseTask,
+  MAX_ROUNDS, MEMBER_POST_KINDS, memberName, memberOf, memberTitle, nextStep, pathsOverlap, pendingPlans, rejectTask, releaseClaims, releaseTask,
   retireMember, retireRole, reviewPlan, roundComplete, runFinished, runSummary, startBatch, startRound, submitPlan, summarizeBatch, taskBoardText, taskDetail, taskOf,
   taskReady, TO_ALL, touchMember, undeliveredVerdicts, unstaffedRoles, updateMember, updateTasks, upsertMember, wakeMembers, workingMembers, mayTake,
   boardPage, type BoardTask, type Brief, type NewTask, type PendingBrief, type Run, type RunMember, type TaskChange,
@@ -15,7 +15,7 @@ import { allowsMode, effectiveMode, isPromptLanguage, LEAD_TOOLS, MEMBER_TOOLS, 
 import type { RoleNote } from "../shared/prompt";
 import { promptsFor } from "../shared/prompts";
 import type { ShimRequest, ShimResponse } from "../shared/ipc";
-import { parseTeam, runtimeLabel, type Team } from "../shared/team";
+import { maxMembersOf, parseTeam, runtimeLabel, type Team } from "../shared/team";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { chatSessionId, isChatHandle, resolvePiModel, surfaceOf, type Surface } from "../shared/agents";
@@ -215,7 +215,27 @@ async function isIdleAgent(terminalId: string, workspaceId: string | null): Prom
     const probed = await orca().probeState(terminalId, lead?.path);
     return probed === "done" || probed === "waiting";
   }
-  return orca().isIdle(terminalId);
+  if (orca().isIdle(terminalId)) return true;
+  // Still "working", but its terminal has been silent: a turn Orca missed is over (#37).
+  if (orca().stateOf(terminalId) !== "working" || !(await quietMember(terminalId))) return false;
+  orca().noteIdle(terminalId);
+  return true;
+}
+
+/** How long a member's terminal is silent before it counts as waiting for input, whatever Orca's status says (#37). */
+const QUIET_TURN_MS = 60_000;
+
+/**
+ * Whether a member's terminal has printed nothing, and had nothing typed into it, for QUIET_TURN_MS (since `since`, when
+ * given): its TUI would repaint if it worked. Orca can miss a short turn: no "working", so no "done" after it either, and
+ * the member would count as working for good (#37). Not for Claude, whose transcript tells, nor a chat, which prints nothing.
+ */
+async function quietMember(terminalId: string, since?: number): Promise<boolean> {
+  const member = store.member(terminalId);
+  if (!member || member.agent === "claude" || isChatHandle(terminalId)) return false;
+  if (since !== undefined && Date.now() - since < QUIET_TURN_MS) return false;
+  const quiet = await orca().quietFor(terminalId);
+  return quiet !== null && quiet >= QUIET_TURN_MS;
 }
 
 /** When each member was last seen working since it was given work; a "done" before that is the idle start, not an end. */
@@ -300,6 +320,7 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
 
 /** What a retried launch gave up (the model, or the terminal), for the lead and the run's report. */
 export function launchNoteText(agent: string, note: Exclude<LaunchNote, null>, lang: PromptLanguage): string {
+  if (note === "prompt-undelivered") return lang === "zh" ? `${agent}：任务未送达，请重新发送。` : `${agent}: the assignment was not delivered. Please resend it.`;
   if (note === "chat") return lang === "zh" ? `${agent}：这个智能体只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent}: this agent takes a model only as a chat; it was started as one.`;
   if (note === "effort") return lang === "zh" ? `${agent}：这个智能体不接受所指定的推理强度，改用它自己的默认强度。` : `${agent}: this agent doesn't take that effort at launch; it runs its own default effort.`;
   // OpenCode 2 gets its model on the session the launch hook prepares; when that fails, OpenCode can fall back to its
@@ -495,11 +516,11 @@ const staffFailuresOf = (runId: string) => [...staffFailures].filter(([lock]) =>
 
 /** Roles with ready work and no member that the plugin can still staff: known roles, while the run has room. */
 function staffableRoles(ctx: LeadContext, run: Run): string[] {
-  if (run.members.filter((member) => !member.retired).length >= MAX_TEAM_SIZE) return [];
+  if (run.members.filter((member) => !member.retired).length >= maxMembersOf(ctx.team)) return [];
   return unstaffedRoles(run).filter((role) => { const spec = roleSpec(ctx, role); return spec !== null && spec.name !== HELPER; });
 }
 
-/** Starts a member for each role that has a ready task but no member in the run yet, up to MAX_TEAM_SIZE. */
+/** Starts a member for each role that has a ready task but no member in the run yet, up to the team's maxMembers. */
 async function staff(runId: string): Promise<void> {
   const run = store.get(runId);
   if (!run || run.mode !== "team" || run.status !== "active" || !run.brief) return;
@@ -508,7 +529,7 @@ async function staff(runId: string): Promise<void> {
   const ctx = await leadContext({ id: run.leadAgentId, workspaceId: run.workspaceId });
   for (const role of roles) {
     const current = store.get(runId)!;
-    if (current.members.filter((member) => !member.retired).length >= MAX_TEAM_SIZE) break;
+    if (current.members.filter((member) => !member.retired).length >= maxMembersOf(ctx.team)) break;
     const spec = roleSpec(ctx, role);
     if (!spec) continue; // An unknown role: the task stays open, and the lead sees it on the board.
     const lock = `${runId}:${key(spec.name)}`;
@@ -852,16 +873,22 @@ async function reconcile(runId: string): Promise<void> {
       continue;
     }
     const state = orca().stateOf(member.agentId);
+    const since = Date.parse(member.dispatchedAt);
+    const finishTurn = async (text: string | null) => {
+      const result = await turnResult(member.agentId, text);
+      if (result.gone) logGone(runId, member.agentId, member.dispatchedAt, "the member fails");
+      await finishIfCurrent(runId, member, Date.now(), result.gone ? "failed" : "completed", result.message);
+    };
     if (state === "blocked") {
       if (member.state !== "attention") await store.mutate(runId, (current) => (memberOf(current, member.agentId)?.state === "working" ? updateMember(current, member.agentId, { state: "attention" }, now()) : current));
     } else if (state === "done" || state === "waiting") {
-      // Its turn ended, or it has been idle for long enough that it never will.
+      // Its turn ended, or it has been idle for long enough that it never will, or (no "working" seen) since its terminal fell silent.
       const turn = await memberTurnEnded(member.agentId, member);
-      if (turn.ended || Date.now() - Date.parse(member.dispatchedAt) > 600_000) {
-        const result = await turnResult(member.agentId, turn.text);
-        if (result.gone) logGone(runId, member.agentId, member.dispatchedAt, "the member fails");
-        await finishIfCurrent(runId, member, Date.now(), result.gone ? "failed" : "completed", result.message);
-      }
+      if (turn.ended || Date.now() - since > 600_000 || (await quietMember(member.agentId, since))) await finishTurn(turn.text);
+    } else if (member.state === "working" && (await quietMember(member.agentId, since))) {
+      // Orca says "working", or nothing, but its terminal has been silent: Orca missed a short turn and its end (#37).
+      orca().noteIdle(member.agentId);
+      await finishTurn(null);
     } else if (member.state === "attention") {
       await store.mutate(runId, (current) => (memberOf(current, member.agentId)?.state === "attention" ? updateMember(current, member.agentId, { state: "working" }, now()) : current));
     }

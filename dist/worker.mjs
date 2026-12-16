@@ -328,7 +328,6 @@ var TASK_STATES = ["todo", "doing", "done", "dropped"];
 var MAX_NUDGES = 3;
 var MAX_REMINDERS = 2;
 var MAX_DISPATCHES = 6;
-var MAX_TEAM_SIZE = 8;
 var TO_ALL = "all";
 var MAX_ROUNDS = 3;
 var DEFAULT_TEAM_ROUNDS = 2;
@@ -658,7 +657,7 @@ function completeTask(run, agentId, id, result, now2) {
   if (!result.trim()) return { run, error: say(run, "Say what you changed and how you checked it in the result.", "请在 result 里写清改了什么、怎么验证的。") };
   const done = { ...task, state: "done", result: result.trim(), updatedAt: now2 };
   const next = task.files.length ? releaseClaims(run, agentId, task.files) : run;
-  return { run: { ...next, updatedAt: now2, tasks: next.tasks.map((entry) => entry.id === task.id ? done : entry) }, task: done };
+  return { run: { ...updateMember(next, agentId, { dispatches: 0 }, now2), tasks: next.tasks.map((entry) => entry.id === task.id ? done : entry) }, task: done };
 }
 function releaseTask(run, agentId, id, now2) {
   const task = taskOf(run, id);
@@ -1005,7 +1004,7 @@ function confirmsBrief(conversation, after, quote) {
   });
 }
 
-// node_modules/zod/v4/core/util.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -1861,7 +1860,7 @@ function constantCatch(value) {
   return fn;
 }
 
-// node_modules/zod/v4/core/core.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/core.js
 var _a;
 var _zodDesc = { value: void 0, enumerable: false };
 var _E = "captureStackTrace" in Error ? Error : null;
@@ -1979,7 +1978,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// node_modules/zod/v4/core/errors.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -2094,7 +2093,7 @@ function formatError(error2, mapper = (issue2) => issue2.message) {
   return fieldErrors;
 }
 
-// node_modules/zod/v4/core/parse.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -2242,7 +2241,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
   return _safeParseAsync(_Err)(schema, value, _ctx);
 };
 
-// node_modules/zod/v4/core/regexes.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/regexes.js
 var cuid = /^[cC][0-9a-z]{6,}$/;
 var cuid2 = /^[0-9a-z]+$/;
 var ulid = /^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$/;
@@ -2300,7 +2299,7 @@ var boolean = /^(?:true|false)$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
 
-// node_modules/zod/v4/core/checks.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a3;
   inst._zod ?? (inst._zod = {});
@@ -2620,7 +2619,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// node_modules/zod/v4/core/doc.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -2661,14 +2660,14 @@ ${content.join("\n")}
   }
 };
 
-// node_modules/zod/v4/core/versions.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 7
 };
 
-// node_modules/zod/v4/core/schemas.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a3;
   inst ?? (inst = {});
@@ -4080,7 +4079,7 @@ function handleRefineResult(result, payload, input, inst) {
   }
 }
 
-// node_modules/zod/v4/core/memoizer.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -4354,7 +4353,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// node_modules/zod/v4/locales/en.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/locales/en.js
 var error = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -4479,7 +4478,7 @@ function en_default() {
   };
 }
 
-// node_modules/zod/v4/core/registries.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/registries.js
 var _a2;
 var $ZodRegistry = class {
   constructor() {
@@ -4527,7 +4526,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// node_modules/zod/v4/core/api.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -5035,7 +5034,7 @@ function _check(fn, params) {
   return ch;
 }
 
-// node_modules/zod/v4/core/to-json-schema.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key2 of Reflect.ownKeys(source)) {
@@ -5565,7 +5564,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// node_modules/zod/v4/core/json-schema-processors.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key2, value) => {
   if (agg[key2] === void 0 || value > agg[key2])
     agg[key2] = value;
@@ -6313,7 +6312,7 @@ function toJSONSchema(input, params) {
   return finalize(ctx, input);
 }
 
-// node_modules/zod/v4/classic/errors.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key2, make) {
   Object.defineProperty(proto, key2, {
@@ -6358,7 +6357,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// node_modules/zod/v4/classic/parse.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/classic/parse.js
 var parse = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -6372,7 +6371,7 @@ var safeDecode = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// node_modules/zod/v4/classic/schemas.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -7292,6 +7291,11 @@ var MODEL_SUGGESTIONS = {
 };
 var name = string2().trim().min(1);
 var optionalText = string2().trim().optional().transform((value) => value ? value : void 0);
+var DEFAULT_MAX_MEMBERS = 8;
+var MAX_MEMBERS_LIMIT = 16;
+function maxMembersOf(team) {
+  return team.maxMembers ?? DEFAULT_MAX_MEMBERS;
+}
 var RuntimeSchema = object({
   agent: name,
   model: optionalText,
@@ -7342,6 +7346,11 @@ var TeamSchema = object({
   candidates: CandidatesSchema.default([]),
   /** The language of the agents' instructions and replies; the app's when unset. */
   language: _enum(PROMPT_LANGUAGES).optional(),
+  /**
+   * Members a run may have (retired ones don't count) before the plugin stops starting members for roles that get work
+   * later; the roles a brief starts with all start. DEFAULT_MAX_MEMBERS when unset.
+   */
+  maxMembers: number2().int().min(1).max(MAX_MEMBERS_LIMIT).optional(),
   /** The preset the team was made from; a copy, so later edits of the preset don't change it. */
   preset: object({ id: string2(), name: string2() }).optional()
 }).superRefine((team, ctx) => {
@@ -8221,21 +8230,25 @@ async function warmOpenCode(input, run = (file, args, options) => execFileAsync(
   const program = (input.os ?? process.platform) === "win32" ? windowsProgram(input.executable, env) : input.executable;
   if (!program) return { ready: false, error: `no ${input.executable}.exe to run on PATH` };
   const query = input.cwd ? `?${new URLSearchParams({ "location[directory]": input.cwd })}` : "";
-  const models = async (timeout) => {
+  const wanted = input.model?.split("#", 1)[0] || null;
+  const listed = async (timeout) => {
     const result = await run(program, ["api", "GET", `/api/model${query}`], { cwd: input.cwd ?? void 0, env, windowsHide: true, timeout });
     const parsed = JSON.parse(result.stdout);
     const rows = Array.isArray(parsed) ? parsed : parsed?.data;
     if (!Array.isArray(rows)) throw new Error("unexpected OpenCode response from /api/model");
-    return rows.length;
+    return wanted ? rows.some((row) => {
+      const { providerID, id } = row ?? {};
+      return `${providerID}/${id}` === wanted;
+    }) : rows.length > 0;
   };
   try {
-    let count = await models(input.startMs ?? OPENCODE_WARM_START_MS);
+    let ready = await listed(input.startMs ?? OPENCODE_WARM_START_MS);
     const until = Date.now() + (input.catalogMs ?? OPENCODE_WARM_CATALOG_MS);
-    while (!count && Date.now() < until) {
+    while (!ready && Date.now() < until) {
       await new Promise((resolve) => setTimeout(resolve, input.pollMs ?? 250));
-      count = await models(Math.max(250, until - Date.now()));
+      ready = await listed(Math.max(250, until - Date.now()));
     }
-    return count ? { ready: true } : { ready: false, error: "OpenCode lists no models" };
+    return ready ? { ready: true } : { ready: false, error: wanted ? `OpenCode doesn't list ${wanted}` : "OpenCode lists no models" };
   } catch (error2) {
     return { ready: false, error: error2 instanceof Error ? error2.message : String(error2) };
   }
@@ -8394,15 +8407,15 @@ async function onAgentLaunch(deps, event) {
   let submittedOpenCodePrompt = false;
   if (marker) {
     const launchId = marker[1];
-    markHookHandled(launchId);
-    const launch = deps.store.takeLaunch(launchId);
+    const launch = deps.store.pendingLaunch(launchId);
     const inlinePrompt = word.replace(LAUNCH_MARKER, "");
-    prompt = inlinePrompt || launch?.prompt || "";
+    if (!inlinePrompt && !launch) return { ...event, env };
+    prompt = inlinePrompt || launch?.prompt || word;
     const attempt = launchAttempts.get(launchId);
-    const model = attempt ? attempt.model : launch?.model;
-    const effort = attempt ? attempt.effort : launch?.effort;
+    const model = event.agent === "pi" ? launch?.model ?? attempt?.model : attempt ? attempt.model : launch?.model;
+    const effort = event.agent === "pi" && !attempt?.model ? launch?.effort : attempt ? attempt.effort : launch?.effort;
     cliArgs = cliModelArgs(event.agent, model, effort, words) ?? [];
-    selectedModel = attempt ? attempt.model : launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
+    selectedModel = attempt?.model ?? launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
     selectedEffort = attempt ? attempt.effort : launch?.effort ?? launch?.lead?.team.lead.effort ?? launch?.member?.effort;
     member = launch?.kind === "member";
     if (launch) {
@@ -8467,9 +8480,24 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
     next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
   }
   if (submittedOpenCodePrompt) next = next.filter((token) => token.value !== "--standalone");
+  if (marker) {
+    deps.store.takeLaunch(marker[1]);
+    markHookHandled(marker[1]);
+  }
   return { ...event, env, command: next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ") };
 }
 async function onAgentPrompt(deps, event, lookup) {
+  const marker = event.inputKind === "launch" ? event.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\]$/) : null;
+  if (marker) {
+    const launch = deps.store.pendingLaunch(marker[1]);
+    if (!launch) return null;
+    if (launch.kind === "member" && launch.member) await deps.store.setMember({ terminalId: event.terminalId, ...launch.member, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
+    if (launch.kind === "lead" && launch.lead) await deps.store.setLead({ terminalId: event.terminalId, ...launch.lead, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
+    if (launch.kind === "planner" && launch.planner) await deps.store.setPlanner({ terminalId: event.terminalId, ...launch.planner, status: "planning", errors: [], startedAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
+    deps.store.takeLaunch(marker[1]);
+    markHookHandled(marker[1]);
+    return { ...event, prompt: [launch.systemPrompt, launch.prompt].filter(Boolean).join("\n\n") };
+  }
   if (deps.store.lead(event.terminalId) || deps.store.member(event.terminalId)) return null;
   const settings = await deps.settings();
   const directive = settings.directive ? parseDirective(event.prompt) : null;
@@ -8603,6 +8631,9 @@ function listModelsCommand(agent, os = platform(), env = process.env, line = `${
   const shell = env.SHELL && existsSync3(env.SHELL) ? env.SHELL : "/bin/zsh";
   return { file: shell, args: ["-lc", line] };
 }
+function deferOpenCodeFocus(agent, surface) {
+  return surface === "terminal" && (agent === "opencode" || agent === "opencode2");
+}
 var OrcaAdapter = class _OrcaAdapter {
   constructor(orca2) {
     this.orca = orca2;
@@ -8707,6 +8738,31 @@ var OrcaAdapter = class _OrcaAdapter {
   noteWorking(terminalId) {
     const was = this.agents.get(terminalId);
     if (was) this.agents.set(terminalId, { ...was, state: "working", at: Date.now() });
+    this.workedAt.set(terminalId, Date.now());
+  }
+  /** When each agent was last typed into or ran a command: its terminal may not have printed the turn yet. */
+  workedAt = /* @__PURE__ */ new Map();
+  /** Marks an agent idle: its turn is over, though Orca didn't say so (see quietFor). */
+  noteIdle(terminalId) {
+    const was = this.agents.get(terminalId);
+    if (was) this.agents.set(terminalId, { ...was, state: "done", at: Date.now() });
+  }
+  /**
+   * How long, in ms, a terminal has printed nothing and had nothing typed into it. A TUI agent repaints while it works,
+   * so a long silence means it waits for input, whatever its status says: Orca can miss a short turn, and then reports no
+   * end of it either (#37). Null when it can't be told: a chat, a gone terminal, or no output since Orca attached the
+   * terminal (Orca's own idle check reads that the same way).
+   */
+  async quietFor(terminalId) {
+    if (isChatHandle(terminalId)) return null;
+    try {
+      const result = await this.runCli(["terminal", "show", "--terminal", terminalId], 15e3);
+      const last = result?.terminal?.lastOutputAt;
+      if (result?.terminal?.connected === false || typeof last !== "number") return null;
+      return Math.max(0, Date.now() - Math.max(last, this.workedAt.get(terminalId) ?? 0));
+    } catch {
+      return null;
+    }
   }
   stateOf(terminalId) {
     return this.agents.get(terminalId)?.state ?? null;
@@ -8873,19 +8929,14 @@ var OrcaAdapter = class _OrcaAdapter {
     if (surface === "chat") this.goneChats.delete(handle);
     this.goneReasons.delete(handle);
   }
-  /**
-   * Short prompts are sent in full; long prompts send only the `[ensemble:L…]` marker for `claude`, `codex`,
-   * `opencode`, and `opencode2` in terminal launches so Orca does not drop `--prompt` past its inline limit.
-   */
-  static SHORT_PROMPT_LIMIT = 256;
+  // A bare marker fits Orca's startup command even in shells that cannot carry a multiline prompt.
   launchPrompt(agent, surface, prompt) {
     if (platform() === "win32" || surface !== "terminal") return prompt;
     if (agent !== "opencode" && agent !== "opencode2" && agent !== "claude" && agent !== "codex") return prompt;
-    if (prompt.length <= _OrcaAdapter.SHORT_PROMPT_LIMIT) return prompt;
     const marker = prompt.match(/^(\[ensemble:L[0-9A-F]{8}\])(?:\n|$)/);
     return marker ? marker[1] : prompt;
   }
-  async deliverFallback(terminalId, agent, text2) {
+  async deliverFallback(terminalId, agent, getText) {
     try {
       const { wait } = await this.runCli(
         ["terminal", "wait", "--terminal", terminalId, "--for", "tui-idle", "--timeout-ms", "30000"],
@@ -8899,7 +8950,9 @@ var OrcaAdapter = class _OrcaAdapter {
       this.orca.log(`[ensemble] fallback delivery to ${terminalId} skipped: could not wait for the agent (${String(error2)}).`);
       return false;
     }
-    if (agent === "opencode") await new Promise((resolve) => setTimeout(resolve, 2e3));
+    if (agent === "opencode" || agent === "opencode2") await new Promise((resolve) => setTimeout(resolve, 2e3));
+    const text2 = getText();
+    if (text2 === null) return true;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (await this.send(terminalId, text2)) return true;
       if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 400));
@@ -8917,29 +8970,32 @@ var OrcaAdapter = class _OrcaAdapter {
       return;
     }
     if (hookHandled) return;
-    const skipped = this.consumePendingLaunch?.(launchId);
     const sent = this.launchPrompt(input.agent, input.surface, input.prompt);
     if (sent === `[ensemble:${launchId}]`) {
       const body = input.prompt.slice(marker[0].length);
-      const fallbackText = skipped?.systemPrompt && input.agent === "claude" ? `${skipped.systemPrompt}
-
-${body}` : skipped?.prompt || body;
       this.orca.log(`[ensemble] launch hook skipped for ${input.terminalId} (${input.agent}); delivering full assignment via fallback.`);
-      await this.deliverFallback(input.terminalId, input.agent, fallbackText);
+      const delivered = await this.deliverFallback(input.terminalId, input.agent, () => {
+        if (takeHookHandled(launchId)) return null;
+        const skipped = this.consumePendingLaunch?.(launchId);
+        return [skipped?.systemPrompt, skipped?.prompt || body].filter(Boolean).join("\n\n");
+      });
+      if (!delivered && !takeHookHandled(launchId)) return "prompt-undelivered";
     }
   }
   /**
    * Readies what a launch's hook needs before Orca starts the agent, where that takes longer than the two seconds Orca
-   * gives the hook: OpenCode 2's background service, started and listing its models, so the hook can set the member's
-   * model on the session it prepares (#29). Launches into one folder at the same time share one wait. Replaced in tests.
+   * gives the hook: OpenCode 2's background service, started and listing the launch's model (any model, without one), so
+   * the hook can set it on the session it prepares (#29, #37). Launches into one folder for one model at the same time
+   * share one wait. Replaced in tests.
    */
-  prepareLaunch = async (agent, path) => {
+  prepareLaunch = async (agent, path, model) => {
     if (agent !== "opencode2") return;
     const key2 = `${agent}
-${path}`;
+${path}
+${model ?? ""}`;
     let warming = this.warming.get(key2);
     if (!warming) {
-      warming = warmOpenCode({ executable: agent, cwd: path }).then((warmed) => {
+      warming = warmOpenCode({ executable: agent, cwd: path, model }).then((warmed) => {
         if (!warmed.ready) this.orca.log(`[ensemble] ${agent}: OpenCode's background service was not ready before the launch (${warmed.error}); its model may not be set.`);
       });
       this.warming.set(key2, warming);
@@ -8954,13 +9010,7 @@ ${path}`;
    * chat) or without it, and `note` says which. Throws LaunchRefused when Orca refuses the surface before starting.
    */
   async launch(input) {
-    try {
-      return await this.withModelFallback(input, (reduced) => this.launchOnce({ ...input, ...reduced }));
-    } catch (error2) {
-      const launchId = input.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\](?:\n|$)/)?.[1];
-      if (launchId) this.consumePendingLaunch?.(launchId);
-      throw error2;
-    }
+    return this.withModelFallback(input, (reduced) => this.launchOnce({ ...input, ...reduced }));
   }
   /** A launch exactly as asked; a model Orca won't pass is LaunchRefused, for `launch` to retry. */
   async launchOnce(input) {
@@ -8970,8 +9020,9 @@ ${path}`;
     const args = ["agent", "launch", "--agent", input.agent, "--worktree", `path:${input.path}`, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt)];
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
-    if (input.focus) args.push("--focus");
-    if (hookModel) await this.prepareLaunch(input.agent, input.path);
+    const focusAfterLaunch = input.focus && deferOpenCodeFocus(input.agent, surface);
+    if (input.focus && !focusAfterLaunch) args.push("--focus");
+    if (hookModel) await this.prepareLaunch(input.agent, input.path, input.model);
     if (launchId) setLaunchAttempt(launchId, { model: input.model, effort: input.effort });
     let result;
     try {
@@ -8983,8 +9034,9 @@ ${path}`;
     if (!terminalId) throw new Error(`Orca did not start ${input.agent}.`);
     const ran = result.outcome?.kind === "structured" || isChatHandle(terminalId) ? "chat" : "terminal";
     this.noteLaunched(terminalId, input.agent, ran);
-    await this.finishLaunchHook({ agent: input.agent, prompt: input.prompt, terminalId, surface: ran });
-    return { terminalId, surface: ran, hookNote: launchId ? takeHookLaunchNote(launchId) : null };
+    const delivery = await this.finishLaunchHook({ agent: input.agent, prompt: input.prompt, terminalId, surface: ran });
+    if (focusAfterLaunch) await this.focusTerminal(terminalId);
+    return { terminalId, surface: ran, hookNote: delivery ?? (launchId ? takeHookLaunchNote(launchId) : null) };
   }
   /**
    * A launch that keeps the model where Orca can pass it: an agent that takes a model only in its chat is started as a
@@ -9030,24 +9082,20 @@ ${path}`;
   }
   /** Creates a worktree workspace in a project and starts the lead in it; returns the lead's terminal or chat. */
   async createWorkspace(input) {
-    try {
-      return await this.withModelFallback(input, (reduced) => this.createWorkspaceOnce({ ...input, ...reduced }));
-    } catch (error2) {
-      const launchId = input.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\](?:\n|$)/)?.[1];
-      if (launchId) this.consumePendingLaunch?.(launchId);
-      throw error2;
-    }
+    return this.withModelFallback(input, (reduced) => this.createWorkspaceOnce({ ...input, ...reduced }));
   }
   /** A worktree and its lead exactly as asked; a model Orca won't pass is LaunchRefused, for the retry above. */
   async createWorkspaceOnce(input) {
     const surface = input.surface ?? "terminal";
     const launchId = input.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\](?:\n|$)/)?.[1] ?? null;
     const hookModel = input.agent === "opencode2" && surface === "terminal" && !!launchId;
-    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt), "--activate"];
+    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt)];
+    const focusAfterLaunch = deferOpenCodeFocus(input.agent, surface);
+    if (!focusAfterLaunch) args.push("--activate");
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     if (input.baseBranch) args.push("--base-branch", input.baseBranch);
-    if (hookModel) await this.prepareLaunch(input.agent, input.projectPath);
+    if (hookModel) await this.prepareLaunch(input.agent, input.projectPath, input.model);
     if (launchId) setLaunchAttempt(launchId, { model: input.model, effort: input.effort });
     let result;
     try {
@@ -9059,8 +9107,9 @@ ${path}`;
     if (!terminalId) throw new Error("Orca created the workspace but did not start the lead.");
     const ran = result.launch?.outcome?.kind === "structured" || isChatHandle(terminalId) ? "chat" : "terminal";
     this.noteLaunched(terminalId, input.agent, ran);
-    await this.finishLaunchHook({ agent: input.agent, prompt: input.prompt, terminalId, surface: ran });
-    return { terminalId, workspaceId: result.worktree.id, path: result.worktree.path, surface: ran, hookNote: launchId ? takeHookLaunchNote(launchId) : null };
+    const delivery = await this.finishLaunchHook({ agent: input.agent, prompt: input.prompt, terminalId, surface: ran });
+    if (focusAfterLaunch) await this.focusTerminal(terminalId);
+    return { terminalId, workspaceId: result.worktree.id, path: result.worktree.path, surface: ran, hookNote: delivery ?? (launchId ? takeHookLaunchNote(launchId) : null) };
   }
   /** Names an agent's tab: a terminal's title, or a chat's name. */
   async rename(handle, title) {
@@ -9756,10 +9805,14 @@ var Store = class {
       index.launches[launch.id] = launch;
     });
   }
+  pendingLaunch(id) {
+    const launch = this.index.launches[id];
+    return launch && !isLaunchExpired(launch) ? launch : void 0;
+  }
   takeLaunch(id) {
     const launch = this.index.launches[id];
     if (!launch) return void 0;
-    void this.updateIndex((index) => void delete index.launches[id]);
+    void this.dropLaunch(id).catch((error2) => console.error("[ensemble] could not remove pending launch", error2));
     return isLaunchExpired(launch) ? void 0 : launch;
   }
   /** Forgets a launch no hook will take (it started as a chat, which has no launch hook). */
@@ -10071,7 +10124,18 @@ async function isIdleAgent(terminalId, workspaceId) {
     const probed = await orca().probeState(terminalId, lead?.path);
     return probed === "done" || probed === "waiting";
   }
-  return orca().isIdle(terminalId);
+  if (orca().isIdle(terminalId)) return true;
+  if (orca().stateOf(terminalId) !== "working" || !await quietMember(terminalId)) return false;
+  orca().noteIdle(terminalId);
+  return true;
+}
+var QUIET_TURN_MS = 6e4;
+async function quietMember(terminalId, since) {
+  const member = store.member(terminalId);
+  if (!member || member.agent === "claude" || isChatHandle(terminalId)) return false;
+  if (since !== void 0 && Date.now() - since < QUIET_TURN_MS) return false;
+  const quiet = await orca().quietFor(terminalId);
+  return quiet !== null && quiet >= QUIET_TURN_MS;
 }
 var seenWorking = /* @__PURE__ */ new Map();
 function noteAgentWorking(terminalId) {
@@ -10135,6 +10199,7 @@ ${P.memberStartPrompt(ctx.team, spec, prompt)}`;
   return { agentId: terminalId, title, continued: false, surface: ran, note: notes.join(" ") || null };
 }
 function launchNoteText(agent, note, lang) {
+  if (note === "prompt-undelivered") return lang === "zh" ? `${agent}：任务未送达，请重新发送。` : `${agent}: the assignment was not delivered. Please resend it.`;
   if (note === "chat") return lang === "zh" ? `${agent}：这个智能体只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent}: this agent takes a model only as a chat; it was started as one.`;
   if (note === "effort") return lang === "zh" ? `${agent}：这个智能体不接受所指定的推理强度，改用它自己的默认强度。` : `${agent}: this agent doesn't take that effort at launch; it runs its own default effort.`;
   if (agent === "opencode2") return lang === "zh" ? `${agent}：启动时没能给它设置模型，它可能在用 OpenCode 内置的默认模型。如果它的回合以「Model unavailable」失败，请关掉它的终端，再重新派发这项工作。` : `${agent}: its model could not be set at launch, so it may run OpenCode's built-in default model. If its turn fails with "Model unavailable", close its terminal and hand the work out again.`;
@@ -10267,7 +10332,7 @@ var isStaffing = (runId) => [...staffing].some((lock) => lock.startsWith(`${runI
 var staffFailures = /* @__PURE__ */ new Map();
 var staffFailuresOf = (runId) => [...staffFailures].filter(([lock]) => lock.startsWith(`${runId}:`)).map(([, failure2]) => failure2);
 function staffableRoles(ctx, run) {
-  if (run.members.filter((member) => !member.retired).length >= MAX_TEAM_SIZE) return [];
+  if (run.members.filter((member) => !member.retired).length >= maxMembersOf(ctx.team)) return [];
   return unstaffedRoles(run).filter((role) => {
     const spec = roleSpec(ctx, role);
     return spec !== null && spec.name !== HELPER;
@@ -10281,7 +10346,7 @@ async function staff(runId) {
   const ctx = await leadContext({ id: run.leadAgentId, workspaceId: run.workspaceId });
   for (const role of roles) {
     const current = store.get(runId);
-    if (current.members.filter((member) => !member.retired).length >= MAX_TEAM_SIZE) break;
+    if (current.members.filter((member) => !member.retired).length >= maxMembersOf(ctx.team)) break;
     const spec = roleSpec(ctx, role);
     if (!spec) continue;
     const lock = `${runId}:${key(spec.name)}`;
@@ -10557,15 +10622,20 @@ async function reconcile(runId) {
       continue;
     }
     const state = orca().stateOf(member.agentId);
+    const since = Date.parse(member.dispatchedAt);
+    const finishTurn = async (text2) => {
+      const result = await turnResult(member.agentId, text2);
+      if (result.gone) logGone(runId, member.agentId, member.dispatchedAt, "the member fails");
+      await finishIfCurrent(runId, member, Date.now(), result.gone ? "failed" : "completed", result.message);
+    };
     if (state === "blocked") {
       if (member.state !== "attention") await store.mutate(runId, (current) => memberOf(current, member.agentId)?.state === "working" ? updateMember(current, member.agentId, { state: "attention" }, now()) : current);
     } else if (state === "done" || state === "waiting") {
       const turn = await memberTurnEnded(member.agentId, member);
-      if (turn.ended || Date.now() - Date.parse(member.dispatchedAt) > 6e5) {
-        const result = await turnResult(member.agentId, turn.text);
-        if (result.gone) logGone(runId, member.agentId, member.dispatchedAt, "the member fails");
-        await finishIfCurrent(runId, member, Date.now(), result.gone ? "failed" : "completed", result.message);
-      }
+      if (turn.ended || Date.now() - since > 6e5 || await quietMember(member.agentId, since)) await finishTurn(turn.text);
+    } else if (member.state === "working" && await quietMember(member.agentId, since)) {
+      orca().noteIdle(member.agentId);
+      await finishTurn(null);
     } else if (member.state === "attention") {
       await store.mutate(runId, (current) => memberOf(current, member.agentId)?.state === "attention" ? updateMember(current, member.agentId, { state: "working" }, now()) : current);
     }

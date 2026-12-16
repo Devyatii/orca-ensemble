@@ -99,6 +99,19 @@ describe("dispatching tasks to idle members", () => {
     expect(dispatchPlan(run).map((entry) => entry.agentId)).toEqual(["u"]);
   });
 
+  it("restarts a member's dispatch budget when it finishes a task, so a round that never ends doesn't starve it (#35)", () => {
+    // A long run whose board never empties stays in its first round; the member has had its sixth task.
+    let run = assignTasks(updateMember(idle(team(), "a", "u"), "a", { dispatches: MAX_DISPATCHES - 1 }, T), [{ taskId: "T1", agentId: "a" }], T);
+    expect(run.members.find((member) => member.agentId === "a")!.dispatches).toBe(MAX_DISPATCHES);
+    run = completeTask(run, "a", "T1", "Wrote the schema; checked with the tests.", T).run;
+    expect(run.members.find((member) => member.agentId === "a")!.dispatches).toBe(0);
+    run = idle(run, "a");
+    expect(dispatchPlan(run)).toContainEqual({ taskId: "T2", agentId: "a" });
+    // A member that takes tasks and finishes none still stops at the cap.
+    run = updateMember(run, "a", { dispatches: MAX_DISPATCHES }, T);
+    expect(dispatchPlan(run).map((entry) => entry.agentId)).not.toContain("a");
+  });
+
   it("opens a new round when the lead had already been told the run finished", () => {
     let run = idle(team(), "a", "u");
     run = { ...run, round: 2, rounds: 2, notifiedRound: 2 };

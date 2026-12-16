@@ -315,10 +315,15 @@ export class Store {
     });
   }
 
+  pendingLaunch(id: string): PendingLaunch | undefined {
+    const launch = this.index.launches[id];
+    return launch && !isLaunchExpired(launch) ? launch : undefined;
+  }
+
   takeLaunch(id: string): PendingLaunch | undefined {
     const launch = this.index.launches[id];
     if (!launch) return undefined;
-    void this.updateIndex((index) => void delete index.launches[id]);
+    void this.dropLaunch(id).catch((error) => console.error("[ensemble] could not remove pending launch", error));
     return isLaunchExpired(launch) ? undefined : launch;
   }
 

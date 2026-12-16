@@ -63,6 +63,8 @@ export const STRINGS = {
     "collabHint": "How the lead runs a request. A session can pick another mode when it starts.",
     "language": "Agent language",
     "languageHint": "The language of the agents' instructions, replies, briefs and board posts.",
+    "maxMembers": "Team size",
+    "maxMembersHint": "Members a run may have. Past that, a role that gets work later gets no member of its own; a retired member frees its place. Empty: {{default}}, at most {{max}}.",
     "lead": "The lead",
     "leadHint": "The orchestrator: the agent you talk to. It works out the request, hands out the work and brings the results together.",
     "roles": "Fixed roles",
@@ -137,6 +139,7 @@ export const STRINGS = {
     "empty": "A team needs at least one role or one candidate.",
     "noInstructions": "No instructions: the lead knows only the role's name.",
     "piModel": "pi takes a provider/id model, such as fluxcode/{{model}} (see `pi --list-models`). At start, a model only one provider has is completed for you.",
+    "maxMembers": "Team size is a whole number from 1 to {{max}}, or empty for the default.",
     "modeNone": "The mode is None: the lead works alone, so roles and candidates aren't used."
    },
    "where": {
@@ -686,6 +689,8 @@ export const STRINGS = {
     "collabHint": "协调器如何处理一个请求。开始会话时也可以临时换成别的模式。",
     "language": "智能体语言",
     "languageHint": "智能体收到的指令、回复、需求简报和黑板帖子所用的语言。",
+    "maxMembers": "团队人数上限",
+    "maxMembersHint": "一次运行最多有多少成员。到了上限，后来才有任务的角色不再启动新成员；退役的成员会让出名额。留空为 {{default}}，最多 {{max}}。",
     "lead": "协调器",
     "leadHint": "和你对话的智能体。它负责理清需求、分派工作，再把结果汇总起来。",
     "roles": "固定角色",
@@ -758,6 +763,7 @@ export const STRINGS = {
     "empty": "团队至少需要一个角色或一个候选成员。",
     "noInstructions": "没有说明：协调器只知道这个角色的名字。",
     "piModel": "pi 的模型要写成 provider/id，例如 fluxcode/{{model}}（见 `pi --list-models`）。启动时，只有一个 provider 提供的模型会自动补全。",
+    "maxMembers": "团队人数上限要填 1 到 {{max}} 的整数，留空则用默认值。",
     "modeNone": "模式为「无」：协调器独自完成，角色和候选成员都不会用到。"
    },
    "where": {

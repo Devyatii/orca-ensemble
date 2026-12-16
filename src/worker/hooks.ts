@@ -210,33 +210,37 @@ export type RunProgram = (file: string, args: string[], options: { cwd?: string;
  * Starts OpenCode's background service and waits until it lists models, before Orca launches an OpenCode 2 terminal
  * whose hook prepares its session (#29). The hook has Orca's two seconds, and a cold service takes several to start,
  * then lists no models for a moment: the hook's first `opencode2 api` call timed out (or found no model), and the member
- * started on OpenCode's built-in default model, which the account may not have. Only reads (`GET /api/model`), so it is
- * harmless for a launch Orca then refuses. Never throws: says whether models were listed, and if not why.
+ * started on OpenCode's built-in default model, which the account may not have. With a `model`, it waits for that one:
+ * a service just started can list its built-in models before a configured provider's, and the first member then found
+ * no model of its own (#37). Only reads (`GET /api/model`), so it is harmless for a launch Orca then refuses. Never
+ * throws: says whether the models were listed, and if not why.
  */
 export async function warmOpenCode(
-  input: { executable: string; cwd: string | null; env?: NodeJS.ProcessEnv; os?: NodeJS.Platform; startMs?: number; catalogMs?: number; pollMs?: number },
+  input: { executable: string; cwd: string | null; model?: string; env?: NodeJS.ProcessEnv; os?: NodeJS.Platform; startMs?: number; catalogMs?: number; pollMs?: number },
   run: RunProgram = (file, args, options) => execFileAsync(file, args, options),
 ): Promise<{ ready: boolean; error?: string }> {
   const env = input.env ?? process.env;
   const program = (input.os ?? process.platform) === "win32" ? windowsProgram(input.executable, env) : input.executable;
   if (!program) return { ready: false, error: `no ${input.executable}.exe to run on PATH` };
   const query = input.cwd ? `?${new URLSearchParams({ "location[directory]": input.cwd })}` : "";
-  const models = async (timeout: number): Promise<number> => {
+  // A model as the team names it may carry its variant: `provider/id#variant`.
+  const wanted = input.model?.split("#", 1)[0] || null;
+  const listed = async (timeout: number): Promise<boolean> => {
     const result = await run(program, ["api", "GET", `/api/model${query}`], { cwd: input.cwd ?? undefined, env, windowsHide: true, timeout });
     const parsed = JSON.parse(result.stdout) as unknown[] | { data?: unknown[] };
     const rows = Array.isArray(parsed) ? parsed : parsed?.data;
     if (!Array.isArray(rows)) throw new Error("unexpected OpenCode response from /api/model");
-    return rows.length;
+    return wanted ? rows.some((row) => { const { providerID, id } = (row ?? {}) as { providerID?: string; id?: string }; return `${providerID}/${id}` === wanted; }) : rows.length > 0;
   };
   try {
     // The first call starts the service when it isn't running.
-    let count = await models(input.startMs ?? OPENCODE_WARM_START_MS);
+    let ready = await listed(input.startMs ?? OPENCODE_WARM_START_MS);
     const until = Date.now() + (input.catalogMs ?? OPENCODE_WARM_CATALOG_MS);
-    while (!count && Date.now() < until) {
+    while (!ready && Date.now() < until) {
       await new Promise((resolve) => setTimeout(resolve, input.pollMs ?? 250));
-      count = await models(Math.max(250, until - Date.now()));
+      ready = await listed(Math.max(250, until - Date.now()));
     }
-    return count ? { ready: true } : { ready: false, error: "OpenCode lists no models" };
+    return ready ? { ready: true } : { ready: false, error: wanted ? `OpenCode doesn't list ${wanted}` : "OpenCode lists no models" };
   } catch (error) {
     return { ready: false, error: error instanceof Error ? error.message : String(error) };
   }
@@ -416,17 +420,17 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   let submittedOpenCodePrompt = false;
   if (marker) {
     const launchId = marker[1]!;
-    markHookHandled(launchId);
-    const launch = deps.store.takeLaunch(launchId);
+    const launch = deps.store.pendingLaunch(launchId);
     const inlinePrompt = word.replace(LAUNCH_MARKER, "");
-    prompt = inlinePrompt || launch?.prompt || "";
+    if (!inlinePrompt && !launch) return { ...event, env };
+    prompt = inlinePrompt || launch?.prompt || word;
     const attempt = launchAttempts.get(launchId);
-    const model = attempt ? attempt.model : launch?.model;
-    const effort = attempt ? attempt.effort : launch?.effort;
+    const model = event.agent === "pi" ? launch?.model ?? attempt?.model : attempt ? attempt.model : launch?.model;
+    const effort = event.agent === "pi" && !attempt?.model ? launch?.effort : attempt ? attempt.effort : launch?.effort;
     // Orca passes most agents their model; when a launch couldn't pass them (pi, or a fallback for claude/codex),
     // add the CLI's own flags from the current attempt unless Orca already put them on the command line.
     cliArgs = cliModelArgs(event.agent, model, effort, words) ?? [];
-    selectedModel = attempt ? attempt.model : launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
+    selectedModel = attempt?.model ?? launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
     selectedEffort = attempt ? attempt.effort : launch?.effort ?? launch?.lead?.team.lead.effort ?? launch?.member?.effort;
     member = launch?.kind === "member";
     if (launch) {
@@ -500,11 +504,26 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
   }
   if (submittedOpenCodePrompt) next = next.filter((token) => token.value !== "--standalone");
+  if (marker) {
+    deps.store.takeLaunch(marker[1]!);
+    markHookHandled(marker[1]!);
+  }
   return { ...event, env, command: next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ") };
 }
 
 /** A prompt to an agent that starts with `@team` (a native launch whose prompt came after start). */
 export async function onAgentPrompt(deps: HookDeps, event: { agent: string | null; terminalId: string; prompt: string; inputKind: string }, lookup: (terminalId: string) => Promise<{ workspaceId: string | null; path: string } | null>): Promise<typeof event | null> {
+  const marker = event.inputKind === "launch" ? event.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\]$/) : null;
+  if (marker) {
+    const launch = deps.store.pendingLaunch(marker[1]!);
+    if (!launch) return null;
+    if (launch.kind === "member" && launch.member) await deps.store.setMember({ terminalId: event.terminalId, ...launch.member, createdAt: new Date().toISOString() });
+    if (launch.kind === "lead" && launch.lead) await deps.store.setLead({ terminalId: event.terminalId, ...launch.lead, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null });
+    if (launch.kind === "planner" && launch.planner) await deps.store.setPlanner({ terminalId: event.terminalId, ...launch.planner, status: "planning", errors: [], startedAt: new Date().toISOString(), endedAt: null });
+    deps.store.takeLaunch(marker[1]!);
+    markHookHandled(marker[1]!);
+    return { ...event, prompt: [launch.systemPrompt, launch.prompt].filter(Boolean).join("\n\n") };
+  }
   if (deps.store.lead(event.terminalId) || deps.store.member(event.terminalId)) return null;
   const settings = await deps.settings();
   const directive = settings.directive ? parseDirective(event.prompt) : null;

@@ -53,7 +53,7 @@ export class LaunchRefused extends Error {
 }
 
 /** What a retried launch gave up: the model ("model"), the effort ("effort"), or the terminal it was asked for ("chat"). */
-export type LaunchNote = "model" | "effort" | "chat" | null;
+export type LaunchNote = "prompt-undelivered" | "model" | "effort" | "chat" | null;
 
 /** Orca refusing a launch before it started anything: as a chat, or with a model it can't pass to this agent. */
 export function launchRefusal(message: string, code?: string): LaunchRefusal | null {
@@ -243,6 +243,11 @@ export function listModelsCommand(agent: "pi" | "omp", os: NodeJS.Platform = pla
   return { file: shell, args: ["-lc", line] };
 }
 
+/** Orca can open the reserved pane before OpenCode attaches when the launch is revealed immediately. */
+function deferOpenCodeFocus(agent: string, surface: Surface): boolean {
+  return surface === "terminal" && (agent === "opencode" || agent === "opencode2");
+}
+
 export class OrcaAdapter {
   /** Agents by terminal id, kept from agent.status.changed and agents.list. */
   readonly agents = new Map<string, AgentRow & { workspaceId: string | null; workspaceListId?: string; at: number }>();
@@ -361,6 +366,33 @@ export class OrcaAdapter {
   noteWorking(terminalId: string): void {
     const was = this.agents.get(terminalId);
     if (was) this.agents.set(terminalId, { ...was, state: "working", at: Date.now() });
+    this.workedAt.set(terminalId, Date.now());
+  }
+  /** When each agent was last typed into or ran a command: its terminal may not have printed the turn yet. */
+  private readonly workedAt = new Map<string, number>();
+
+  /** Marks an agent idle: its turn is over, though Orca didn't say so (see quietFor). */
+  noteIdle(terminalId: string): void {
+    const was = this.agents.get(terminalId);
+    if (was) this.agents.set(terminalId, { ...was, state: "done", at: Date.now() });
+  }
+
+  /**
+   * How long, in ms, a terminal has printed nothing and had nothing typed into it. A TUI agent repaints while it works,
+   * so a long silence means it waits for input, whatever its status says: Orca can miss a short turn, and then reports no
+   * end of it either (#37). Null when it can't be told: a chat, a gone terminal, or no output since Orca attached the
+   * terminal (Orca's own idle check reads that the same way).
+   */
+  async quietFor(terminalId: string): Promise<number | null> {
+    if (isChatHandle(terminalId)) return null;
+    try {
+      const result = await this.runCli<{ terminal?: { connected?: boolean; lastOutputAt?: number | null } }>(["terminal", "show", "--terminal", terminalId], 15_000);
+      const last = result?.terminal?.lastOutputAt;
+      if (result?.terminal?.connected === false || typeof last !== "number") return null;
+      return Math.max(0, Date.now() - Math.max(last, this.workedAt.get(terminalId) ?? 0));
+    } catch {
+      return null;
+    }
   }
 
   stateOf(terminalId: string): AgentState | null {
@@ -549,21 +581,15 @@ export class OrcaAdapter {
     this.goneReasons.delete(handle);
   }
 
-  /**
-   * Short prompts are sent in full; long prompts send only the `[ensemble:L…]` marker for `claude`, `codex`,
-   * `opencode`, and `opencode2` in terminal launches so Orca does not drop `--prompt` past its inline limit.
-   */
-  static readonly SHORT_PROMPT_LIMIT = 256;
-
+  // A bare marker fits Orca's startup command even in shells that cannot carry a multiline prompt.
   private launchPrompt(agent: string, surface: Surface, prompt: string): string {
     if (platform() === "win32" || surface !== "terminal") return prompt;
     if (agent !== "opencode" && agent !== "opencode2" && agent !== "claude" && agent !== "codex") return prompt;
-    if (prompt.length <= OrcaAdapter.SHORT_PROMPT_LIMIT) return prompt;
     const marker = prompt.match(/^(\[ensemble:L[0-9A-F]{8}\])(?:\n|$)/);
     return marker ? marker[1]! : prompt;
   }
 
-  private async deliverFallback(terminalId: string, agent: string, text: string): Promise<boolean> {
+  private async deliverFallback(terminalId: string, agent: string, getText: () => string | null): Promise<boolean> {
     // An accepted send can still land before the agent takes over the terminal.
     try {
       const { wait } = await this.runCli<{ wait: { satisfied: boolean } }>(
@@ -579,7 +605,9 @@ export class OrcaAdapter {
       return false;
     }
     // OpenCode can report idle before its composer takes input.
-    if (agent === "opencode") await new Promise((resolve) => setTimeout(resolve, 2_000));
+    if (agent === "opencode" || agent === "opencode2") await new Promise((resolve) => setTimeout(resolve, 2_000));
+    const text = getText();
+    if (text === null) return true;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (await this.send(terminalId, text)) return true;
       if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 400));
@@ -588,7 +616,7 @@ export class OrcaAdapter {
     return false;
   }
 
-  private async finishLaunchHook(input: { agent: string; prompt: string; terminalId: string; surface: Surface }): Promise<void> {
+  private async finishLaunchHook(input: { agent: string; prompt: string; terminalId: string; surface: Surface }): Promise<LaunchNote | undefined> {
     const marker = input.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\](?:\n|$)/);
     if (!marker) return;
     const launchId = marker[1]!;
@@ -598,27 +626,31 @@ export class OrcaAdapter {
       return;
     }
     if (hookHandled) return;
-    const skipped = this.consumePendingLaunch?.(launchId);
     const sent = this.launchPrompt(input.agent, input.surface, input.prompt);
     if (sent === `[ensemble:${launchId}]`) {
       const body = input.prompt.slice(marker[0].length);
-      const fallbackText = skipped?.systemPrompt && input.agent === "claude" ? `${skipped.systemPrompt}\n\n${body}` : (skipped?.prompt || body);
       this.orca.log(`[ensemble] launch hook skipped for ${input.terminalId} (${input.agent}); delivering full assignment via fallback.`);
-      await this.deliverFallback(input.terminalId, input.agent, fallbackText);
+      const delivered = await this.deliverFallback(input.terminalId, input.agent, () => {
+        if (takeHookHandled(launchId)) return null;
+        const skipped = this.consumePendingLaunch?.(launchId);
+        return [skipped?.systemPrompt, skipped?.prompt || body].filter(Boolean).join("\n\n");
+      });
+      if (!delivered && !takeHookHandled(launchId)) return "prompt-undelivered";
     }
   }
 
   /**
    * Readies what a launch's hook needs before Orca starts the agent, where that takes longer than the two seconds Orca
-   * gives the hook: OpenCode 2's background service, started and listing its models, so the hook can set the member's
-   * model on the session it prepares (#29). Launches into one folder at the same time share one wait. Replaced in tests.
+   * gives the hook: OpenCode 2's background service, started and listing the launch's model (any model, without one), so
+   * the hook can set it on the session it prepares (#29, #37). Launches into one folder for one model at the same time
+   * share one wait. Replaced in tests.
    */
-  prepareLaunch = async (agent: string, path: string): Promise<void> => {
+  prepareLaunch = async (agent: string, path: string, model?: string): Promise<void> => {
     if (agent !== "opencode2") return;
-    const key = `${agent}\n${path}`;
+    const key = `${agent}\n${path}\n${model ?? ""}`;
     let warming = this.warming.get(key);
     if (!warming) {
-      warming = warmOpenCode({ executable: agent, cwd: path }).then((warmed) => {
+      warming = warmOpenCode({ executable: agent, cwd: path, model }).then((warmed) => {
         if (!warmed.ready) this.orca.log(`[ensemble] ${agent}: OpenCode's background service was not ready before the launch (${warmed.error}); its model may not be set.`);
       });
       this.warming.set(key, warming);
@@ -634,13 +666,7 @@ export class OrcaAdapter {
    * chat) or without it, and `note` says which. Throws LaunchRefused when Orca refuses the surface before starting.
    */
   async launch(input: { path: string; agent: string; model?: string; effort?: string; prompt: string; chatPrompt?: string; focus?: boolean; surface?: Surface; as?: string | null }): Promise<{ terminalId: string; surface: Surface; note: LaunchNote }> {
-    try {
-      return await this.withModelFallback(input, (reduced) => this.launchOnce({ ...input, ...reduced }));
-    } catch (error) {
-      const launchId = input.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\](?:\n|$)/)?.[1];
-      if (launchId) this.consumePendingLaunch?.(launchId);
-      throw error;
-    }
+    return this.withModelFallback(input, (reduced) => this.launchOnce({ ...input, ...reduced }));
   }
 
   /** A launch exactly as asked; a model Orca won't pass is LaunchRefused, for `launch` to retry. */
@@ -651,8 +677,9 @@ export class OrcaAdapter {
     const args = ["agent", "launch", "--agent", input.agent, "--worktree", `path:${input.path}`, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt)];
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
-    if (input.focus) args.push("--focus");
-    if (hookModel) await this.prepareLaunch(input.agent, input.path);
+    const focusAfterLaunch = input.focus && deferOpenCodeFocus(input.agent, surface);
+    if (input.focus && !focusAfterLaunch) args.push("--focus");
+    if (hookModel) await this.prepareLaunch(input.agent, input.path, input.model);
     if (launchId) setLaunchAttempt(launchId, { model: input.model, effort: input.effort });
     let result: { outcome: { kind: string; handle?: string }; agentTerminalHandle?: string };
     try {
@@ -665,8 +692,9 @@ export class OrcaAdapter {
     // Orca may still open a terminal when it couldn't check that the agent can be a chat there.
     const ran: Surface = result.outcome?.kind === "structured" || isChatHandle(terminalId) ? "chat" : "terminal";
     this.noteLaunched(terminalId, input.agent, ran);
-    await this.finishLaunchHook({ agent: input.agent, prompt: input.prompt, terminalId, surface: ran });
-    return { terminalId, surface: ran, hookNote: launchId ? takeHookLaunchNote(launchId) : null };
+    const delivery = await this.finishLaunchHook({ agent: input.agent, prompt: input.prompt, terminalId, surface: ran });
+    if (focusAfterLaunch) await this.focusTerminal(terminalId);
+    return { terminalId, surface: ran, hookNote: delivery ?? (launchId ? takeHookLaunchNote(launchId) : null) };
   }
 
   /**
@@ -718,13 +746,7 @@ export class OrcaAdapter {
 
   /** Creates a worktree workspace in a project and starts the lead in it; returns the lead's terminal or chat. */
   async createWorkspace(input: { projectPath: string; name: string; agent: string; model?: string; effort?: string; prompt: string; chatPrompt?: string; baseBranch?: string; surface?: Surface; as?: string | null }): Promise<{ terminalId: string; workspaceId: string; path: string; surface: Surface; note: LaunchNote }> {
-    try {
-      return await this.withModelFallback(input, (reduced) => this.createWorkspaceOnce({ ...input, ...reduced }));
-    } catch (error) {
-      const launchId = input.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\](?:\n|$)/)?.[1];
-      if (launchId) this.consumePendingLaunch?.(launchId);
-      throw error;
-    }
+    return this.withModelFallback(input, (reduced) => this.createWorkspaceOnce({ ...input, ...reduced }));
   }
 
   /** A worktree and its lead exactly as asked; a model Orca won't pass is LaunchRefused, for the retry above. */
@@ -732,11 +754,13 @@ export class OrcaAdapter {
     const surface = input.surface ?? "terminal";
     const launchId = input.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\](?:\n|$)/)?.[1] ?? null;
     const hookModel = input.agent === "opencode2" && surface === "terminal" && !!launchId;
-    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt), "--activate"];
+    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt)];
+    const focusAfterLaunch = deferOpenCodeFocus(input.agent, surface);
+    if (!focusAfterLaunch) args.push("--activate");
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     if (input.baseBranch) args.push("--base-branch", input.baseBranch);
-    if (hookModel) await this.prepareLaunch(input.agent, input.projectPath);
+    if (hookModel) await this.prepareLaunch(input.agent, input.projectPath, input.model);
     if (launchId) setLaunchAttempt(launchId, { model: input.model, effort: input.effort });
     let result: { worktree: { id: string; path: string }; launch?: { outcome?: { kind?: string; handle?: string } }; agentTerminalHandle?: string };
     try {
@@ -748,8 +772,9 @@ export class OrcaAdapter {
     if (!terminalId) throw new Error("Orca created the workspace but did not start the lead.");
     const ran: Surface = result.launch?.outcome?.kind === "structured" || isChatHandle(terminalId) ? "chat" : "terminal";
     this.noteLaunched(terminalId, input.agent, ran);
-    await this.finishLaunchHook({ agent: input.agent, prompt: input.prompt, terminalId, surface: ran });
-    return { terminalId, workspaceId: result.worktree.id, path: result.worktree.path, surface: ran, hookNote: launchId ? takeHookLaunchNote(launchId) : null };
+    const delivery = await this.finishLaunchHook({ agent: input.agent, prompt: input.prompt, terminalId, surface: ran });
+    if (focusAfterLaunch) await this.focusTerminal(terminalId);
+    return { terminalId, workspaceId: result.worktree.id, path: result.worktree.path, surface: ran, hookNote: delivery ?? (launchId ? takeHookLaunchNote(launchId) : null) };
   }
 
   /** Names an agent's tab: a terminal's title, or a chat's name. */

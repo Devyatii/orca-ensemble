@@ -29,6 +29,16 @@ export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 const name = z.string().trim().min(1);
 const optionalText = z.string().trim().optional().transform((value) => (value ? value : undefined));
 
+/** Members a run may have when its team names no `maxMembers`; starting members for roles on demand stops there. */
+export const DEFAULT_MAX_MEMBERS = 8;
+/** The most a team may allow: each member is an agent of its own, running at the same time as the others. */
+export const MAX_MEMBERS_LIMIT = 16;
+
+/** How many members a run of the team may have. */
+export function maxMembersOf(team: { maxMembers?: number }): number {
+  return team.maxMembers ?? DEFAULT_MAX_MEMBERS;
+}
+
 /**
  * How an agent runs: the CLI Orca starts, optionally the model and reasoning effort it uses, and whether it opens as a
  * chat (Orca's graphical client) or in a terminal. Without `surface`, an agent that can be a chat is one (see agents.ts).
@@ -96,6 +106,11 @@ export const TeamSchema = z
     candidates: CandidatesSchema.default([]),
     /** The language of the agents' instructions and replies; the app's when unset. */
     language: z.enum(PROMPT_LANGUAGES).optional(),
+    /**
+     * Members a run may have (retired ones don't count) before the plugin stops starting members for roles that get work
+     * later; the roles a brief starts with all start. DEFAULT_MAX_MEMBERS when unset.
+     */
+    maxMembers: z.number().int().min(1).max(MAX_MEMBERS_LIMIT).optional(),
     /** The preset the team was made from; a copy, so later edits of the preset don't change it. */
     preset: z.object({ id: z.string(), name: z.string() }).optional(),
   })

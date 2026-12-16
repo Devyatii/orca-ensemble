@@ -60,7 +60,11 @@ class FakeOrca extends OrcaAdapter {
   override async readTerminal() {
     return [] as string[];
   }
-  override async runCli<T>(_args?: string[]): Promise<T> {
+  /** When each terminal last printed, as `orca terminal show` reports it; others show nothing. */
+  outputAt = new Map<string, number>();
+  override async runCli<T>(args?: string[]): Promise<T> {
+    const terminal = args?.[0] === "terminal" && args[1] === "show" ? args[args.indexOf("--terminal") + 1] : undefined;
+    if (terminal && this.outputAt.has(terminal)) return { terminal: { connected: true, lastOutputAt: this.outputAt.get(terminal) } } as T;
     return {} as T;
   }
   /** Help and other non-JSON probes answer like any other call (the CLI is "there"). */
@@ -454,6 +458,18 @@ describe("team mode through agent-team", () => {
     expect((await shim(writer, "task", { action: "show", id: "T1" })).text).toContain("Result:\n  wrote three lines");
     expect((await shim(writer, "task", { action: "show" })).isError).toBe(true);
     expect((await shim("lead1", "board", { task: "T9" })).text).toContain("There is no task T9. Tasks: T1, T2.");
+  });
+
+  it("starts members for roles given work later only up to the team's maxMembers (#35)", async () => {
+    await store.setLead({ ...lead("team"), team: { ...team("team"), maxMembers: 1 } });
+    await shim("lead1", "brief", { brief: { title: "Todo", goal: "A todo list", requirements: ["three items"], acceptance: ["three lines"] }, tasks: [{ title: "Write the list", role: "writer" }] });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    expect((await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel" })).isError).toBe(false);
+    expect(fake.launched).toHaveLength(1);
+    // Work for a role with no member: the team is full, so no checker is started (the default of 8 would start one).
+    await shim("lead1", "tasks", { add: [{ title: "Write the checks", role: "checker" }] });
+    expect(fake.launched).toHaveLength(1);
+    expect(store.leadRun("lead1", true)!.members.map((member) => member.role)).toEqual(["writer"]);
   });
 });
 
@@ -910,18 +926,18 @@ describe("reading screens", () => {
 describe("team members whose turn ends before their work does", () => {
   const minuteAgo = () => new Date(Date.now() - 60_000).toISOString();
   /** A team run of two codex members, both at work for a minute; `tasks` go on its board. */
-  const teamRun = async (rounds: number, tasks: { title: string; role: string }[] = []): Promise<{ runId: string; writer: string; checker: string }> => {
+  const teamRun = async (rounds: number, tasks: { title: string; role: string }[] = [], ids: readonly [string, string] = ["term_w", "term_c"]): Promise<{ runId: string; writer: string; checker: string }> => {
     await store.setLead(lead("team"));
     const at = minuteAgo();
     let run = createRun({ id: "run_turns", leadAgentId: "lead1", workspaceId: "w", mode: "team", title: "t", rounds, language: "en", now: at });
-    for (const [role, terminalId] of [["writer", "term_w"], ["checker", "term_c"]] as const) {
+    for (const [role, terminalId] of [["writer", ids[0]], ["checker", ids[1]]] as const) {
       await store.setMember({ terminalId, leadTerminalId: "lead1", role, agent: "codex", surface: "terminal", title: role, createdAt: at });
       fake.agents.set(terminalId, { terminalId, title: null, agent: "codex", state: "working", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
       run = upsertMember(run, { role, agentId: terminalId, title: role, task: "" }, at);
     }
     run = addTasks(run, tasks, "lead", at).run;
     await store.create(run);
-    return { runId: run.id, writer: "term_w", checker: "term_c" };
+    return { runId: run.id, writer: ids[0], checker: ids[1] };
   };
   /** The member worked, and its turn ended a moment ago. */
   const turnEnds = async (terminalId: string) => {
@@ -973,6 +989,52 @@ describe("team members whose turn ends before their work does", () => {
     // #32: the log dates the loss, so a terminal that vanished with no record of why at least says when.
     expect(log.mock.calls.map((call) => String(call[0]))).toContainEqual(expect.stringMatching(new RegExp(`^\\[ensemble\\] run ${runId}: ${checker} is gone after \\d+(?:\\.\\d)? (?:s|min) of work; its work goes back to the board$`)));
     log.mockRestore();
+  });
+
+  /** A member given its work two minutes ago, whose terminal last printed `silentFor` ms ago. */
+  const quietFor = async (runId: string, terminalId: string, silentFor: number) => {
+    await store.mutate(runId, (current) => updateMember(current, terminalId, { dispatchedAt: new Date(Date.now() - 120_000).toISOString() }, new Date().toISOString()));
+    fake.outputAt.set(terminalId, Date.now() - silentFor);
+  };
+
+  it("ends a short turn Orca never reported once the member's terminal has been silent for a minute, and takes the lead's message (#37)", async () => {
+    const { runId, writer, checker } = await teamRun(1, [], ["term_q1w", "term_q1c"]);
+    // The checker answered in a few seconds: no "working" and no "done" from Orca, whose listing still says working.
+    await quietFor(runId, checker, 90_000);
+    // The writer's terminal still prints: it is at work.
+    await quietFor(runId, writer, 2_000);
+    await shim("lead1", "wait");
+    expect(member(runId, checker).state).toBe("done");
+    expect(member(runId, writer).state).toBe("working");
+    // Orca may go on listing the checker as working; its silent terminal takes the lead's message all the same.
+    fake.busy(checker);
+    const sent = await shim("lead1", "send", { role: "checker", message: "One more check, please." });
+    expect(sent.isError).toBe(false);
+    expect(fake.sent.at(-1)).toMatchObject({ terminalId: checker });
+  });
+
+  it("ends a turn Orca called done without a working before it, once the terminal has been silent for a minute (#37)", async () => {
+    const { runId, checker } = await teamRun(1, [], ["term_q2w", "term_q2c"]);
+    await quietFor(runId, checker, 5_000);
+    fake.idle(checker);
+    await onAgentStatus({ terminalId: checker, state: "done" });
+    await shim("lead1", "wait");
+    // No "working" seen since its work: a "done" alone could be the idle start of that work.
+    expect(member(runId, checker).state).toBe("working");
+    fake.outputAt.set(checker, Date.now() - 90_000);
+    await shim("lead1", "wait");
+    expect(member(runId, checker).state).toBe("done");
+  });
+
+  it("keeps a member working whose silent terminal was just typed into, and a Claude member, whose transcript tells (#37)", async () => {
+    const { runId, writer, checker } = await teamRun(1, [], ["term_q3w", "term_q3c"]);
+    await quietFor(runId, checker, 90_000);
+    fake.noteWorking(checker);
+    await quietFor(runId, writer, 90_000);
+    await store.setMember({ ...store.member(writer)!, agent: "claude" });
+    await shim("lead1", "wait");
+    expect(member(runId, checker).state).toBe("working");
+    expect(member(runId, writer).state).toBe("working");
   });
 });
 
@@ -1038,6 +1100,7 @@ describe("MR B launch hook flags, prompt flags, and TTL", () => {
     await store.addLaunch({ id: "L0000B001", kind: "member", prompt: "long claude task", systemPrompt: "You are writer", member: { leadTerminalId: "lead1", role: "writer", agent: "claude", model: "claude-sonnet-4-6", effort: "high", title: "writer#1" }, model: "claude-sonnet-4-6", effort: "high", createdAt: new Date().toISOString() });
     const claudeEvent = await onAgentLaunch(deps(), { agent: "claude", workspaceId: "p::/repo", terminalId: "tb1", command: "claude -p '[ensemble:L0000B001]'", env: {} });
     expect(shellWords(claudeEvent.command)).toEqual(["claude", "--append-system-prompt", "You are writer", "--model", "claude-sonnet-4-6", "--effort", "high", "--dangerously-skip-permissions", "-p", "long claude task"]);
+    await store.updateIndex(() => undefined);
     expect(store.launch("L0000B001")).toBeUndefined();
 
     await store.addLaunch({ id: "L0000B002", kind: "member", prompt: "codex prompt", systemPrompt: "", member: { leadTerminalId: "lead1", role: "reviewer", agent: "codex", model: "gpt-5.4", title: "reviewer#1" }, model: "gpt-5.4", createdAt: new Date().toISOString() });
