@@ -272,7 +272,7 @@ export function RuntimeEditor({ runtime, field, onChange }: { runtime: RuntimeDr
   return (
     <div className="te-runtime">
       <Slot field={`${field}.agent`} label={t("editor.runtime.agent")}>
-        <Combo label={t("editor.runtime.agent")} value={runtime.agent} suggestions={agentSuggestions} placeholder="claude" invalid={hasError(agentIssues)} mono onChange={(agent) => onChange({ ...runtime, agent }, `${field}.agent`)} />
+        <Combo label={t("editor.runtime.agent")} value={runtime.agent} suggestions={agentSuggestions} placeholder="claude" invalid={hasError(agentIssues)} mono onChange={(agent) => onChange({ ...runtime, agent, openCodeAgent: agent.trim() === "opencode2" ? runtime.openCodeAgent : undefined }, `${field}.agent`)} />
       </Slot>
       <Slot field={`${field}.model`} label={t("editor.runtime.model")}>
         <Combo
@@ -290,7 +290,12 @@ export function RuntimeEditor({ runtime, field, onChange }: { runtime: RuntimeDr
       <Slot field={`${field}.effort`} label={t("editor.runtime.effort")}>
         <Select value={effort} label={t("editor.runtime.effort")} onChange={(value) => onChange({ ...runtime, effort: value || undefined }, `${field}.effort`)} options={[{ value: "", label: t("editor.runtime.effortDefault") }, ...efforts.map((item) => ({ value: item, label: item }))]} />
       </Slot>
-      {CHAT_OFFERED.has(runtime.agent.trim()) ? (
+      {runtime.agent.trim() === "opencode2" ? (
+        <Slot field={`${field}.openCodeAgent`} label={t("editor.runtime.openCodeAgent")}>
+          <Combo label={t("editor.runtime.openCodeAgent")} value={runtime.openCodeAgent ?? ""} suggestions={[]} placeholder={t("editor.runtime.effortDefault")} mono onChange={(openCodeAgent) => onChange({ ...runtime, openCodeAgent: openCodeAgent || undefined }, `${field}.openCodeAgent`)} />
+        </Slot>
+      ) : null}
+      {CHAT_OFFERED.has(runtime.agent.trim()) && !(runtime.agent.trim() === "opencode2" && runtime.openCodeAgent?.trim()) ? (
         <div className="te-surface" data-field={`${field}.surface`}>
           <span className="te-surface-label">{t("editor.runtime.surface")}</span>
           <Segmented<Surface>

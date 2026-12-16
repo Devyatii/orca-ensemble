@@ -33,8 +33,9 @@ export const CHAT_OFFERED: ReadonlySet<string> = new Set([...CHAT_AGENTS, "openc
  * Where an agent runs: never a chat for a terminal-only agent or one whose chats share a tool process; else a chat when
  * asked, else a chat when its chat works.
  */
-export function surfaceOf(runtime: { agent: string; surface?: Surface | null }): Surface {
+export function surfaceOf(runtime: { agent: string; surface?: Surface | null; openCodeAgent?: string }): Surface {
   const agent = runtime.agent.trim();
+  if (agent === "opencode2" && runtime.openCodeAgent?.trim()) return "terminal";
   if (TERMINAL_ONLY.has(agent) || SHARED_TOOL_PROCESS_AGENTS.has(agent)) return "terminal";
   if (runtime.surface === "chat") return "chat";
   if (!canChat(agent)) return "terminal";
@@ -108,13 +109,19 @@ export function sharedCallerProblem(provider: string | null, detail?: string | n
  */
 export const CLI_MODEL_FLAGS: Readonly<Record<string, { model: string; effort?: string }>> = {
   pi: { model: "--model", effort: "--thinking" },
+  claude: { model: "--model", effort: "--effort" },
+  codex: { model: "--model" },
 };
 
-/** The words to add to an agent's command line for its model and effort, or null when its CLI flags are unknown. */
-export function cliModelArgs(agent: string, model: string | undefined, effort: string | undefined): string[] | null {
+/** The words to add to an agent's command line for its model and effort, or null when its CLI flags are unknown or already present. */
+export function cliModelArgs(agent: string, model: string | undefined, effort: string | undefined, existing: readonly string[] = []): string[] | null {
   const flags = CLI_MODEL_FLAGS[agent.trim()];
   if (!flags || !model) return null;
-  return [flags.model, model, ...(effort && flags.effort ? [flags.effort, effort] : [])];
+  const has = (flag: string) => existing.some((word) => word === flag || (flag === "--model" && (word === "-m" || word.startsWith("-m="))) || word.startsWith(`${flag}=`));
+  const args: string[] = [];
+  if (!has(flags.model)) args.push(flags.model, model);
+  if (effort && flags.effort && !has(flags.effort)) args.push(flags.effort, effort);
+  return args.length ? args : null;
 }
 
 // ----- Members run with full access

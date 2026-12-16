@@ -97,7 +97,7 @@ export interface HookDeps {
   /** The platform the worker and its agents run on; the worker's own unless a test sets it. */
   platform?: NodeJS.Platform;
   /** Seeds an OpenCode 2 session within the launch hook's budget; returns the session id (or details), or null to continue without it. */
-  seedOpenCodeSession?: (input: { executable: string; cwd: string | null; env: Record<string, string>; prompt: string; model?: string; effort?: string; timeoutMs?: number }) => Promise<OpenCodeSeedResult>;
+  seedOpenCodeSession?: (input: { executable: string; cwd: string | null; env: Record<string, string>; prompt: string; model?: string; effort?: string; openCodeAgent?: string; timeoutMs?: number }) => Promise<OpenCodeSeedResult>;
 }
 
 /** A workspace id from a hook (`<projectId>::<path>`) as its parts. */
@@ -273,7 +273,7 @@ export function windowsProgram(command: string, env: Record<string, string | und
   return null;
 }
 
-async function defaultSeedOpenCodeSession(input: { executable: string; cwd: string | null; env: Record<string, string>; prompt: string; model?: string; effort?: string; timeoutMs?: number }): Promise<{ sessionId: string | null; submitted?: boolean; note?: LaunchNote; error?: string }> {
+async function defaultSeedOpenCodeSession(input: { executable: string; cwd: string | null; env: Record<string, string>; prompt: string; model?: string; effort?: string; openCodeAgent?: string; timeoutMs?: number }): Promise<{ sessionId: string | null; submitted?: boolean; note?: LaunchNote; error?: string }> {
   const deadline = Date.now() + Math.max(200, input.timeoutMs ?? OPENCODE_HOOK_BUDGET_MS);
   const remaining = () => Math.max(100, deadline - Date.now() - 75);
   const env = { ...process.env, ...input.env };
@@ -298,26 +298,31 @@ async function defaultSeedOpenCodeSession(input: { executable: string; cwd: stri
       if (!Array.isArray(rows)) throw new Error(`unexpected OpenCode response from ${path}`);
       return rows;
     };
-    const catalog = await getRows<{ providerID: string; id: string }>("/api/model");
-    const available = (model: string | undefined): model is string => !!model && catalog.some(({ providerID, id }) => model === `${providerID}/${id}`);
     let selected: string | undefined = requested;
-    if (!available(selected)) {
-      const config = await getRows<{ info?: { model?: { providerID?: string; model?: string } } }>("/api/config");
-      const model = [...config].reverse().find((source) => source.info?.model)?.info?.model;
-      selected = model?.providerID && model.model ? `${model.providerID}/${model.model}` : undefined;
-      if (!selected || !available(selected)) return { sessionId: null, note: "model", error: "no available configured default model" };
+    if (requested || !input.openCodeAgent) {
+      const catalog = await getRows<{ providerID: string; id: string }>("/api/model");
+      const available = (model: string | undefined): model is string => !!model && catalog.some(({ providerID, id }) => model === `${providerID}/${id}`);
+      if (!available(selected)) {
+        const config = await getRows<{ info?: { model?: { providerID?: string; model?: string } } }>("/api/config");
+        const model = [...config].reverse().find((source) => source.info?.model)?.info?.model;
+        selected = model?.providerID && model.model ? `${model.providerID}/${model.model}` : undefined;
+        if (!available(selected)) return { sessionId: null, note: "model", error: "no available configured default model" };
+      }
     }
-    const slash = selected.indexOf("/");
-    const providerID = selected.slice(0, slash);
-    const id = selected.slice(slash + 1);
     const note = requested && selected !== requested ? "model" : null;
     const variant = note ? undefined : rawVariant || input.effort;
+    const slash = selected?.indexOf("/") ?? -1;
     const postSession = async (withVariant: string | undefined) => {
       const created = await api("POST", "/api/session", {
         ...(input.cwd ? { location: { directory: input.cwd } } : {}),
-        model: { providerID, id, ...(withVariant ? { variant: withVariant } : {}) },
-      }) as { id?: string; data?: { id?: string } };
-      const sessionId = created?.data?.id ?? created?.id;
+        ...(input.openCodeAgent ? { agent: input.openCodeAgent } : {}),
+        ...(selected ? { model: { providerID: selected.slice(0, slash), id: selected.slice(slash + 1), ...(withVariant ? { variant: withVariant } : {}) } } : {}),
+      }) as { id?: string; agent?: string; data?: { id?: string; agent?: string } };
+      const session = created.data ?? created;
+      if (input.openCodeAgent && session.agent !== input.openCodeAgent) {
+        throw new Error(`OpenCode did not select profile "${input.openCodeAgent}"`);
+      }
+      const sessionId = session.id;
       return typeof sessionId === "string" && sessionId ? sessionId : null;
     };
     const submit = async (sessionId: string): Promise<boolean> => {
@@ -346,7 +351,7 @@ async function defaultSeedOpenCodeSession(input: { executable: string; cwd: stri
 
 async function seedWithBudget(
   seed: NonNullable<HookDeps["seedOpenCodeSession"]>,
-  input: { executable: string; cwd: string | null; env: Record<string, string>; prompt: string; model?: string; effort?: string },
+  input: { executable: string; cwd: string | null; env: Record<string, string>; prompt: string; model?: string; effort?: string; openCodeAgent?: string },
 ): Promise<{ sessionId: string | null; submitted?: boolean; note: LaunchNote; error?: string }> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
@@ -364,6 +369,39 @@ async function seedWithBudget(
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+const appliedOpenCodeProfiles = new Set<string>();
+
+export function takeAppliedOpenCodeProfile(launchId: string): boolean {
+  return appliedOpenCodeProfiles.delete(launchId);
+}
+
+const launchAttempts = new Map<string, { model?: string; effort?: string }>();
+const hookHandledLaunches = new Map<string, number>();
+
+/** Records the model and effort of the current launch attempt so retries do not reuse refused settings. */
+export function setLaunchAttempt(launchId: string, attempt: { model?: string; effort?: string }): void {
+  launchAttempts.set(launchId, attempt);
+}
+
+/** Clears the in-flight launch attempt parameters once `launchCli` finishes. */
+export function clearLaunchAttempt(launchId: string): void {
+  launchAttempts.delete(launchId);
+}
+
+function markHookHandled(launchId: string): void {
+  const cutoff = Date.now() - 5 * 60_000;
+  for (const [id, at] of hookHandledLaunches) if (at < cutoff) hookHandledLaunches.delete(id);
+  hookHandledLaunches.set(launchId, Date.now());
+}
+
+/** Returns whether `onAgentLaunch` handled `launchId`, clearing the record. */
+export function takeHookHandled(launchId: string | null | undefined): boolean {
+  if (!launchId) return false;
+  const had = hookHandledLaunches.has(launchId);
+  hookHandledLaunches.delete(launchId);
+  return had;
 }
 
 /** Rewrites an agent launch; returns the changed event, or null to leave it as it is. */
@@ -390,21 +428,32 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   let member = false;
   let selectedModel: string | undefined;
   let selectedEffort: string | undefined;
+  let openCodeAgent: string | undefined;
+  let registerLaunch: (() => Promise<void>) | undefined;
   let submittedOpenCodePrompt = false;
   if (marker) {
-    const launch = deps.store.takeLaunch(marker[1]!);
-    prompt = word.replace(LAUNCH_MARKER, "");
-    // Orca passes most agents their model; for one whose CLI flags are known (pi), the model goes on its command line
-    // here when a launch couldn't take it there.
-    cliArgs = cliModelArgs(event.agent, launch?.model, launch?.effort) ?? [];
-    selectedModel = launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
-    selectedEffort = launch?.effort ?? launch?.lead?.team.lead.effort ?? launch?.member?.effort;
+    const launchId = marker[1]!;
+    const launch = deps.store.pendingLaunch(launchId);
+    const inlinePrompt = word.replace(LAUNCH_MARKER, "");
+    if (!inlinePrompt && !launch) return { ...event, env };
+    prompt = inlinePrompt || launch?.prompt || word;
+    const attempt = launchAttempts.get(launchId);
+    const model = event.agent === "pi" ? attempt?.model ?? launch?.model : attempt ? attempt.model : launch?.model;
+    const effort = attempt ? attempt.effort : launch?.effort;
+    // Orca passes most agents their model; when a launch couldn't pass them (pi, or a fallback for claude/codex),
+    // add the CLI's own flags from the current attempt unless Orca already put them on the command line.
+    cliArgs = cliModelArgs(event.agent, model, effort, words) ?? [];
+    selectedModel = attempt?.model ?? launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
+    selectedEffort = attempt ? attempt.effort : launch?.effort ?? launch?.lead?.team.lead.effort ?? launch?.member?.effort;
+    openCodeAgent = event.agent === "opencode2" ? (launch?.lead?.team.lead.openCodeAgent ?? launch?.member?.openCodeAgent) : undefined;
     member = launch?.kind === "member";
     if (launch) {
       systemPrompt = launch.systemPrompt;
-      if (launch.kind === "member" && launch.member) await deps.store.setMember({ terminalId: event.terminalId, ...launch.member, createdAt: new Date().toISOString() });
-      if (launch.kind === "lead" && launch.lead) await deps.store.setLead({ terminalId: event.terminalId, ...launch.lead, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null });
-      if (launch.kind === "planner" && launch.planner) await deps.store.setPlanner({ terminalId: event.terminalId, ...launch.planner, status: "planning", errors: [], startedAt: new Date().toISOString(), endedAt: null });
+      registerLaunch = async () => {
+        if (launch.kind === "member" && launch.member) await deps.store.setMember({ terminalId: event.terminalId!, ...launch.member, createdAt: new Date().toISOString() });
+        if (launch.kind === "lead" && launch.lead) await deps.store.setLead({ terminalId: event.terminalId!, ...launch.lead, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null });
+        if (launch.kind === "planner" && launch.planner) await deps.store.setPlanner({ terminalId: event.terminalId!, ...launch.planner, status: "planning", errors: [], startedAt: new Date().toISOString(), endedAt: null });
+      };
     }
   } else {
     const settings = await deps.settings();
@@ -413,7 +462,8 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     if (directive && parts.path) {
       const made = await nativeLead(deps, { terminalId: event.terminalId, workspaceId: event.workspaceId, path: parts.path, agent: event.agent, directive });
       if (made) {
-        await deps.store.setLead(made.session);
+        registerLaunch = () => deps.store.setLead(made.session);
+        openCodeAgent = event.agent === "opencode2" ? made.session.team.lead.openCodeAgent : undefined;
         const P = promptsFor(made.session.language);
         prompt = P.leadStartPrompt(made.session.team, sourceText(made.session), directive.request) + (made.note ? `\n\n${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
         systemPrompt = P.orchestratorPrompt(made.session.team, sourceText(made.session));
@@ -438,12 +488,15 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     next.splice(optionsEnd, 0, ...added("--append-system-prompt", systemPrompt));
     at += 2;
   }
+  if (!openCodeAgent) await registerLaunch?.();
+  let profileApplied = false;
   // On Windows too: there Orca's `--standalone` server can still have an empty model list when `--prompt` submits, and
   // OpenCode falls back to a catalog default the account can't use (#27).
   if ((event.agent === "opencode2" || event.agent === "opencode") && (marker || systemPrompt) && /^opencode2?$/.test(posix.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
     const seed = deps.seedOpenCodeSession ?? defaultSeedOpenCodeSession;
-    const seeded = await seedWithBudget(seed, { executable: words[0]!, cwd: workspaceParts(event.workspaceId).path, env, prompt, model: selectedModel, effort: selectedEffort });
+    const seeded = await seedWithBudget(seed, { executable: words[0]!, cwd: workspaceParts(event.workspaceId).path, env, prompt, model: selectedModel, effort: selectedEffort, ...(openCodeAgent ? { openCodeAgent } : {}) });
     if (seeded.sessionId) {
+      profileApplied = true;
       // An attached OpenCode 2 session treats --prompt as a draft. Keep it only if the API did not queue the turn.
       if (seeded.submitted) {
         // The API queued the turn on the background server. Attach the TUI to that same server.
@@ -460,6 +513,15 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
       if (marker) recordHookLaunchNote(marker[1]!, seeded.note);
     }
   }
+  if (openCodeAgent) {
+    if (!profileApplied) {
+      deps.orca.log(`${PLUGIN_MESSAGE_PREFIX} Could not start OpenCode agent profile "${openCodeAgent}" in this workspace.`);
+      next.splice(promptFlag ? promptIndex + cliArgs.length - 1 : promptIndex + cliArgs.length, promptFlag ? 2 : 1);
+    } else {
+      await registerLaunch?.();
+      if (marker) appliedOpenCodeProfiles.add(marker[1]!);
+    }
+  }
   // A member works for the lead unattended: it runs with full access, so delegated work never waits on a prompt.
   if (member) {
     // Without a known full-access flag the member runs on Orca's own permission mode and may stop on a prompt: say so
@@ -470,12 +532,27 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     }
     next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
   }
-  if (submittedOpenCodePrompt) next = next.filter((token) => token.value !== "--standalone");
+  if (submittedOpenCodePrompt || (openCodeAgent && profileApplied)) next = next.filter((token) => token.value !== "--standalone");
+  if (marker) {
+    deps.store.takeLaunch(marker[1]!);
+    markHookHandled(marker[1]!);
+  }
   return { ...event, env, command: next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ") };
 }
 
 /** A prompt to an agent that starts with `@team` (a native launch whose prompt came after start). */
 export async function onAgentPrompt(deps: HookDeps, event: { agent: string | null; terminalId: string; prompt: string; inputKind: string }, lookup: (terminalId: string) => Promise<{ workspaceId: string | null; path: string } | null>): Promise<typeof event | null> {
+  const marker = event.inputKind === "launch" ? event.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\]$/) : null;
+  if (marker) {
+    const launch = deps.store.pendingLaunch(marker[1]!);
+    if (!launch || launch.member?.openCodeAgent || launch.lead?.team.lead.openCodeAgent) return null;
+    if (launch.kind === "member" && launch.member) await deps.store.setMember({ terminalId: event.terminalId, ...launch.member, createdAt: new Date().toISOString() });
+    if (launch.kind === "lead" && launch.lead) await deps.store.setLead({ terminalId: event.terminalId, ...launch.lead, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null });
+    if (launch.kind === "planner" && launch.planner) await deps.store.setPlanner({ terminalId: event.terminalId, ...launch.planner, status: "planning", errors: [], startedAt: new Date().toISOString(), endedAt: null });
+    deps.store.takeLaunch(marker[1]!);
+    markHookHandled(marker[1]!);
+    return { ...event, prompt: [launch.systemPrompt, launch.prompt].filter(Boolean).join("\n\n") };
+  }
   if (deps.store.lead(event.terminalId) || deps.store.member(event.terminalId)) return null;
   const settings = await deps.settings();
   const directive = settings.directive ? parseDirective(event.prompt) : null;

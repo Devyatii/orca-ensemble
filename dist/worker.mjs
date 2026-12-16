@@ -167,6 +167,7 @@ var canChat = (agent) => CHAT_AGENTS.has(agent.trim());
 var CHAT_OFFERED = /* @__PURE__ */ new Set([...CHAT_AGENTS, "opencode", "dsh"]);
 function surfaceOf(runtime) {
   const agent = runtime.agent.trim();
+  if (agent === "opencode2" && runtime.openCodeAgent?.trim()) return "terminal";
   if (TERMINAL_ONLY.has(agent) || SHARED_TOOL_PROCESS_AGENTS.has(agent)) return "terminal";
   if (runtime.surface === "chat") return "chat";
   if (!canChat(agent)) return "terminal";
@@ -181,12 +182,18 @@ function chatHandleFromPaneKey(paneKey) {
   return at < 0 ? paneKey : paneKey.slice(0, at);
 }
 var CLI_MODEL_FLAGS = {
-  pi: { model: "--model", effort: "--thinking" }
+  pi: { model: "--model", effort: "--thinking" },
+  claude: { model: "--model", effort: "--effort" },
+  codex: { model: "--model" }
 };
-function cliModelArgs(agent, model, effort) {
+function cliModelArgs(agent, model, effort, existing = []) {
   const flags = CLI_MODEL_FLAGS[agent.trim()];
   if (!flags || !model) return null;
-  return [flags.model, model, ...effort && flags.effort ? [flags.effort, effort] : []];
+  const has = (flag) => existing.some((word) => word === flag || flag === "--model" && (word === "-m" || word.startsWith("-m=")) || word.startsWith(`${flag}=`));
+  const args = [];
+  if (!has(flags.model)) args.push(flags.model, model);
+  if (effort && flags.effort && !has(flags.effort)) args.push(flags.effort, effort);
+  return args.length ? args : null;
 }
 var FULL_ACCESS_ARGS = {
   claude: "--dangerously-skip-permissions",
@@ -998,7 +1005,7 @@ function confirmsBrief(conversation, after, quote) {
   });
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/util.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -1854,7 +1861,7 @@ function constantCatch(value) {
   return fn;
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/core.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/core.js
 var _a;
 var _zodDesc = { value: void 0, enumerable: false };
 var _E = "captureStackTrace" in Error ? Error : null;
@@ -1972,7 +1979,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/errors.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -2087,7 +2094,7 @@ function formatError(error2, mapper = (issue2) => issue2.message) {
   return fieldErrors;
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/parse.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -2235,7 +2242,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
   return _safeParseAsync(_Err)(schema, value, _ctx);
 };
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/regexes.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/regexes.js
 var cuid = /^[cC][0-9a-z]{6,}$/;
 var cuid2 = /^[0-9a-z]+$/;
 var ulid = /^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$/;
@@ -2293,7 +2300,7 @@ var boolean = /^(?:true|false)$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/checks.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a3;
   inst._zod ?? (inst._zod = {});
@@ -2613,7 +2620,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/doc.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -2654,14 +2661,14 @@ ${content.join("\n")}
   }
 };
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/versions.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 7
 };
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/schemas.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a3;
   inst ?? (inst = {});
@@ -4073,7 +4080,7 @@ function handleRefineResult(result, payload, input, inst) {
   }
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/memoizer.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -4347,7 +4354,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/locales/en.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/locales/en.js
 var error = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -4472,7 +4479,7 @@ function en_default() {
   };
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/registries.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/registries.js
 var _a2;
 var $ZodRegistry = class {
   constructor() {
@@ -4520,7 +4527,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/api.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -5028,7 +5035,7 @@ function _check(fn, params) {
   return ch;
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/to-json-schema.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key2 of Reflect.ownKeys(source)) {
@@ -5558,7 +5565,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/json-schema-processors.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key2, value) => {
   if (agg[key2] === void 0 || value > agg[key2])
     agg[key2] = value;
@@ -6306,7 +6313,7 @@ function toJSONSchema(input, params) {
   return finalize(ctx, input);
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/classic/errors.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key2, make) {
   Object.defineProperty(proto, key2, {
@@ -6351,7 +6358,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/classic/parse.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/classic/parse.js
 var parse = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -6365,7 +6372,7 @@ var safeDecode = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/classic/schemas.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -7294,6 +7301,7 @@ var RuntimeSchema = object({
   agent: name,
   model: optionalText,
   effort: optionalText,
+  openCodeAgent: string2().trim().min(1).optional(),
   surface: _enum(SURFACES).optional()
 });
 var RoleSchema = RuntimeSchema.extend({
@@ -7381,7 +7389,7 @@ function serializeTeam(team) {
   return JSON.stringify(team, null, 2) + "\n";
 }
 function runtimeLabel(runtime) {
-  return `${runtime.agent}${runtime.model ? `/${runtime.model}` : ""}${runtime.effort ? ` · ${runtime.effort}` : ""}`;
+  return `${runtime.agent}${runtime.openCodeAgent ? ` (${runtime.openCodeAgent})` : ""}${runtime.model ? `/${runtime.model}` : ""}${runtime.effort ? ` · ${runtime.effort}` : ""}`;
 }
 function teamTitle(team, file) {
   if (team.name.trim()) return team.name.trim();
@@ -8294,26 +8302,31 @@ async function defaultSeedOpenCodeSession(input) {
       if (!Array.isArray(rows)) throw new Error(`unexpected OpenCode response from ${path}`);
       return rows;
     };
-    const catalog = await getRows("/api/model");
-    const available = (model) => !!model && catalog.some(({ providerID: providerID2, id: id2 }) => model === `${providerID2}/${id2}`);
     let selected = requested;
-    if (!available(selected)) {
-      const config2 = await getRows("/api/config");
-      const model = [...config2].reverse().find((source) => source.info?.model)?.info?.model;
-      selected = model?.providerID && model.model ? `${model.providerID}/${model.model}` : void 0;
-      if (!selected || !available(selected)) return { sessionId: null, note: "model", error: "no available configured default model" };
+    if (requested || !input.openCodeAgent) {
+      const catalog = await getRows("/api/model");
+      const available = (model) => !!model && catalog.some(({ providerID, id }) => model === `${providerID}/${id}`);
+      if (!available(selected)) {
+        const config2 = await getRows("/api/config");
+        const model = [...config2].reverse().find((source) => source.info?.model)?.info?.model;
+        selected = model?.providerID && model.model ? `${model.providerID}/${model.model}` : void 0;
+        if (!available(selected)) return { sessionId: null, note: "model", error: "no available configured default model" };
+      }
     }
-    const slash = selected.indexOf("/");
-    const providerID = selected.slice(0, slash);
-    const id = selected.slice(slash + 1);
     const note = requested && selected !== requested ? "model" : null;
     const variant = note ? void 0 : rawVariant || input.effort;
+    const slash = selected?.indexOf("/") ?? -1;
     const postSession = async (withVariant) => {
       const created = await api("POST", "/api/session", {
         ...input.cwd ? { location: { directory: input.cwd } } : {},
-        model: { providerID, id, ...withVariant ? { variant: withVariant } : {} }
+        ...input.openCodeAgent ? { agent: input.openCodeAgent } : {},
+        ...selected ? { model: { providerID: selected.slice(0, slash), id: selected.slice(slash + 1), ...withVariant ? { variant: withVariant } : {} } } : {}
       });
-      const sessionId = created?.data?.id ?? created?.id;
+      const session = created.data ?? created;
+      if (input.openCodeAgent && session.agent !== input.openCodeAgent) {
+        throw new Error(`OpenCode did not select profile "${input.openCodeAgent}"`);
+      }
+      const sessionId = session.id;
       return typeof sessionId === "string" && sessionId ? sessionId : null;
     };
     const submit = async (sessionId) => {
@@ -8357,6 +8370,29 @@ async function seedWithBudget(seed, input) {
     if (timer) clearTimeout(timer);
   }
 }
+var appliedOpenCodeProfiles = /* @__PURE__ */ new Set();
+function takeAppliedOpenCodeProfile(launchId) {
+  return appliedOpenCodeProfiles.delete(launchId);
+}
+var launchAttempts = /* @__PURE__ */ new Map();
+var hookHandledLaunches = /* @__PURE__ */ new Map();
+function setLaunchAttempt(launchId, attempt) {
+  launchAttempts.set(launchId, attempt);
+}
+function clearLaunchAttempt(launchId) {
+  launchAttempts.delete(launchId);
+}
+function markHookHandled(launchId) {
+  const cutoff = Date.now() - 5 * 6e4;
+  for (const [id, at] of hookHandledLaunches) if (at < cutoff) hookHandledLaunches.delete(id);
+  hookHandledLaunches.set(launchId, Date.now());
+}
+function takeHookHandled(launchId) {
+  if (!launchId) return false;
+  const had = hookHandledLaunches.has(launchId);
+  hookHandledLaunches.delete(launchId);
+  return had;
+}
 async function onAgentLaunch(deps, event) {
   const os = deps.platform ?? process.platform;
   if (os === "win32" && isWslPath(workspaceParts(event.workspaceId).path)) return event;
@@ -8379,19 +8415,30 @@ async function onAgentLaunch(deps, event) {
   let member = false;
   let selectedModel;
   let selectedEffort;
+  let openCodeAgent;
+  let registerLaunch;
   let submittedOpenCodePrompt = false;
   if (marker) {
-    const launch = deps.store.takeLaunch(marker[1]);
-    prompt = word.replace(LAUNCH_MARKER, "");
-    cliArgs = cliModelArgs(event.agent, launch?.model, launch?.effort) ?? [];
-    selectedModel = launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
-    selectedEffort = launch?.effort ?? launch?.lead?.team.lead.effort ?? launch?.member?.effort;
+    const launchId = marker[1];
+    const launch = deps.store.pendingLaunch(launchId);
+    const inlinePrompt = word.replace(LAUNCH_MARKER, "");
+    if (!inlinePrompt && !launch) return { ...event, env };
+    prompt = inlinePrompt || launch?.prompt || word;
+    const attempt = launchAttempts.get(launchId);
+    const model = event.agent === "pi" ? attempt?.model ?? launch?.model : attempt ? attempt.model : launch?.model;
+    const effort = attempt ? attempt.effort : launch?.effort;
+    cliArgs = cliModelArgs(event.agent, model, effort, words) ?? [];
+    selectedModel = attempt?.model ?? launch?.model ?? launch?.lead?.team.lead.model ?? launch?.member?.model;
+    selectedEffort = attempt ? attempt.effort : launch?.effort ?? launch?.lead?.team.lead.effort ?? launch?.member?.effort;
+    openCodeAgent = event.agent === "opencode2" ? launch?.lead?.team.lead.openCodeAgent ?? launch?.member?.openCodeAgent : void 0;
     member = launch?.kind === "member";
     if (launch) {
       systemPrompt = launch.systemPrompt;
-      if (launch.kind === "member" && launch.member) await deps.store.setMember({ terminalId: event.terminalId, ...launch.member, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
-      if (launch.kind === "lead" && launch.lead) await deps.store.setLead({ terminalId: event.terminalId, ...launch.lead, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
-      if (launch.kind === "planner" && launch.planner) await deps.store.setPlanner({ terminalId: event.terminalId, ...launch.planner, status: "planning", errors: [], startedAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
+      registerLaunch = async () => {
+        if (launch.kind === "member" && launch.member) await deps.store.setMember({ terminalId: event.terminalId, ...launch.member, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
+        if (launch.kind === "lead" && launch.lead) await deps.store.setLead({ terminalId: event.terminalId, ...launch.lead, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
+        if (launch.kind === "planner" && launch.planner) await deps.store.setPlanner({ terminalId: event.terminalId, ...launch.planner, status: "planning", errors: [], startedAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
+      };
     }
   } else {
     const settings = await deps.settings();
@@ -8400,7 +8447,8 @@ async function onAgentLaunch(deps, event) {
     if (directive && parts.path) {
       const made = await nativeLead(deps, { terminalId: event.terminalId, workspaceId: event.workspaceId, path: parts.path, agent: event.agent, directive });
       if (made) {
-        await deps.store.setLead(made.session);
+        registerLaunch = () => deps.store.setLead(made.session);
+        openCodeAgent = event.agent === "opencode2" ? made.session.team.lead.openCodeAgent : void 0;
         const P = promptsFor(made.session.language);
         prompt = P.leadStartPrompt(made.session.team, sourceText(made.session), directive.request) + (made.note ? `
 
@@ -8423,10 +8471,13 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
     next.splice(optionsEnd, 0, ...added("--append-system-prompt", systemPrompt));
     at += 2;
   }
+  if (!openCodeAgent) await registerLaunch?.();
+  let profileApplied = false;
   if ((event.agent === "opencode2" || event.agent === "opencode") && (marker || systemPrompt) && /^opencode2?$/.test(posix2.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
     const seed = deps.seedOpenCodeSession ?? defaultSeedOpenCodeSession;
-    const seeded = await seedWithBudget(seed, { executable: words[0], cwd: workspaceParts(event.workspaceId).path, env, prompt, model: selectedModel, effort: selectedEffort });
+    const seeded = await seedWithBudget(seed, { executable: words[0], cwd: workspaceParts(event.workspaceId).path, env, prompt, model: selectedModel, effort: selectedEffort, ...openCodeAgent ? { openCodeAgent } : {} });
     if (seeded.sessionId) {
+      profileApplied = true;
       if (seeded.submitted) {
         submittedOpenCodePrompt = true;
         const rewrittenPromptIndex = promptIndex + cliArgs.length;
@@ -8441,6 +8492,15 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
       if (marker) recordHookLaunchNote(marker[1], seeded.note);
     }
   }
+  if (openCodeAgent) {
+    if (!profileApplied) {
+      deps.orca.log(`${PLUGIN_MESSAGE_PREFIX} Could not start OpenCode agent profile "${openCodeAgent}" in this workspace.`);
+      next.splice(promptFlag ? promptIndex + cliArgs.length - 1 : promptIndex + cliArgs.length, promptFlag ? 2 : 1);
+    } else {
+      await registerLaunch?.();
+      if (marker) appliedOpenCodeProfiles.add(marker[1]);
+    }
+  }
   if (member) {
     if (!FULL_ACCESS_ARGS[event.agent] && !warnedNoFullAccess.has(event.agent)) {
       warnedNoFullAccess.add(event.agent);
@@ -8448,10 +8508,25 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
     }
     next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
   }
-  if (submittedOpenCodePrompt) next = next.filter((token) => token.value !== "--standalone");
+  if (submittedOpenCodePrompt || openCodeAgent && profileApplied) next = next.filter((token) => token.value !== "--standalone");
+  if (marker) {
+    deps.store.takeLaunch(marker[1]);
+    markHookHandled(marker[1]);
+  }
   return { ...event, env, command: next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ") };
 }
 async function onAgentPrompt(deps, event, lookup) {
+  const marker = event.inputKind === "launch" ? event.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\]$/) : null;
+  if (marker) {
+    const launch = deps.store.pendingLaunch(marker[1]);
+    if (!launch || launch.member?.openCodeAgent || launch.lead?.team.lead.openCodeAgent) return null;
+    if (launch.kind === "member" && launch.member) await deps.store.setMember({ terminalId: event.terminalId, ...launch.member, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
+    if (launch.kind === "lead" && launch.lead) await deps.store.setLead({ terminalId: event.terminalId, ...launch.lead, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
+    if (launch.kind === "planner" && launch.planner) await deps.store.setPlanner({ terminalId: event.terminalId, ...launch.planner, status: "planning", errors: [], startedAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
+    deps.store.takeLaunch(marker[1]);
+    markHookHandled(marker[1]);
+    return { ...event, prompt: [launch.systemPrompt, launch.prompt].filter(Boolean).join("\n\n") };
+  }
   if (deps.store.lead(event.terminalId) || deps.store.member(event.terminalId)) return null;
   const settings = await deps.settings();
   const directive = settings.directive ? parseDirective(event.prompt) : null;
@@ -8606,6 +8681,8 @@ var OrcaAdapter = class _OrcaAdapter {
   chatLead = () => null;
   /** The `agent-team` command, for agents whose shell has no PATH from the launch hook (chats). */
   teamBin = "agent-team";
+  /** Consumes an unconsumed PendingLaunch when a launch failed, opened as a chat, or skipped the launch hook. */
+  consumePendingLaunch;
   cli;
   profile;
   /** Whether Orca named the profile itself; then nothing an agent reports changes it. */
@@ -8881,6 +8958,65 @@ var OrcaAdapter = class _OrcaAdapter {
     if (surface === "chat") this.goneChats.delete(handle);
     this.goneReasons.delete(handle);
   }
+  launchPrompt(agent, surface, prompt, openCodeAgent) {
+    const marker = prompt.match(/^(\[ensemble:L[0-9A-F]{8}\])(?:\n|$)/)?.[1];
+    if (agent === "opencode2" && openCodeAgent && marker) return marker;
+    if (platform() === "win32" || surface !== "terminal") return prompt;
+    if (agent !== "opencode" && agent !== "opencode2" && agent !== "claude" && agent !== "codex") return prompt;
+    return marker ?? prompt;
+  }
+  async deliverFallback(terminalId, agent, getText) {
+    try {
+      const { wait } = await this.runCli(
+        ["terminal", "wait", "--terminal", terminalId, "--for", "tui-idle", "--timeout-ms", "30000"],
+        35e3
+      );
+      if (!wait.satisfied) {
+        this.orca.log(`[ensemble] fallback delivery to ${terminalId} skipped: the agent did not become ready for input.`);
+        return false;
+      }
+    } catch (error2) {
+      this.orca.log(`[ensemble] fallback delivery to ${terminalId} skipped: could not wait for the agent (${String(error2)}).`);
+      return false;
+    }
+    if (agent === "opencode" || agent === "opencode2") await new Promise((resolve) => setTimeout(resolve, 2e3));
+    const text2 = getText();
+    if (text2 === null) return true;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (await this.send(terminalId, text2)) return true;
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    this.orca.log(`[ensemble] fallback delivery to ${terminalId} failed after launch hook was skipped.`);
+    return false;
+  }
+  async finishLaunchHook(input) {
+    const marker = input.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\](?:\n|$)/);
+    if (!marker) return;
+    const launchId = marker[1];
+    const hookHandled = takeHookHandled(launchId);
+    if (input.agent === "opencode2" && input.openCodeAgent && !takeAppliedOpenCodeProfile(launchId)) {
+      this.consumePendingLaunch?.(launchId);
+      takeHookLaunchNote(launchId);
+      await this.closeTerminal(input.terminalId).catch(() => void 0);
+      throw new Error(`Could not start OpenCode agent profile "${input.openCodeAgent}" in this workspace.`);
+    }
+    if (input.surface === "chat") {
+      this.consumePendingLaunch?.(launchId);
+      return;
+    }
+    if (hookHandled) return;
+    const sent = this.launchPrompt(input.agent, input.surface, input.prompt);
+    if (sent === `[ensemble:${launchId}]`) {
+      const body = input.prompt.slice(marker[0].length);
+      this.orca.log(`[ensemble] launch hook skipped for ${input.terminalId} (${input.agent}); delivering full assignment via fallback.`);
+      const delivered = await this.deliverFallback(input.terminalId, input.agent, () => {
+        if (takeHookHandled(launchId)) return null;
+        const skipped = this.consumePendingLaunch?.(launchId);
+        return [skipped?.systemPrompt, skipped?.prompt || body].filter(Boolean).join("\n\n");
+      });
+      if (!delivered && !takeHookHandled(launchId)) return "prompt-undelivered";
+    }
+  }
   /**
    * Readies what a launch's hook needs before Orca starts the agent, where that takes longer than the two seconds Orca
    * gives the hook: OpenCode 2's background service, started and listing the launch's model (any model, without one), so
@@ -8915,20 +9051,28 @@ ${model ?? ""}`;
   async launchOnce(input) {
     const surface = input.surface ?? "terminal";
     const marker = input.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\](?:\n|$)/);
-    const hookModel = input.agent === "opencode2" && surface === "terminal" && !!marker;
-    const args = ["agent", "launch", "--agent", input.agent, "--worktree", `path:${input.path}`, "--surface", surface, "--prompt", input.prompt];
+    const launchId = marker?.[1] ?? null;
+    const hookModel = input.agent === "opencode2" && surface === "terminal" && !!launchId;
+    const args = ["agent", "launch", "--agent", input.agent, "--worktree", `path:${input.path}`, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt, input.openCodeAgent)];
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     const focusAfterLaunch = input.focus && deferOpenCodeFocus(input.agent, surface);
     if (input.focus && !focusAfterLaunch) args.push("--focus");
     if (hookModel) await this.prepareLaunch(input.agent, input.path, input.model);
-    const result = await this.launchCli(args, 12e4, input.as);
+    if (launchId) setLaunchAttempt(launchId, { model: input.model, effort: input.effort });
+    let result;
+    try {
+      result = await this.launchCli(args, 12e4, input.as);
+    } finally {
+      if (launchId) clearLaunchAttempt(launchId);
+    }
     const terminalId = result.outcome?.handle ?? result.agentTerminalHandle;
     if (!terminalId) throw new Error(`Orca did not start ${input.agent}.`);
     const ran = result.outcome?.kind === "structured" || isChatHandle(terminalId) ? "chat" : "terminal";
     this.noteLaunched(terminalId, input.agent, ran);
+    const delivery = await this.finishLaunchHook({ agent: input.agent, prompt: input.prompt, terminalId, surface: ran, openCodeAgent: input.openCodeAgent });
     if (focusAfterLaunch) await this.focusTerminal(terminalId);
-    return { terminalId, surface: ran, hookNote: marker ? takeHookLaunchNote(marker[1]) : null };
+    return { terminalId, surface: ran, hookNote: delivery ?? (launchId ? takeHookLaunchNote(launchId) : null) };
   }
   /**
    * A launch that keeps the model where Orca can pass it: an agent that takes a model only in its chat is started as a
@@ -8962,11 +9106,11 @@ ${model ?? ""}`;
         } catch (again) {
           if (!(again instanceof LaunchRefused) || again.reason !== "chat") throw again;
         }
-        const { hookNote, ...rest } = await run({ ...input, model: void 0, effort: void 0, surface: "terminal" });
+        const { hookNote, ...rest } = await run({ ...input, model: void 0, surface: "terminal" });
         return { ...rest, note: hookNote ?? "model" };
       }
       if (error2.reason === "model" || error2.reason === "model-chat") {
-        const { hookNote, ...rest } = await run({ ...input, model: void 0, effort: void 0 });
+        const { hookNote, ...rest } = await run({ ...input, model: void 0 });
         return { ...rest, note: hookNote ?? "model" };
       }
       throw error2;
@@ -8980,21 +9124,29 @@ ${model ?? ""}`;
   async createWorkspaceOnce(input) {
     const surface = input.surface ?? "terminal";
     const marker = input.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\](?:\n|$)/);
-    const hookModel = input.agent === "opencode2" && surface === "terminal" && !!marker;
-    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", surface, "--prompt", input.prompt];
+    const launchId = marker?.[1] ?? null;
+    const hookModel = input.agent === "opencode2" && surface === "terminal" && !!launchId;
+    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt, input.openCodeAgent)];
     const focusAfterLaunch = deferOpenCodeFocus(input.agent, surface);
     if (!focusAfterLaunch) args.push("--activate");
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     if (input.baseBranch) args.push("--base-branch", input.baseBranch);
     if (hookModel) await this.prepareLaunch(input.agent, input.projectPath, input.model);
-    const result = await this.launchCli(args, 18e4, input.as);
+    if (launchId) setLaunchAttempt(launchId, { model: input.model, effort: input.effort });
+    let result;
+    try {
+      result = await this.launchCli(args, 18e4, input.as);
+    } finally {
+      if (launchId) clearLaunchAttempt(launchId);
+    }
     const terminalId = result.launch?.outcome?.handle ?? result.agentTerminalHandle;
     if (!terminalId) throw new Error("Orca created the workspace but did not start the lead.");
     const ran = result.launch?.outcome?.kind === "structured" || isChatHandle(terminalId) ? "chat" : "terminal";
     this.noteLaunched(terminalId, input.agent, ran);
+    const delivery = await this.finishLaunchHook({ agent: input.agent, prompt: input.prompt, terminalId, surface: ran, openCodeAgent: input.openCodeAgent });
     if (focusAfterLaunch) await this.focusTerminal(terminalId);
-    return { terminalId, workspaceId: result.worktree.id, path: result.worktree.path, surface: ran, hookNote: marker ? takeHookLaunchNote(marker[1]) : null };
+    return { terminalId, workspaceId: result.worktree.id, path: result.worktree.path, surface: ran, hookNote: delivery ?? (launchId ? takeHookLaunchNote(launchId) : null) };
   }
   /** Names an agent's tab: a terminal's title, or a chat's name. */
   async rename(handle, title) {
@@ -9525,10 +9677,13 @@ async function writeAtomic(file, text2) {
 }
 var MEMBER_LAUNCH_TTL_MS = 15 * 6e4;
 var LAUNCH_TTL_MS = 24 * 36e5;
+function isLaunchExpired(launch, at = Date.now()) {
+  const age = at - Date.parse(launch.createdAt);
+  return !(age < (launch.kind === "member" ? MEMBER_LAUNCH_TTL_MS : LAUNCH_TTL_MS));
+}
 function dropStaleLaunches(index, at = Date.now()) {
   for (const [id, entry] of Object.entries(index.launches)) {
-    const age = at - Date.parse(entry.createdAt);
-    if (!(age < (entry.kind === "member" ? MEMBER_LAUNCH_TTL_MS : LAUNCH_TTL_MS))) delete index.launches[id];
+    if (isLaunchExpired(entry, at)) delete index.launches[id];
   }
 }
 var Store = class {
@@ -9640,7 +9795,13 @@ var Store = class {
     return Object.values(this.index.members);
   }
   launch(id) {
-    return this.index.launches[id];
+    const entry = this.index.launches[id];
+    if (!entry) return void 0;
+    if (isLaunchExpired(entry)) {
+      void this.dropLaunch(id).catch((error2) => console.error("[ensemble] could not remove expired launch", error2));
+      return void 0;
+    }
+    return entry;
   }
   /** Changes the index, one change at a time, and saves it. */
   updateIndex(change) {
@@ -9685,10 +9846,15 @@ var Store = class {
       index.launches[launch.id] = launch;
     });
   }
+  pendingLaunch(id) {
+    const launch = this.index.launches[id];
+    return launch && !isLaunchExpired(launch) ? launch : void 0;
+  }
   takeLaunch(id) {
     const launch = this.index.launches[id];
-    if (launch) void this.updateIndex((index) => void delete index.launches[id]);
-    return launch;
+    if (!launch) return void 0;
+    void this.dropLaunch(id).catch((error2) => console.error("[ensemble] could not remove pending launch", error2));
+    return isLaunchExpired(launch) ? void 0 : launch;
   }
   /** Forgets a launch no hook will take (it started as a chat, which has no launch hook). */
   dropLaunch(id) {
@@ -9959,11 +10125,11 @@ function roleSpec(ctx, name2) {
   if (fixed) return { ...fixed, formed: false };
   const formed = ctx.sessionRoles.find((role) => key(role.name) === key(name2));
   const candidateOf = ctx.team.candidates.find((entry) => key(entry.name) === key(formed?.candidate ?? ""));
-  if (formed) return { name: formed.name, agent: formed.agent, model: formed.model, effort: formed.effort, ...candidateOf?.surface ? { surface: candidateOf.surface } : {}, folders: formed.folders, instructions: formed.instructions, formed: true };
+  if (formed) return { name: formed.name, agent: formed.agent, model: formed.model, effort: formed.effort, openCodeAgent: formed.openCodeAgent ?? candidateOf?.openCodeAgent, ...candidateOf?.surface ? { surface: candidateOf.surface } : {}, folders: formed.folders, instructions: formed.instructions, formed: true };
   const candidate = ctx.team.candidates.find((entry) => key(entry.name) === key(name2));
-  if (candidate) return { name: candidate.name, agent: candidate.agent, model: candidate.model, effort: candidate.effort, ...candidate.surface ? { surface: candidate.surface } : {}, folders: [], instructions: candidate.notes, formed: true };
+  if (candidate) return { name: candidate.name, agent: candidate.agent, model: candidate.model, effort: candidate.effort, openCodeAgent: candidate.openCodeAgent, ...candidate.surface ? { surface: candidate.surface } : {}, folders: [], instructions: candidate.notes, formed: true };
   if (key(name2) === HELPER && !ctx.team.candidates.length) {
-    return { name: HELPER, agent: ctx.team.lead.agent, model: ctx.team.lead.model, effort: ctx.team.lead.effort, ...ctx.team.lead.surface ? { surface: ctx.team.lead.surface } : {}, folders: [], instructions: "Helps the lead with work no role owns.", formed: false };
+    return { name: HELPER, agent: ctx.team.lead.agent, model: ctx.team.lead.model, effort: ctx.team.lead.effort, openCodeAgent: ctx.team.lead.openCodeAgent, ...ctx.team.lead.surface ? { surface: ctx.team.lead.surface } : {}, folders: [], instructions: "Helps the lead with work no role owns.", formed: false };
   }
   return null;
 }
@@ -10042,21 +10208,22 @@ async function dispatch(ctx, leadId, spec, prompt, lang) {
   const systemPrompt = P.memberSystemPrompt(ctx.team, spec);
   const wanted = surfaceOf(spec);
   const model = spec.model && spec.agent === "pi" ? await resolveModel(spec.model) : spec.model;
-  const member = { leadTerminalId: leadId, role: spec.name, agent: spec.agent, model: spec.model, effort: spec.effort, surface: wanted, title };
-  await store.addLaunch({ id: launchId, kind: "member", prompt, systemPrompt, member, model, effort: spec.effort, createdAt: now() });
+  const member = { leadTerminalId: leadId, role: spec.name, agent: spec.agent, model: spec.model, effort: spec.effort, openCodeAgent: spec.openCodeAgent, surface: wanted, title };
+  const terminalBody = spec.agent === "claude" ? prompt : P.memberStartPrompt(ctx.team, spec, prompt);
+  await store.addLaunch({ id: launchId, kind: "member", prompt: terminalBody, systemPrompt, member, model, effort: spec.effort, createdAt: now() });
   const forTerminal = `[ensemble:${launchId}]
-${spec.agent === "claude" ? prompt : P.memberStartPrompt(ctx.team, spec, prompt)}`;
+${terminalBody}`;
   const forChat = `${P.chatNote(orca().teamBin)}
 
 ${P.memberStartPrompt(ctx.team, spec, prompt)}`;
   let notes = [];
   let started;
   try {
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
+    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, openCodeAgent: spec.openCodeAgent, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
   } catch (error2) {
     if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
     notes = [lang === "zh" ? `${spec.name}：Orca 这个版本不能以图形界面打开 ${spec.agent}，改用命令行（终端）。` : `${spec.name}: this Orca cannot open ${spec.agent} as a chat here; started it in a terminal instead.`];
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
+    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, openCodeAgent: spec.openCodeAgent, prompt: forTerminal, surface: "terminal", as: leadId });
   }
   if (started.note) notes.push(launchNoteText(spec.agent, started.note, lang));
   const { terminalId } = started;
@@ -10068,6 +10235,7 @@ ${P.memberStartPrompt(ctx.team, spec, prompt)}`;
   return { agentId: terminalId, title, continued: false, surface: ran, note: notes.join(" ") || null };
 }
 function launchNoteText(agent, note, lang) {
+  if (note === "prompt-undelivered") return lang === "zh" ? `${agent}：任务未送达，请重新发送。` : `${agent}: the assignment was not delivered. Please resend it.`;
   if (note === "chat") return lang === "zh" ? `${agent}：这个智能体只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent}: this agent takes a model only as a chat; it was started as one.`;
   if (note === "effort") return lang === "zh" ? `${agent}：这个智能体不接受所指定的推理强度，改用它自己的默认强度。` : `${agent}: this agent doesn't take that effort at launch; it runs its own default effort.`;
   if (agent === "opencode2") return lang === "zh" ? `${agent}：启动时没能给它设置模型，它可能在用 OpenCode 内置的默认模型。如果它的回合以「Model unavailable」失败，请关掉它的终端，再重新派发这项工作。` : `${agent}: its model could not be set at launch, so it may run OpenCode's built-in default model. If its turn fails with "Model unavailable", close its terminal and hand the work out again.`;
@@ -10745,7 +10913,7 @@ function buildTools(lang) {
       if (!pick2) return ctx.team.candidates.length ? tr(`There is no candidate "${wanted}". Candidates: ${list}.`, `没有候选成员「${wanted}」。候选成员：${list}。`) : tr(`This team has no candidate members, so it uses its fixed roles. ${hint(ctx)}`, `这个团队没有候选成员，只用固定角色。${hint(ctx)}`);
       if (RESERVED.has(key(name2))) return tr(`"${name2}" is reserved; pick another job name.`, `「${name2}」是保留名，请换一个岗位名。`);
       if (isCandidate) return notAJob(name2);
-      const form = { name: name2, candidate: pick2.name, agent: pick2.agent, model: pick2.model, effort: pick2.effort, folders: [], instructions: pick2.notes.trim(), createdAt: now() };
+      const form = { name: name2, candidate: pick2.name, agent: pick2.agent, model: pick2.model, effort: pick2.effort, openCodeAgent: pick2.openCodeAgent, folders: [], instructions: pick2.notes.trim(), createdAt: now() };
       const spec2 = roleSpec({ ...ctx, sessionRoles: [...ctx.sessionRoles, form] }, name2);
       return spec2 ? { spec: spec2, form } : unknownRole(ctx, name2);
     }
@@ -10875,7 +11043,8 @@ function buildTools(lang) {
       const pick2 = candidate ? ctx.team.candidates.find((entry) => key(entry.name) === key(candidate)) : existing ? ctx.team.candidates.find((entry) => key(entry.name) === key(existing.candidate)) : void 0;
       const list = ctx.team.candidates.map((entry) => `${entry.name} (${runtimeLabel(entry)})`).join(", ");
       if (!pick2) return fail(candidate ? tr(`There is no candidate "${candidate}". Candidates: ${list}.`, `没有候选成员「${candidate}」。候选成员：${list}。`) : tr(`Pick a candidate for the new role. Candidates: ${list}.`, `请为新角色选择一个候选成员。候选成员：${list}。`));
-      const moved = existing !== void 0 && (existing.agent !== pick2.agent || existing.model !== pick2.model || existing.effort !== pick2.effort);
+      const previous = existing ? roleSpec(ctx, existing.name) : null;
+      const moved = previous !== null && (previous.agent !== pick2.agent || previous.model !== pick2.model || previous.effort !== pick2.effort || previous.openCodeAgent !== pick2.openCodeAgent);
       if (moved && busy2) return fail(tr(`A member of ${roleName} is still working on ${existing.candidate}: end your turn, and change it once the plugin tells you it reported.`, `${roleName} 的成员还在 ${existing.candidate} 上工作：先结束你的回合，插件告诉你它已汇报后再修改。`));
       const role = {
         name: existing?.name ?? roleName,
@@ -10883,6 +11052,7 @@ function buildTools(lang) {
         agent: pick2.agent,
         model: pick2.model,
         effort: pick2.effort,
+        openCodeAgent: pick2.openCodeAgent,
         folders: (folders ?? existing?.folders ?? []).map((folder) => folder.trim()).filter(Boolean),
         instructions: (instructions ?? existing?.instructions ?? "").trim(),
         createdAt: existing?.createdAt ?? now()
@@ -11993,10 +12163,10 @@ function createApi(deps) {
     const prompt = input.prompt;
     let started;
     try {
-      started = await adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, prompt, chatPrompt: input.chatPrompt, focus: true, surface: wanted });
+      started = await adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, openCodeAgent: lead.openCodeAgent, prompt, chatPrompt: input.chatPrompt, focus: true, surface: wanted });
     } catch (error2) {
       if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
-      started = await adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, prompt, focus: true, surface: "terminal" });
+      started = await adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, openCodeAgent: lead.openCodeAgent, prompt, focus: true, surface: "terminal" });
     }
     await noteLaunchAdjustment(lead.agent, started.note);
     return started;
@@ -12033,10 +12203,10 @@ ${prompt}`;
     const marked = wanted === "chat" ? chatMarked : `[ensemble:${launchId}]
 ${prompt}`;
     if (input.newWorkspace && input.projectPath) {
-      await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path: "" }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
-      const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: marked, chatPrompt: chatMarked, surface: wanted }).catch(async (error2) => {
+      await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path: "" }, model, effort: team.lead.effort, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
+      const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, openCodeAgent: team.lead.openCodeAgent, prompt: marked, chatPrompt: chatMarked, surface: wanted }).catch(async (error2) => {
         if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
-        return adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: `[ensemble:${launchId}]
+        return adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, openCodeAgent: team.lead.openCodeAgent, prompt: `[ensemble:${launchId}]
 ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
       });
       await noteLaunchAdjustment(team.lead.agent, made.note);
@@ -12048,7 +12218,7 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
     }
     const path = input.workspacePath ?? input.projectPath;
     if (!path) throw new Error("Pick a workspace or a project.");
-    await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
+    await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path }, model, effort: team.lead.effort, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
     const { terminalId } = await startLead({ path, team, prompt: marked, chatPrompt: chatMarked });
     await store2.updateIndex((index) => {
       const lead = index.leads[terminalId];
@@ -12142,7 +12312,7 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
       for (let index = 2; existsSync4(join7(root, file)); index += 1) file = `${TEAMS_DIR}/${teamFileName(`${name2 || "team"}-${index}`)}`;
       const launchId = newLaunchId();
       const prompt = plannerPrompt(goal, file, lang, await adapter.installedAgents() ?? KNOWN_AGENTS);
-      await store2.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
+      await store2.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, model, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
       const { terminalId } = await adapter.launch({ path: root, agent: agent || "claude", model, prompt: `[ensemble:${launchId}]
 ${prompt}`, focus: false });
       if (!store2.planner(terminalId)) await store2.setPlanner({ terminalId, root, file, goal, status: "planning", errors: [], startedAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
@@ -12771,6 +12941,7 @@ async function activate(orca2) {
   if (adopted.length) orca2.log(`took in the teams of earlier versions from ${adopted.join(", ")}`);
   const store2 = new Store(dataDir(pluginRoot));
   await store2.load();
+  adapter.consumePendingLaunch = (id) => store2.takeLaunch(id);
   initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), join10(pluginRoot, "bin", "agent-team"));
   const problems = [];
   if (!adapter.cliPath) problems.push("The orca CLI was not found (it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH), so members can't be started or messaged in the background.");
@@ -12849,7 +13020,10 @@ async function activate(orca2) {
       const workspaceId = row?.workspaceId ?? context?.workspaceId ?? null;
       const path = workspaceId?.includes("::") ? workspaceId.slice(workspaceId.indexOf("::") + 2) : null;
       return path ? { workspaceId, path } : null;
-    }).catch(() => null);
+    }).catch((error2) => {
+      orca2.log(`prompt hook: ${String(error2)}`);
+      return null;
+    });
     return next(changedPrompt ?? event);
   });
   orca2.commands.register("ensemble.openLatestReport", async () => {

@@ -9,6 +9,7 @@ export interface RuntimeDraft {
   agent: string;
   model?: string;
   effort?: string;
+  openCodeAgent?: string;
   /** Chat (Orca's graphical client) or terminal; unset is a chat when the agent can be one. */
   surface?: Surface;
 }
@@ -65,7 +66,7 @@ function surfaceOfRaw(value: unknown, lost: string[], path: string): Surface | u
 }
 
 function runtimeOf(raw: Obj, lost: string[], path: string): RuntimeDraft {
-  return { agent: text(raw.agent, lost, `${path}.agent`), model: optional(raw.model, lost, `${path}.model`), effort: optional(raw.effort, lost, `${path}.effort`), surface: surfaceOfRaw(raw.surface, lost, `${path}.surface`) };
+  return { agent: text(raw.agent, lost, `${path}.agent`), model: optional(raw.model, lost, `${path}.model`), effort: optional(raw.effort, lost, `${path}.effort`), openCodeAgent: optional(raw.openCodeAgent, lost, `${path}.openCodeAgent`), surface: surfaceOfRaw(raw.surface, lost, `${path}.surface`) };
 }
 
 function listOf(value: unknown, lost: string[], path: string): unknown[] {
@@ -187,5 +188,5 @@ export function newCandidate(team: TeamDraft): CandidateDraft {
 
 /** A runtime with empty model and effort dropped, so they are left out of the file. */
 export function cleanRuntime<T extends RuntimeDraft>(runtime: T): T {
-  return { ...runtime, model: runtime.model?.trim() ? runtime.model : undefined, effort: runtime.effort?.trim() ? runtime.effort : undefined };
+  return { ...runtime, model: runtime.model?.trim() ? runtime.model : undefined, effort: runtime.effort?.trim() ? runtime.effort : undefined, openCodeAgent: runtime.openCodeAgent?.trim() || undefined };
 }

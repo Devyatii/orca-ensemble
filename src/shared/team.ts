@@ -47,6 +47,7 @@ export const RuntimeSchema = z.object({
   agent: name,
   model: optionalText,
   effort: optionalText,
+  openCodeAgent: z.string().trim().min(1).optional(),
   surface: z.enum(SURFACES).optional(),
 });
 
@@ -159,8 +160,8 @@ export function serializeTeam(team: Team): string {
 }
 
 /** A runtime as `agent/model · effort`, for prompts and the dashboard. */
-export function runtimeLabel(runtime: { agent: string; model?: string; effort?: string }): string {
-  return `${runtime.agent}${runtime.model ? `/${runtime.model}` : ""}${runtime.effort ? ` · ${runtime.effort}` : ""}`;
+export function runtimeLabel(runtime: { agent: string; model?: string; effort?: string; openCodeAgent?: string }): string {
+  return `${runtime.agent}${runtime.openCodeAgent ? ` (${runtime.openCodeAgent})` : ""}${runtime.model ? `/${runtime.model}` : ""}${runtime.effort ? ` · ${runtime.effort}` : ""}`;
 }
 
 /** The team's display name: its own, else the file name without the suffix. */

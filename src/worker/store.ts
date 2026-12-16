@@ -20,6 +20,7 @@ export interface SessionRole {
   agent: string;
   model?: string;
   effort?: string;
+  openCodeAgent?: string;
   folders: string[];
   instructions: string;
   createdAt: string;
@@ -54,6 +55,7 @@ export interface MemberSession {
   agent: string;
   model?: string;
   effort?: string;
+  openCodeAgent?: string;
   /** Chat or terminal; records from before this field run in terminals. */
   surface?: Surface;
   /** Its worker in Orca's orchestration: the dispatch Orca supervises, and the team run's Orca Run. */
@@ -119,10 +121,14 @@ async function writeAtomic(file: string, text: string): Promise<void> {
  */
 export const MEMBER_LAUNCH_TTL_MS = 15 * 60_000;
 const LAUNCH_TTL_MS = 24 * 3600_000;
+function isLaunchExpired(launch: PendingLaunch, at = Date.now()): boolean {
+  const age = at - Date.parse(launch.createdAt);
+  return !(age < (launch.kind === "member" ? MEMBER_LAUNCH_TTL_MS : LAUNCH_TTL_MS));
+}
+
 function dropStaleLaunches(index: Index, at = Date.now()): void {
   for (const [id, entry] of Object.entries(index.launches)) {
-    const age = at - Date.parse(entry.createdAt);
-    if (!(age < (entry.kind === "member" ? MEMBER_LAUNCH_TTL_MS : LAUNCH_TTL_MS))) delete index.launches[id];
+    if (isLaunchExpired(entry, at)) delete index.launches[id];
   }
 }
 
@@ -256,7 +262,13 @@ export class Store {
   }
 
   launch(id: string): PendingLaunch | undefined {
-    return this.index.launches[id];
+    const entry = this.index.launches[id];
+    if (!entry) return undefined;
+    if (isLaunchExpired(entry)) {
+      void this.dropLaunch(id).catch((error) => console.error("[ensemble] could not remove expired launch", error));
+      return undefined;
+    }
+    return entry;
   }
 
   /** Changes the index, one change at a time, and saves it. */
@@ -310,10 +322,16 @@ export class Store {
     });
   }
 
+  pendingLaunch(id: string): PendingLaunch | undefined {
+    const launch = this.index.launches[id];
+    return launch && !isLaunchExpired(launch) ? launch : undefined;
+  }
+
   takeLaunch(id: string): PendingLaunch | undefined {
     const launch = this.index.launches[id];
-    if (launch) void this.updateIndex((index) => void delete index.launches[id]);
-    return launch;
+    if (!launch) return undefined;
+    void this.dropLaunch(id).catch((error) => console.error("[ensemble] could not remove pending launch", error));
+    return isLaunchExpired(launch) ? undefined : launch;
   }
 
   /** Forgets a launch no hook will take (it started as a chat, which has no launch hook). */

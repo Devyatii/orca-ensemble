@@ -1,14 +1,14 @@
 // Launches Orca refuses: a model it can't pass at launch is retried where it works (a chat, for dsh) or without it, so a
 // member or lead still starts and the lead learns why its model was ignored; and the agents a host has, for suggestions.
-import { describe, expect, it, vi } from "vitest";
-import { plannerPrompt } from "../src/shared/planner";
-import { OrcaAdapter, launchRefusal, type OrcaWorker } from "../src/worker/adapter";
-import { onAgentLaunch, OPENCODE_HOOK_BUDGET_MS, OPENCODE_WARM_CATALOG_MS, OPENCODE_WARM_START_MS, warmOpenCode, type HookDeps } from "../src/worker/hooks";
-import { launchNoteText } from "../src/worker/collab";
-import { Store } from "../src/worker/store";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { plannerPrompt } from "../src/shared/planner";
+import { OrcaAdapter, launchRefusal, type OrcaWorker } from "../src/worker/adapter";
+import { onAgentLaunch, onAgentPrompt, OPENCODE_HOOK_BUDGET_MS, OPENCODE_WARM_CATALOG_MS, OPENCODE_WARM_START_MS, shellWords, warmOpenCode, type HookDeps } from "../src/worker/hooks";
+import { launchNoteText } from "../src/worker/collab";
+import { Store } from "../src/worker/store";
 
 const worker: OrcaWorker = {
   api: { major: 1, minor: 9 },
@@ -29,6 +29,7 @@ const chatRefusal = "This agent can't open as a chat here.";
 /** A launch that answers like Orca: refusals are errors, anything else starts a chat or a terminal. */
 function launchOrca(refuse: (args: string[]) => string | null) {
   const adapter = new OrcaAdapter(worker);
+  adapter.prepareLaunch = async () => undefined;
   const calls: string[][] = [];
   vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
     calls.push(args);
@@ -177,7 +178,247 @@ describe("launch refusals", () => {
       expect(calls[0]).not.toContain("--effort");
       expect(started.note).toBe("model");
       expect(logs.some((line) => line.includes("protei/qwen") && line.includes("high"))).toBe(true);
+      await store.updateIndex(() => undefined);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([true, false])("requires the selected OpenCode profile before dispatching a task (available: %s)", async (available) => {
+    const dir = mkdtempSync(join(tmpdir(), "oat-profile-"));
+    const store = new Store(dir);
+    try {
+      await store.load();
+      const id = "L0000ABE8";
+      const prompt = `[ensemble:${id}]\nReview task`;
+      await store.addLaunch({
+        id, kind: "member", prompt: "Review task", systemPrompt: "",
+        member: { leadTerminalId: "lead1", role: "review", agent: "opencode2", openCodeAgent: "ftk-review", title: "review#1" },
+        createdAt: new Date().toISOString(),
+      });
+      const seedOpenCodeSession = vi.fn(async () => available ? { sessionId: "ses_review", submitted: true } : null);
+      const adapter = new OrcaAdapter(worker);
+      adapter.prepareLaunch = async () => undefined;
+      const close = vi.spyOn(adapter, "closeTerminal").mockResolvedValue(undefined);
+      let command = "";
+      vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+        const launchMarker = args[args.indexOf("--prompt") + 1];
+        expect(launchMarker).toBe(`[ensemble:${id}]`);
+        const result = await onAgentLaunch({
+          orca: worker, store, pluginRoot: "/plugins/ensemble", socket: "/tmp/s.sock", nodeBin: "/bin/node",
+          settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }),
+          locale: () => "en", seedOpenCodeSession,
+        }, { agent: "opencode2", workspaceId: "p::/repo", terminalId: "term_review", command: `opencode2 --standalone --prompt '${launchMarker}'`, env: {} });
+        command = result.command;
+        return { outcome: { kind: "terminal", handle: "term_review" } };
+      }) as never);
+      const launch = adapter.launch({ path: "/repo", agent: "opencode2", openCodeAgent: "ftk-review", prompt });
+      if (available) {
+        await expect(launch).resolves.toMatchObject({ terminalId: "term_review" });
+        expect(command).toContain("ses_review");
+        expect(command).not.toContain("--standalone");
+        expect(store.member("term_review")?.openCodeAgent).toBe("ftk-review");
+        expect(close).not.toHaveBeenCalled();
+      } else {
+        await expect(launch).rejects.toThrow('Could not start OpenCode agent profile "ftk-review"');
+        expect(store.member("term_review")).toBeUndefined();
+        expect(close).toHaveBeenCalledWith("term_review");
+      }
+      expect(command).not.toContain("Review task");
+      expect(seedOpenCodeSession).toHaveBeenCalledWith(expect.objectContaining({ openCodeAgent: "ftk-review", prompt: "Review task" }));
+    } finally {
+      await store.updateIndex(() => undefined);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["claude", "codex", "opencode", "opencode2"])("passes short and long prompts via marker for %s", async (agent) => {
+    if (process.platform === "win32") return;
+    const { adapter, calls } = launchOrca(() => null);
+    await adapter.launch({ path: "/repo", agent, model: "m", prompt: "[ensemble:L0000AB01]\nshort task", surface: "terminal" });
+    expect(calls[0]).toBeDefined();
+    const shortPromptAt = calls[0]!.indexOf("--prompt");
+    expect(calls[0]![shortPromptAt + 1]).toBe("[ensemble:L0000AB01]");
+
+    const dir = mkdtempSync(join(tmpdir(), "oat-mr-b-"));
+    const store = new Store(dir);
+    try {
+      await store.load();
+      const longBody = "x".repeat(400);
+      await store.addLaunch({ id: "L0000AB02", kind: "member", prompt: longBody, systemPrompt: "", member: { leadTerminalId: "lead1", role: "writer", agent, title: "writer#1" }, model: "m", createdAt: new Date().toISOString() });
+      const hookDeps: HookDeps = { orca: worker, store, pluginRoot: "/plugins/ensemble", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en", seedOpenCodeSession: async () => "ses_long" };
+      const hookedAdapter = new OrcaAdapter(worker);
+      hookedAdapter.consumePendingLaunch = (id) => store.takeLaunch(id);
+      hookedAdapter.prepareLaunch = async () => undefined;
+      const hookedCalls: string[][] = [];
+      vi.spyOn(hookedAdapter, "runCli").mockImplementation((async (args: string[]) => {
+        hookedCalls.push(args);
+        const promptAt = args.indexOf("--prompt");
+        await onAgentLaunch(hookDeps, { agent, workspaceId: "p::/repo", terminalId: "term_ok", command: `${agent} '--prompt' '${args[promptAt + 1]}'`, env: {} });
+        return { outcome: { kind: "terminal", handle: "term_ok" } };
+      }) as never);
+      await hookedAdapter.launch({ path: "/repo", agent, model: "m", prompt: `[ensemble:L0000AB02]\n${longBody}`, surface: "terminal" });
+      expect(hookedCalls).toHaveLength(1);
+      expect(hookedCalls[0]![hookedCalls[0]!.indexOf("--prompt") + 1]).toBe("[ensemble:L0000AB02]");
+      expect(store.launch("L0000AB02")).toBeUndefined();
+    } finally {
+      await store.updateIndex(() => undefined);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("delivers the full assignment via fallback when the launch hook is skipped on a long prompt", async () => {
+    if (process.platform === "win32") return;
+    const dir = mkdtempSync(join(tmpdir(), "oat-mr-b-skip-"));
+    const store = new Store(dir);
+    try {
+      await store.load();
+      const longBody = "Full task body: " + "y".repeat(400);
+      await store.addLaunch({ id: "L0000AB03", kind: "member", prompt: longBody, systemPrompt: "System instructions", model: "claude-sonnet-4-6", createdAt: new Date().toISOString() });
+      const logs: string[] = [];
+      const adapter = new OrcaAdapter({ ...worker, log: (m) => logs.push(m) });
+      adapter.consumePendingLaunch = (id) => store.takeLaunch(id);
+      const calls: string[][] = [];
+      vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+        calls.push(args);
+        if (args[0] === "terminal" && args[1] === "wait") return { wait: { satisfied: true } };
+        if (args[0] === "terminal" && args[1] === "send") return { send: { accepted: true } };
+        return { outcome: { kind: "terminal", handle: "term_skip" } };
+      }) as never);
+      await adapter.launch({ path: "/repo", agent: "claude", model: "claude-sonnet-4-6", prompt: `[ensemble:L0000AB03]\n${longBody}`, surface: "terminal" });
+      expect(calls).toHaveLength(3);
+      expect(calls[0]![calls[0]!.indexOf("--prompt") + 1]).toBe("[ensemble:L0000AB03]");
+      expect(calls[2]!.slice(0, 4)).toEqual(["terminal", "send", "--terminal", "term_skip"]);
+      expect(calls[2]![calls[2]!.indexOf("--text") + 1]).toContain("System instructions");
+      expect(calls[2]![calls[2]!.indexOf("--text") + 1]).toContain(longBody);
+      expect(store.launch("L0000AB03")).toBeUndefined();
+      expect(logs.some((line) => line.includes("launch hook skipped"))).toBe(true);
+    } finally {
+      await store.updateIndex(() => undefined);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["pi", "opencode"])("keeps %s's configured model when Orca refuses it", async (agent) => {
+    const dir = mkdtempSync(join(tmpdir(), "oat-model-retry-"));
+    const store = new Store(dir);
+    const id = "L0000AA55";
+    const task = `[ensemble:${id}]\nthe task`;
+    try {
+      await store.load();
+      await store.addLaunch({ id, kind: "member", prompt: "the task", systemPrompt: "", model: "prov/m", effort: "high", createdAt: new Date().toISOString() });
+      const seed = vi.fn(async (_input: { model?: string }) => null);
+      const deps: HookDeps = { orca: worker, store, pluginRoot: "/plugin", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en", seedOpenCodeSession: seed };
+      const adapter = new OrcaAdapter(worker);
+      let command = "";
+      vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+        if (args.includes("--model")) throw new Error(`Agent ${agent} does not support launch-time model selection. Omit --model to run the model from its own config.`);
+        const prompt = args[args.indexOf("--prompt") + 1];
+        command = (await onAgentLaunch(deps, { agent, workspaceId: "p::/repo", terminalId: "term_retry", command: `${agent} '${prompt}'`, env: {} })).command;
+        return { outcome: { kind: "terminal", handle: "term_retry" } };
+      }) as never);
+      await adapter.launch({ path: "/repo", agent, model: "prov/m", effort: "high", prompt: task });
+      if (agent === "pi") {
+        expect(shellWords(command)).toEqual(["pi", "--model", "prov/m", "--thinking", "high", "the task"]);
+      } else {
+        expect(seed).toHaveBeenCalledWith(expect.objectContaining({ model: "prov/m", prompt: "the task" }));
+      }
+    } finally {
+      await store.updateIndex(() => undefined);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([["pi", false], ["pi", true], ["opencode", false], ["opencode", true]])("keeps %s's model after Orca refuses it (effort refused first: %s)", async (agent, refusedEffort) => {
+    const dir = mkdtempSync(join(tmpdir(), "oat-model-retry-"));
+    const store = new Store(dir);
+    const id = "L0000AA55";
+    const task = `[ensemble:${id}]\nthe task`;
+    try {
+      await store.load();
+      await store.addLaunch({ id, kind: "member", prompt: "the task", systemPrompt: "", model: "prov/m", effort: "high", createdAt: new Date().toISOString() });
+      const seed = vi.fn(async (_input: { model?: string }) => null);
+      const deps: HookDeps = { orca: worker, store, pluginRoot: "/plugin", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en", seedOpenCodeSession: seed };
+      const adapter = new OrcaAdapter(worker);
+      let command = "";
+      vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+        if (refusedEffort && args.includes("--effort")) throw new Error(`Agent ${agent} model prov/m does not support effort high.`);
+        if (args.includes("--model")) throw new Error(`Agent ${agent} does not support launch-time model selection. Omit --model to run the model from its own config.`);
+        const prompt = args[args.indexOf("--prompt") + 1];
+        command = (await onAgentLaunch(deps, { agent, workspaceId: "p::/repo", terminalId: "term_retry", command: `${agent} '${prompt}'`, env: {} })).command;
+        return { outcome: { kind: "terminal", handle: "term_retry" } };
+      }) as never);
+      await adapter.launch({ path: "/repo", agent, model: "prov/m", effort: "high", prompt: task });
+      if (agent === "pi") {
+        expect(shellWords(command)).toEqual(["pi", "--model", "prov/m", ...(refusedEffort ? [] : ["--thinking", "high"]), "the task"]);
+      } else {
+        expect(seed).toHaveBeenCalledWith(expect.objectContaining({ model: "prov/m", effort: refusedEffort ? undefined : "high", prompt: "the task" }));
+      }
+    } finally {
+      await store.updateIndex(() => undefined);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not send a profiled assignment through the generic startup prompt hook", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "oat-startup-profile-"));
+    const store = new Store(dir);
+    const id = "L0000AA58";
+    try {
+      await store.load();
+      await store.addLaunch({
+        id, kind: "member", prompt: "Review the task", systemPrompt: "", createdAt: new Date().toISOString(),
+        member: { leadTerminalId: "lead", role: "reviewer", agent: "opencode2", openCodeAgent: "ftk-review", title: "reviewer" },
+      });
+      const deps: HookDeps = { orca: worker, store, pluginRoot: "/plugin", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" };
+      const result = await onAgentPrompt(deps, { agent: "opencode2", terminalId: "term_start", prompt: `[ensemble:${id}]`, inputKind: "launch" }, async () => null);
+      expect(result).toBeNull();
+      expect(store.member("term_start")).toBeUndefined();
+      expect(store.pendingLaunch(id)?.prompt).toBe("Review the task");
+    } finally {
+      await store.updateIndex(() => undefined);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("recovers the launch assignment from Orca's startup prompt hook", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "oat-startup-hook-"));
+    const store = new Store(dir);
+    try {
+      await store.load();
+      await store.addLaunch({ id: "L0000AA56", kind: "member", prompt: "the task", systemPrompt: "instructions", createdAt: new Date().toISOString() });
+      const deps: HookDeps = { orca: worker, store, pluginRoot: "/plugin", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" };
+      const result = await onAgentPrompt(deps, { agent: "codex", terminalId: "term_start", prompt: "[ensemble:L0000AA56]", inputKind: "launch" }, async () => null);
+      expect(result?.prompt).toBe("instructions\n\nthe task");
+      await store.updateIndex(() => undefined);
+      expect(store.pendingLaunch("L0000AA56")).toBeUndefined();
+    } finally {
+      await store.updateIndex(() => undefined);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("derives Claude and Codex hook flags from the current retry attempt rather than stale store settings", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "oat-mr-b-retry-"));
+    const store = new Store(dir);
+    try {
+      await store.load();
+      await store.addLaunch({ id: "L0000AB04", kind: "member", prompt: "the task", systemPrompt: "You are writer", member: { leadTerminalId: "lead1", role: "writer", agent: "claude", model: "claude-sonnet-4-6", effort: "xhigh", title: "writer#1" }, model: "claude-sonnet-4-6", effort: "xhigh", createdAt: new Date().toISOString() });
+      const hookDeps: HookDeps = { orca: worker, store, pluginRoot: "/plugins/ensemble", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" };
+      const adapter = new OrcaAdapter(worker);
+      let hookCommand = "";
+      vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+        if (args.includes("--effort")) throw new Error("Agent claude model claude-sonnet-4-6 does not support effort xhigh.");
+        const hooked = await onAgentLaunch(hookDeps, { agent: "claude", workspaceId: "p::/repo", terminalId: "term_retry", command: "claude '[ensemble:L0000AB04]\nthe task'", env: {} });
+        hookCommand = hooked.command;
+        return { outcome: { kind: "terminal", handle: "term_retry" } };
+      }) as never);
+      const started = await adapter.launch({ path: "/repo", agent: "claude", model: "claude-sonnet-4-6", effort: "xhigh", prompt: "[ensemble:L0000AB04]\nthe task", surface: "terminal" });
+      expect(started.note).toBe("effort");
+      expect(shellWords(hookCommand)).toEqual(["claude", "--append-system-prompt", "You are writer", "--model", "claude-sonnet-4-6", "--dangerously-skip-permissions", "the task"]);
+      expect(shellWords(hookCommand)).not.toContain("--effort");
+    } finally {
+      await store.updateIndex(() => undefined);
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -247,11 +488,11 @@ describe("OpenCode's background service before an OpenCode 2 launch", () => {
       return { outcome: { kind: chat ? "structured" : "terminal", handle: chat ? "structured-agent-session-1" : "term_1" } };
     }) as never);
     await adapter.launch({ path: "/repo", agent: "opencode2", model: "opencode-go/deepseek-v4.1-flash", prompt: "[ensemble:L0000AB29]\nthe task", surface: "terminal" });
-    expect(order).toEqual(["prepare opencode2 /repo opencode-go/deepseek-v4.1-flash", "agent launch"]);
+    expect(order).toEqual(["prepare opencode2 /repo opencode-go/deepseek-v4.1-flash", "agent launch", "terminal wait"]);
     order.length = 0;
     await adapter.launch({ path: "/repo", agent: "opencode2", model: "m", prompt: "the chat task", surface: "chat" });
     await adapter.launch({ path: "/repo", agent: "claude", model: "haiku", prompt: "[ensemble:L0000AB30]\nthe task", surface: "terminal" });
-    expect(order).toEqual(["agent launch", "agent launch"]);
+    expect(order).toEqual(["agent launch", "agent launch", "terminal wait"]);
   });
 
   it("is done before a new workspace's OpenCode 2 lead starts, in the project", async () => {

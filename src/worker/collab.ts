@@ -146,6 +146,7 @@ interface MemberSpec extends RoleNote {
   agent: string;
   model?: string;
   effort?: string;
+  openCodeAgent?: string;
   /** Chat (Orca's graphical client) or terminal; unset is a chat when the agent can be one. */
   surface?: Surface;
   formed: boolean;
@@ -163,12 +164,12 @@ function roleSpec(ctx: LeadContext, name: string): MemberSpec | null {
   if (fixed) return { ...fixed, formed: false };
   const formed = ctx.sessionRoles.find((role) => key(role.name) === key(name));
   const candidateOf = ctx.team.candidates.find((entry) => key(entry.name) === key(formed?.candidate ?? ""));
-  if (formed) return { name: formed.name, agent: formed.agent, model: formed.model, effort: formed.effort, ...(candidateOf?.surface ? { surface: candidateOf.surface } : {}), folders: formed.folders, instructions: formed.instructions, formed: true };
+  if (formed) return { name: formed.name, agent: formed.agent, model: formed.model, effort: formed.effort, openCodeAgent: formed.openCodeAgent ?? candidateOf?.openCodeAgent, ...(candidateOf?.surface ? { surface: candidateOf.surface } : {}), folders: formed.folders, instructions: formed.instructions, formed: true };
   // Work can go straight to a candidate: its member runs on the candidate's model, with its description as notes.
   const candidate = ctx.team.candidates.find((entry) => key(entry.name) === key(name));
-  if (candidate) return { name: candidate.name, agent: candidate.agent, model: candidate.model, effort: candidate.effort, ...(candidate.surface ? { surface: candidate.surface } : {}), folders: [], instructions: candidate.notes, formed: true };
+  if (candidate) return { name: candidate.name, agent: candidate.agent, model: candidate.model, effort: candidate.effort, openCodeAgent: candidate.openCodeAgent, ...(candidate.surface ? { surface: candidate.surface } : {}), folders: [], instructions: candidate.notes, formed: true };
   if (key(name) === HELPER && !ctx.team.candidates.length) {
-    return { name: HELPER, agent: ctx.team.lead.agent, model: ctx.team.lead.model, effort: ctx.team.lead.effort, ...(ctx.team.lead.surface ? { surface: ctx.team.lead.surface } : {}), folders: [], instructions: "Helps the lead with work no role owns.", formed: false };
+    return { name: HELPER, agent: ctx.team.lead.agent, model: ctx.team.lead.model, effort: ctx.team.lead.effort, openCodeAgent: ctx.team.lead.openCodeAgent, ...(ctx.team.lead.surface ? { surface: ctx.team.lead.surface } : {}), folders: [], instructions: "Helps the lead with work no role owns.", formed: false };
   }
   return null;
 }
@@ -289,22 +290,23 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
   const systemPrompt = P.memberSystemPrompt(ctx.team, spec);
   const wanted = surfaceOf(spec);
   const model = spec.model && spec.agent === "pi" ? await resolveModel(spec.model) : spec.model;
-  const member = { leadTerminalId: leadId, role: spec.name, agent: spec.agent, model: spec.model, effort: spec.effort, surface: wanted, title };
-  await store.addLaunch({ id: launchId, kind: "member", prompt, systemPrompt, member, model, effort: spec.effort, createdAt: now() });
+  const member = { leadTerminalId: leadId, role: spec.name, agent: spec.agent, model: spec.model, effort: spec.effort, openCodeAgent: spec.openCodeAgent, surface: wanted, title };
+  const terminalBody = spec.agent === "claude" ? prompt : P.memberStartPrompt(ctx.team, spec, prompt);
+  await store.addLaunch({ id: launchId, kind: "member", prompt: terminalBody, systemPrompt, member, model, effort: spec.effort, createdAt: now() });
   // The marker lets the launch hook tie this launch to its terminal; agents without a system prompt get the
   // standing instructions in their first message. A chat has no launch hook: it gets the instructions and the command's
   // full path in its first message, and no marker.
-  const forTerminal = `[ensemble:${launchId}]\n${spec.agent === "claude" ? prompt : P.memberStartPrompt(ctx.team, spec, prompt)}`;
+  const forTerminal = `[ensemble:${launchId}]\n${terminalBody}`;
   const forChat = `${P.chatNote(orca().teamBin)}\n\n${P.memberStartPrompt(ctx.team, spec, prompt)}`;
   let notes: string[] = [];
   let started: { terminalId: string; surface: Surface; note: LaunchNote };
   try {
     // As the lead when it is the one calling: the launch then shows in its chat as a handoff to this member.
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
+    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, openCodeAgent: spec.openCodeAgent, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
   } catch (error) {
     if (!(error instanceof LaunchRefused) || wanted !== "chat") throw error;
     notes = [lang === "zh" ? `${spec.name}：Orca 这个版本不能以图形界面打开 ${spec.agent}，改用命令行（终端）。` : `${spec.name}: this Orca cannot open ${spec.agent} as a chat here; started it in a terminal instead.`];
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
+    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, openCodeAgent: spec.openCodeAgent, prompt: forTerminal, surface: "terminal", as: leadId });
   }
   if (started.note) notes.push(launchNoteText(spec.agent, started.note, lang));
   const { terminalId } = started;
@@ -319,6 +321,7 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
 
 /** What a retried launch gave up (the model, or the terminal), for the lead and the run's report. */
 export function launchNoteText(agent: string, note: Exclude<LaunchNote, null>, lang: PromptLanguage): string {
+  if (note === "prompt-undelivered") return lang === "zh" ? `${agent}：任务未送达，请重新发送。` : `${agent}: the assignment was not delivered. Please resend it.`;
   if (note === "chat") return lang === "zh" ? `${agent}：这个智能体只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent}: this agent takes a model only as a chat; it was started as one.`;
   if (note === "effort") return lang === "zh" ? `${agent}：这个智能体不接受所指定的推理强度，改用它自己的默认强度。` : `${agent}: this agent doesn't take that effort at launch; it runs its own default effort.`;
   // OpenCode 2 gets its model on the session the launch hook prepares; when that fails, OpenCode can fall back to its
@@ -1186,7 +1189,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       if (!pick) return ctx.team.candidates.length ? tr(`There is no candidate "${wanted}". Candidates: ${list}.`, `没有候选成员「${wanted}」。候选成员：${list}。`) : tr(`This team has no candidate members, so it uses its fixed roles. ${hint(ctx)}`, `这个团队没有候选成员，只用固定角色。${hint(ctx)}`);
       if (RESERVED.has(key(name))) return tr(`"${name}" is reserved; pick another job name.`, `「${name}」是保留名，请换一个岗位名。`);
       if (isCandidate) return notAJob(name);
-      const form: SessionRole = { name, candidate: pick.name, agent: pick.agent, model: pick.model, effort: pick.effort, folders: [], instructions: pick.notes.trim(), createdAt: now() };
+      const form: SessionRole = { name, candidate: pick.name, agent: pick.agent, model: pick.model, effort: pick.effort, openCodeAgent: pick.openCodeAgent, folders: [], instructions: pick.notes.trim(), createdAt: now() };
       const spec = roleSpec({ ...ctx, sessionRoles: [...ctx.sessionRoles, form] }, name);
       return spec ? { spec, form } : unknownRole(ctx, name);
     }
@@ -1335,7 +1338,8 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const pick = candidate ? ctx.team.candidates.find((entry) => key(entry.name) === key(candidate)) : existing ? ctx.team.candidates.find((entry) => key(entry.name) === key(existing.candidate)) : undefined;
       const list = ctx.team.candidates.map((entry) => `${entry.name} (${runtimeLabel(entry)})`).join(", ");
       if (!pick) return fail(candidate ? tr(`There is no candidate "${candidate}". Candidates: ${list}.`, `没有候选成员「${candidate}」。候选成员：${list}。`) : tr(`Pick a candidate for the new role. Candidates: ${list}.`, `请为新角色选择一个候选成员。候选成员：${list}。`));
-      const moved = existing !== undefined && (existing.agent !== pick.agent || existing.model !== pick.model || existing.effort !== pick.effort);
+      const previous = existing ? roleSpec(ctx, existing.name) : null;
+      const moved = previous !== null && (previous.agent !== pick.agent || previous.model !== pick.model || previous.effort !== pick.effort || previous.openCodeAgent !== pick.openCodeAgent);
       if (moved && busy) return fail(tr(`A member of ${roleName} is still working on ${existing!.candidate}: end your turn, and change it once the plugin tells you it reported.`, `${roleName} 的成员还在 ${existing!.candidate} 上工作：先结束你的回合，插件告诉你它已汇报后再修改。`));
       const role: SessionRole = {
         name: existing?.name ?? roleName,
@@ -1343,6 +1347,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         agent: pick.agent,
         model: pick.model,
         effort: pick.effort,
+        openCodeAgent: pick.openCodeAgent,
         folders: (folders ?? existing?.folders ?? []).map((folder) => folder.trim()).filter(Boolean),
         instructions: (instructions ?? existing?.instructions ?? "").trim(),
         createdAt: existing?.createdAt ?? now(),
