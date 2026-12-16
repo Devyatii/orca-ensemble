@@ -183,33 +183,37 @@ export type RunProgram = (file: string, args: string[], options: { cwd?: string;
  * Starts OpenCode's background service and waits until it lists models, before Orca launches an OpenCode 2 terminal
  * whose hook prepares its session (#29). The hook has Orca's two seconds, and a cold service takes several to start,
  * then lists no models for a moment: the hook's first `opencode2 api` call timed out (or found no model), and the member
- * started on OpenCode's built-in default model, which the account may not have. Only reads (`GET /api/model`), so it is
- * harmless for a launch Orca then refuses. Never throws: says whether models were listed, and if not why.
+ * started on OpenCode's built-in default model, which the account may not have. With a `model`, it waits for that one:
+ * a service just started can list its built-in models before a configured provider's, and the first member then found
+ * no model of its own (#37). Only reads (`GET /api/model`), so it is harmless for a launch Orca then refuses. Never
+ * throws: says whether the models were listed, and if not why.
  */
 export async function warmOpenCode(
-  input: { executable: string; cwd: string | null; env?: NodeJS.ProcessEnv; os?: NodeJS.Platform; startMs?: number; catalogMs?: number; pollMs?: number },
+  input: { executable: string; cwd: string | null; model?: string; env?: NodeJS.ProcessEnv; os?: NodeJS.Platform; startMs?: number; catalogMs?: number; pollMs?: number },
   run: RunProgram = (file, args, options) => execFileAsync(file, args, options),
 ): Promise<{ ready: boolean; error?: string }> {
   const env = input.env ?? process.env;
   const program = (input.os ?? process.platform) === "win32" ? windowsProgram(input.executable, env) : input.executable;
   if (!program) return { ready: false, error: `no ${input.executable}.exe to run on PATH` };
   const query = input.cwd ? `?${new URLSearchParams({ "location[directory]": input.cwd })}` : "";
-  const models = async (timeout: number): Promise<number> => {
+  // A model as the team names it may carry its variant: `provider/id#variant`.
+  const wanted = input.model?.split("#", 1)[0] || null;
+  const listed = async (timeout: number): Promise<boolean> => {
     const result = await run(program, ["api", "GET", `/api/model${query}`], { cwd: input.cwd ?? undefined, env, windowsHide: true, timeout });
     const parsed = JSON.parse(result.stdout) as unknown[] | { data?: unknown[] };
     const rows = Array.isArray(parsed) ? parsed : parsed?.data;
     if (!Array.isArray(rows)) throw new Error("unexpected OpenCode response from /api/model");
-    return rows.length;
+    return wanted ? rows.some((row) => { const { providerID, id } = (row ?? {}) as { providerID?: string; id?: string }; return `${providerID}/${id}` === wanted; }) : rows.length > 0;
   };
   try {
     // The first call starts the service when it isn't running.
-    let count = await models(input.startMs ?? OPENCODE_WARM_START_MS);
+    let ready = await listed(input.startMs ?? OPENCODE_WARM_START_MS);
     const until = Date.now() + (input.catalogMs ?? OPENCODE_WARM_CATALOG_MS);
-    while (!count && Date.now() < until) {
+    while (!ready && Date.now() < until) {
       await new Promise((resolve) => setTimeout(resolve, input.pollMs ?? 250));
-      count = await models(Math.max(250, until - Date.now()));
+      ready = await listed(Math.max(250, until - Date.now()));
     }
-    return count ? { ready: true } : { ready: false, error: "OpenCode lists no models" };
+    return ready ? { ready: true } : { ready: false, error: wanted ? `OpenCode doesn't list ${wanted}` : "OpenCode lists no models" };
   } catch (error) {
     return { ready: false, error: error instanceof Error ? error.message : String(error) };
   }
