@@ -560,7 +560,7 @@ export const STRINGS = {
    "lockedBadge": "locked",
    "modeLocked": "Auto settled on {{mode}} for this session; start a new session to choose again.",
    "modeSwitchFailed": "Could not switch: {{error}}",
-   "endSession": "Forget session",
+   "endSession": "End session and close runs",
    "start": {
     "title": "Start a team session",
     "team": "Team",
@@ -1184,7 +1184,7 @@ export const STRINGS = {
    "lockedBadge": "已锁定",
    "modeLocked": "自动模式已为本会话确定为「{{mode}}」；想重新选择请开新会话。",
    "modeSwitchFailed": "切换失败：{{error}}",
-   "endSession": "移除会话",
+   "endSession": "结束会话并关闭运行",
    "start": {
     "title": "开始团队会话",
     "team": "团队",

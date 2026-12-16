@@ -525,11 +525,14 @@ export class OrcaAdapter {
       reason = goneShown(result.terminal);
     } catch (error) {
       const message = String((error as Error).message);
-      alive = !/not.found|unknown|no terminal|exited/i.test(message);
       const code = (error as { code?: string }).code;
+      // A stale handle can also mean it was presented to the wrong Orca runtime.
+      alive = code !== "terminal_not_found" && code !== "terminal_gone";
       reason = `terminal show: ${code ? `${code}: ` : ""}${message}`.slice(0, 300);
     }
-    if (!alive) {
+    if (alive) {
+      this.goneReasons.delete(terminalId);
+    } else {
       this.agents.delete(terminalId);
       this.goneReasons.set(terminalId, reason);
     }
@@ -763,7 +766,7 @@ export class OrcaAdapter {
           this.senders.delete(home);
           continue;
         }
-        if (/session|not_found|closed/i.test(code)) this.goneChats.add(handle);
+        if (code === "session_not_found" || code === "session_closed") this.goneChats.add(handle);
         else console.error(`[ensemble] mail to ${handle} failed (${code || "no code"}): ${(error as Error).message}`);
         return false;
       }

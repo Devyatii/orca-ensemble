@@ -43,6 +43,7 @@ export interface LeadSession {
   agentSessionId: string | null;
   createdAt: string;
   endedAt: string | null;
+  endReason?: "user" | "gone";
 }
 
 /** A member: the terminal it runs in and the lead it works for. */

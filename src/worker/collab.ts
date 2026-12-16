@@ -104,6 +104,7 @@ async function leadContext(caller: { id: string; workspaceId?: string | null }):
   await store.load();
   const lead = store.lead(caller.id);
   if (!lead) throw new Error(`This terminal is not an agent team's lead. Start a team session from the Ensemble panel, or begin the first prompt of a new agent with "@team".`);
+  if (lead.endReason === "user") throw new Error("This team session has ended. Start a new session to run team commands.");
   const { team, source } = await readTeamRef(lead);
   const override = lead.mode;
   const locked = lead.locked;
@@ -268,6 +269,7 @@ async function reusableMember(leadId: string, spec: MemberSpec): Promise<string 
  */
 async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prompt: string, lang: PromptLanguage): Promise<{ agentId: string; title: string; continued: boolean; surface: Surface; note: string | null }> {
   const existing = await reusableMember(leadId, spec);
+  if (store.lead(leadId)?.endedAt) throw new Error("This team session has ended.");
   if (existing === "busy") throw new Error(lang === "zh" ? `${spec.name} 正忙于其他工作；请等它完成，或把工作交给别的角色。` : `${spec.name} is busy with other work; wait for it to finish, or give the work to another role.`);
   if (existing) {
     // Through sendMember, so a reused member's dispatch stops speaking for its next turn: a typed new task leaves the
@@ -305,6 +307,10 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
     if (!(error instanceof LaunchRefused) || wanted !== "chat") throw error;
     notes = [lang === "zh" ? `${spec.name}：Orca 这个版本不能以图形界面打开 ${spec.agent}，改用命令行（终端）。` : `${spec.name}: this Orca cannot open ${spec.agent} as a chat here; started it in a terminal instead.`];
     started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
+  }
+  if (store.lead(leadId)?.endedAt) {
+    await orca().closeTerminal(started.terminalId);
+    throw new Error("The team session ended while the member was starting.");
   }
   if (started.note) notes.push(launchNoteText(spec.agent, started.note, lang));
   const { terminalId } = started;
@@ -412,17 +418,22 @@ async function sendMember(id: string, text: string, leadId?: string): Promise<bo
 /** Sends to an idle agent only, so a message never interrupts a turn; returns whether it went in. */
 async function sendIfIdle(id: string, text: string): Promise<boolean> {
   if (store.member(id)) return sendMember(id, text);
-  const workspaceId = store.lead(id)?.workspaceId ?? null;
+  const lead = store.lead(id);
+  if (lead?.endedAt) return false;
+  const workspaceId = lead?.workspaceId ?? null;
   if (!(await isIdleAgent(id, workspaceId))) return false;
   return orca().send(id, text);
 }
 
 /** Like sendIfIdle, but gives an agent whose turn just ended a few seconds to report idle. */
 async function sendWhenIdle(id: string, text: string, attempts = 8): Promise<boolean> {
+  if (store.lead(id)?.endedAt) return false;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     if (await sendIfIdle(id, text)) return true;
     const member = store.member(id);
-    if (member && !(await agentAlive(id, store.lead(member.leadTerminalId)?.workspaceId ?? null))) return false;
+    const workspaceId = member ? (store.lead(member.leadTerminalId)?.workspaceId ?? null) : (store.lead(id)?.workspaceId ?? null);
+    if (!(await agentAlive(id, workspaceId))) return false;
+    if (orca().isIdle(id) && !(await orca().terminalAlive(id))) return false;
     await sleep(750);
   }
   return false;
@@ -489,6 +500,61 @@ async function memberTurnEnded(terminalId: string, member: RunMember): Promise<{
   return { ended: agent !== "claude" && worked && Date.now() - since > 15_000, text: null };
 }
 
+function closeRunForEndedLead(run: Run, stamp: string): Run {
+  if (run.status !== "active") return run;
+  const note = run.language === "zh" ? "协调器会话已结束。" : "Lead session ended.";
+  let next = run;
+  for (const member of workingMembers(next)) {
+    const report = reports.get(member.agentId);
+    reports.delete(member.agentId);
+    next = finishMember(next, member.agentId, report !== undefined ? "completed" : "failed", report ?? note, stamp);
+  }
+  if (next.mode === "team") {
+    next = addPost(next, {
+      author: "lead",
+      agentId: next.leadAgentId,
+      kind: "note",
+      text: next.language === "zh" ? "协调器会话已结束，运行已关闭。" : "Lead session ended; run closed.",
+      to: [],
+      files: [],
+    }, stamp).run;
+  }
+  return { ...next, status: "closed", claims: [], updatedAt: stamp };
+}
+
+const endingLeads = new Set<string>();
+
+/** Ends a lead session and cascade-closes any active runs it led, releasing claims and abandoning dispatches. */
+async function endLead(terminalId: string, reason: "user" | "gone" = "user"): Promise<void> {
+  if (endingLeads.has(terminalId)) return;
+  endingLeads.add(terminalId);
+  try {
+    await store.load();
+    const lead = store.lead(terminalId);
+    const stamp = now();
+    if (lead && (!lead.endedAt || reason === "user")) await store.patchLead(terminalId, { endedAt: stamp, endReason: reason });
+    const active = store.activeRuns().filter((run) => run.leadAgentId === terminalId);
+    for (const run of active) {
+      await reconcile(run.id, false).catch((error) => console.error(`[ensemble] could not reconcile ${run.id} before closing`, error));
+      const closed = await store.mutate(run.id, (current) => {
+        // A lead seen again during reconciliation recovers its active run.
+        if (reason === "gone" && !store.lead(terminalId)?.endedAt) return current;
+        return closeRunForEndedLead(current, stamp);
+      });
+      if (closed.status !== "closed") continue;
+      for (const member of closed.members) {
+        const session = store.member(member.agentId);
+        if (orchestra?.holds(session)) {
+          await orchestra.abandon(session.dispatchId).catch(() => undefined);
+          await store.setMember({ ...session, dispatchId: undefined, orcaTaskId: undefined });
+        }
+      }
+    }
+  } finally {
+    endingLeads.delete(terminalId);
+  }
+}
+
 /** Closes the lead's active run so a new one can start; refuses while its members still work. */
 async function closeActive(leadId: string, lang: PromptLanguage): Promise<string | null> {
   const active = store.leadRun(leadId, true);
@@ -521,12 +587,13 @@ function staffableRoles(ctx: LeadContext, run: Run): string[] {
 /** Starts a member for each role that has a ready task but no member in the run yet, up to the team's maxMembers. */
 async function staff(runId: string): Promise<void> {
   const run = store.get(runId);
-  if (!run || run.mode !== "team" || run.status !== "active" || !run.brief) return;
+  if (!run || run.mode !== "team" || run.status !== "active" || !run.brief || store.lead(run.leadAgentId)?.endedAt) return;
   const roles = unstaffedRoles(run).filter((role) => !staffing.has(`${runId}:${key(role)}`));
   if (!roles.length) return;
   const ctx = await leadContext({ id: run.leadAgentId, workspaceId: run.workspaceId });
   for (const role of roles) {
     const current = store.get(runId)!;
+    if (current.status !== "active" || store.lead(current.leadAgentId)?.endedAt) break;
     if (current.members.filter((member) => !member.retired).length >= maxMembersOf(ctx.team)) break;
     const spec = roleSpec(ctx, role);
     if (!spec) continue; // An unknown role: the task stays open, and the lead sees it on the board.
@@ -535,11 +602,16 @@ async function staff(runId: string): Promise<void> {
     staffing.add(lock);
     try {
       const started = await dispatch(ctx, run.leadAgentId, spec, promptsFor(current.language).teamKickoffPrompt(current, current.brief!, rosterOf(ctx, current, [spec]), spec, headerFor(spec, current.language)), current.language);
-      await store.mutate(runId, (latest) => {
+      const staffed = await store.mutate(runId, (latest) => {
+        if (latest.status !== "active" || store.lead(latest.leadAgentId)?.endedAt) return latest;
         // New work after the lead was told the run finished opens a new round, so the lead hears back again.
         const reopened = roundComplete(latest) && latest.notifiedRound >= latest.round ? { ...latest, round: latest.round + 1, rounds: Math.max(latest.rounds, latest.round + 1) } : latest;
         return addPost(upsertMember(reopened, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now()), { author: "lead", agentId: run.leadAgentId, kind: "note", text: latest.language === "zh" ? `${memberName({ title: started.title, role: spec.name }, true)}为它的待办任务加入了运行。` : `${memberName({ title: started.title, role: spec.name })} joined the run for its open tasks.`, to: [], files: [] }, now()).run;
       });
+      if (staffed.status !== "active" || store.lead(staffed.leadAgentId)?.endedAt) {
+        if (!started.continued) await orca().closeTerminal(started.agentId);
+        continue;
+      }
       if (!started.continued) await attachWorker(ctx, run.leadAgentId, started, spec, current.language);
       staffFailures.delete(lock);
     } catch (error) {
@@ -571,9 +643,13 @@ function advance(runId: string, depth = 0): Promise<void> {
 
 async function moveAlong(runId: string, depth: number): Promise<void> {
   if (depth > 6) return;
+  const live = store.get(runId);
+  if (!live || live.status !== "active") return;
+  if (store.lead(live.leadAgentId)?.endedAt) return;
   await staff(runId).catch((error) => console.error(`[ensemble] staffing ${runId} failed`, error));
   let action: Action | null = null;
   await store.mutate(runId, (current) => {
+    if (current.status !== "active" || store.lead(current.leadAgentId)?.endedAt) return current;
     const step = nextStep(current);
     if (step.kind === "dispatch") {
       const next = assignTasks(current, step.assignments, now());
@@ -672,8 +748,9 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
     const plans = taken.taskIds.map((id) => taskOf(run, id)).filter((task): task is BoardTask => !!task);
     const sent = await sendWhenIdle(run.leadAgentId, plans.map((task) => promptsFor(run.language).planWaitingPrompt(run, task)).join("\n\n---\n\n"), 4).catch(() => false);
     // Not sent (the lead is busy): agent-team wait shows them, and the lead's turn end or the sweep tries again.
-    if (!sent) await store.mutate(runId, (current) => markPlansNotified(current, taken.taskIds, false, now()));
-    else {
+    if (!sent) {
+      await store.mutate(runId, (current) => markPlansNotified(current, taken.taskIds, false, now()));
+    } else {
       const seen = new Set<string>();
       await store.log(runId, plans.flatMap((task) => (seen.has(task.id) ? [] : [{ component: "plans" as const, action: "notify" as const, direction: "out" as const, from: "plugin" as const, to: ["lead"], subject: (seen.add(task.id), task.id), note: excerpt(task.plan?.text, 140) }])));
     }
@@ -727,8 +804,9 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
   const run = store.get(runId)!;
   const sent = await sendWhenIdle(run.leadAgentId, promptsFor(run.language).leadNoticePrompt(run), 4).catch(() => false);
   // Not sent (the lead is busy): give the notice back, so the lead's turn end or the sweep sends it.
-  if (!sent) await store.mutate(runId, (current) => (current.notifiedRound === taken.round ? { ...current, notifiedRound: taken.previous } : current));
-  else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : `batch ${taken.round}`, note: "" }]);
+  if (!sent) {
+    await store.mutate(runId, (current) => (current.notifiedRound === taken.round ? { ...current, notifiedRound: taken.previous } : current));
+  } else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : `batch ${taken.round}`, note: "" }]);
 }
 
 /**
@@ -814,9 +892,10 @@ async function turnResult(agentId: string, text: string | null): Promise<{ gone:
 }
 
 /** Catches up members whose lifecycle events were missed, for example while the plugin reloaded. */
-async function reconcile(runId: string): Promise<void> {
+async function reconcile(runId: string, advanceRun = true): Promise<void> {
   const run = store.get(runId);
-  if (!run) return;
+  if (!run || run.status !== "active") return;
+
   const workspaceId = store.lead(run.leadAgentId)?.workspaceId ?? null;
   if (workingMembers(run).length) await refreshAgents(workspaceId);
   for (const member of workingMembers(run)) {
@@ -891,7 +970,7 @@ async function reconcile(runId: string): Promise<void> {
       await store.mutate(runId, (current) => (memberOf(current, member.agentId)?.state === "attention" ? updateMember(current, member.agentId, { state: "working" }, now()) : current));
     }
   }
-  await advance(runId);
+  if (advanceRun) await advance(runId);
 }
 
 /** What a member's finished turn comes to, from Orca's dispatch when that says it, else from the agent's own status. */
@@ -906,6 +985,7 @@ export async function onAgentStatus(payload: { terminalId?: string; state: strin
   await store.load();
   if (payload.state === "working") seenWorking.set(terminalId, Date.now());
   const lead = store.lead(terminalId);
+  if (lead?.endedAt && lead.endReason !== "user") await store.patchLead(terminalId, { endedAt: null, endReason: undefined });
   if (lead && payload.sessionId && lead.agentSessionId !== payload.sessionId) await store.patchLead(terminalId, { agentSessionId: payload.sessionId });
   const run = store.memberRun(terminalId);
   const member = run ? memberOf(run, terminalId) : undefined;
@@ -951,7 +1031,7 @@ export async function onAgentStatus(payload: { terminalId?: string; state: strin
   }
   const planner = store.planner(terminalId);
   if (planner && planner.status === "planning" && payload.state === "done") await finishPlanner(terminalId);
-  if (lead && payload.state === "done") {
+  if (lead && !lead.endedAt && payload.state === "done") {
     // A delegation lead that collected every report of a batch ends its turn with the batch's summary.
     // The transcript may trail the status by a moment: try again shortly.
     for (const delay of [0, 1500, 4000, 9000]) {
@@ -1406,6 +1486,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         run = await store.mutate(run.id, (current) => ({ ...startBatch(current, now()), title: title?.trim() || current.title, reason: reason?.trim() || current.reason }));
       } else {
         const first = tasks[0]!.task;
+        if (store.lead(agent.id)?.endedAt) return fail(tr("This team session has ended.", "这个团队会话已结束。"));
         run = await store.create(createRun({ id: store.newId(), leadAgentId: agent.id, workspaceId: ctx.workspaceId, mode: "delegation", title: title?.trim() || excerpt(first, 60), reason, language: lang, now: now() }));
       }
       const overlaps = overlappingRoles([...byRole.values()].map((group) => group.spec));
@@ -1418,7 +1499,13 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         const header = headerFor(spec, lang);
         try {
           const started = await dispatch(ctx, agent.id, spec, P.delegationTaskPrompt(run, header ? `${header}\n\n${task}` : task), lang);
-          run = await store.mutate(run.id, (current) => mirrorTask(upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task }, now()), spec.name, started.agentId, started.title, task));
+          run = await store.mutate(run.id, (current) => current.status === "active" && !store.lead(current.leadAgentId)?.endedAt
+            ? mirrorTask(upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task }, now()), spec.name, started.agentId, started.title, task)
+            : current);
+          if (run.status !== "active" || store.lead(run.leadAgentId)?.endedAt) {
+            if (!started.continued) await orca().closeTerminal(started.agentId);
+            break;
+          }
           run = await store.log(run.id, [contextEvent(started.agentId, spec, started.continued)]);
           lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员") : tr("started", "已启动")}`);
           if (started.note) lines.push(`  ${started.note}`);
@@ -1534,6 +1621,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       if (blocked) return fail(blocked);
       await lockIfAuto(ctx, agent.id, "team");
       const full: Brief = { ...pending.brief, userConfirmation: userConfirmation.trim() };
+      if (store.lead(agent.id)?.endedAt) return fail(tr("This team session has ended.", "这个团队会话已结束。"));
       let run = await store.create(createRun({ id: store.newId(), leadAgentId: agent.id, workspaceId: ctx.workspaceId, mode: "team", title: full.title, reason: pending.reason, rounds: pending.rounds, brief: full, planApproval: pending.planApproval, language: lang, now: now() }));
       await store.setPendingBrief(agent.id, null);
       const plan = tasks.length ? tasks : specs.map((spec) => ({
@@ -1551,7 +1639,13 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         for (const spec of specs) {
           try {
             const started = await dispatch(ctx, agent.id, spec, P.teamKickoffPrompt(run, full, roster, spec, headerFor(spec, lang)), lang);
-            run = await store.mutate(run.id, (current) => upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now()));
+            run = await store.mutate(run.id, (current) => current.status === "active" && !store.lead(current.leadAgentId)?.endedAt
+              ? upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now())
+              : current);
+            if (run.status !== "active" || store.lead(run.leadAgentId)?.endedAt) {
+              if (!started.continued) await orca().closeTerminal(started.agentId);
+              break;
+            }
             lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员") : tr("started", "已启动")}`);
             if (started.note) lines.push(`  ${started.note}`);
             const attached = started.continued ? null : await attachWorker(ctx, agent.id, started, spec, lang);
@@ -1935,7 +2029,8 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         // The plugin wakes an idle lead with it (and keeps trying while it's busy); a busy one also gets it in its output.
         await advance(run.id).catch((error) => console.error(`[ensemble] telling the lead of ${run.id}`, error));
         const told = (store.get(run.id)?.leadInboxSeq ?? 0) >= posted;
-        notes.push(told ? tr("The lead was told.", "已通知协调器。") : tr("The lead gets it as soon as it is free.", "协调器空闲时会收到。"));
+        const ended = !!store.lead(run.leadAgentId)?.endedAt;
+        notes.push(told ? tr("The lead was told.", "已通知协调器。") : ended ? tr("The lead session has ended.", "协调器会话已结束。") : tr("The lead gets it as soon as it is free.", "协调器空闲时会收到。"));
       }
       const targets = run.members.filter((entry) => entry.agentId !== agent.id && !entry.retired && entry.state !== "failed" && (everyone || recipients.some((name) => key(name) === key(entry.role) || key(name) === key(entry.title))));
       for (const name of recipients) {
@@ -2201,6 +2296,8 @@ export async function handleShim(request: ShimRequest, caller: ShellCaller | nul
     return parsed.ok ? { isError: false, text: `OK: ${given} is a valid team (${parsed.team.roles.length} roles, ${parsed.team.candidates.length} candidates, mode ${parsed.team.mode}).` } : { isError: true, text: `${given} has problems:\n${parsed.errors.map((error) => `- ${error}`).join("\n")}` };
   }
   const lead = store.lead(terminalId);
+  if (lead?.endReason === "user") return { isError: true, text: "This team session has ended. Start a new session to run team commands." };
+  if (lead?.endedAt) await store.patchLead(terminalId, { endedAt: null, endReason: undefined });
   const member = store.member(terminalId);
   const memberLead = member ? store.lead(member.leadTerminalId) : undefined;
   const lang: PromptLanguage = lead?.language ?? memberLead?.language ?? "en";
@@ -2241,5 +2338,5 @@ export async function handleShim(request: ShimRequest, caller: ShellCaller | nul
   }
 }
 
-export { advance, lastMessage, leadContext, reconcile, sendIfIdle, userConfirmed };
+export { advance, endLead, lastMessage, leadContext, reconcile, sendIfIdle, userConfirmed };
 export type { LeadContext };

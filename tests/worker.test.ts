@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
-import { handleShim, initCollaboration, onAgentStatus } from "../src/worker/collab";
+import { advance, handleShim, initCollaboration, onAgentStatus, reconcile } from "../src/worker/collab";
+import { createApi } from "../src/worker/api";
 import { LAUNCH_MARKER, onAgentLaunch, OPENCODE_HOOK_BUDGET_MS, parseDirective, shellQuote, shellTokens, shellWords, takeHookLaunchNote, type HookDeps } from "../src/worker/hooks";
 import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
 import { MEMBER_LAUNCH_TTL_MS, Store, type LeadSession } from "../src/worker/store";
@@ -1090,5 +1091,116 @@ describe("OpenCode 2 launch hook", () => {
     expect(shellWords(threw.command)).toEqual(["opencode2", "--auto", "--prompt", "the task"]);
     expect(takeHookLaunchNote("L0000AC04")).toBe("model");
     expect(logs.at(-1)).toContain("server down");
+  });
+});
+
+describe("dead lead notifications and cascade run shutdown", () => {
+  it("aborts notification retries without closing the run on one missing lead probe", async () => {
+    await store.setLead(lead("team"));
+    const at = new Date(Date.now() - 60_000).toISOString();
+    let run = createRun({ id: "RCD9E9901", leadAgentId: "lead1", workspaceId: "w", mode: "team", title: "zombie", rounds: 1, language: "en", now: at });
+    await store.setMember({ terminalId: "term_w", leadTerminalId: "lead1", role: "writer", agent: "codex", surface: "terminal", title: "writer", createdAt: at });
+    fake.agents.set("term_w", { terminalId: "term_w", title: null, agent: "codex", state: "working", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
+    run = upsertMember(run, { role: "writer", agentId: "term_w", title: "writer", task: "" }, at);
+    run = finishMember(run, "term_w", "completed", "done", at);
+    await store.create(run);
+
+    // Lead still has a fresh cached idle state in adapter.agents, but its terminal died and send fails.
+    fake.agents.set("lead1", { terminalId: "lead1", title: null, agent: "claude", state: "done", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
+    fake.gone.add("lead1");
+    let sendCalls = 0;
+    vi.spyOn(fake, "send").mockImplementation(async (terminalId, text) => {
+      sendCalls += 1;
+      if (fake.gone.has(terminalId)) return false;
+      fake.sent.push({ terminalId, text });
+      return true;
+    });
+
+    await advance("RCD9E9901");
+    expect(sendCalls).toBe(1);
+    expect(store.lead("lead1")?.endedAt).toBeNull();
+    expect(store.get("RCD9E9901")?.status).toBe("active");
+  });
+
+  it("cascade-closes active runs, finishes working members, and releases claims when ending a lead session", async () => {
+    await store.setLead(lead("team"));
+    const at = new Date(Date.now() - 60_000).toISOString();
+    let run = createRun({ id: "run_cascade", leadAgentId: "lead1", workspaceId: "w", mode: "team", title: "cascade", rounds: 1, language: "en", now: at });
+    await store.setMember({ terminalId: "term_w", leadTerminalId: "lead1", role: "writer", agent: "codex", surface: "terminal", title: "writer", createdAt: at });
+    run = upsertMember(run, { role: "writer", agentId: "term_w", title: "writer", task: "" }, at);
+    run = addTasks(run, [{ title: "Edit file", role: "writer", files: ["src/a.ts"] }], "lead", at).run;
+    run = claimTask(run, "term_w", "T1", at).run;
+    await store.create(run);
+
+    const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "" }), locale: () => "en", problems: () => [] });
+    await api.endSession({ terminalId: "lead1" });
+
+    const closed = store.get("run_cascade")!;
+    expect(store.lead("lead1")?.endedAt).not.toBeNull();
+    expect(closed.status).toBe("closed");
+    expect(closed.claims).toEqual([]);
+    expect(closed.members[0]?.state).toBe("failed");
+    expect(closed.tasks[0]?.state).toBe("todo");
+    expect(closed.posts.at(-1)?.text).toContain("Lead session ended; run closed.");
+  });
+
+  it("closes a newly launched member if its lead session ended during launch", async () => {
+    await store.setLead(lead("delegation"));
+    let allowLaunch!: () => void;
+    let startedLaunch!: () => void;
+    const starting = new Promise<void>((resolve) => { startedLaunch = resolve; });
+    const finishLaunch = new Promise<void>((resolve) => { allowLaunch = resolve; });
+    const launch = fake.launch.bind(fake);
+    vi.spyOn(fake, "launch").mockImplementation(async (input) => {
+      startedLaunch();
+      await finishLaunch;
+      return launch(input);
+    });
+    const close = vi.spyOn(fake, "closeTerminal").mockResolvedValue(undefined);
+    const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "" }), locale: () => "en", problems: () => [] });
+
+    const delegation = shim("lead1", "delegate", { tasks: [{ role: "writer", task: "Write" }] });
+    await starting;
+    await api.endSession({ terminalId: "lead1" });
+    allowLaunch();
+
+    expect((await delegation).text).toContain("session ended while the member was starting");
+    expect(close).toHaveBeenCalledWith("term_m1");
+    const run = store.leadRun("lead1", false);
+    expect(run?.status).toBe("closed");
+    expect(run?.members).toEqual([]);
+    expect((await shim("lead1", "delegate", { tasks: [{ role: "writer", task: "Write again" }] })).isError).toBe(true);
+  });
+
+  it("preserves an active run with a legacy endedAt during reconcile", async () => {
+    const endedLead = { ...lead("delegation"), endedAt: new Date(Date.now() - 30_000).toISOString() };
+    await store.setLead(endedLead);
+    const at = new Date(Date.now() - 60_000).toISOString();
+    let run = createRun({ id: "run_stale_lead", leadAgentId: "lead1", workspaceId: "w", mode: "delegation", title: "stale", language: "en", now: at });
+    run = upsertMember(run, { role: "writer", agentId: "term_w", title: "writer", task: "do it" }, at);
+    run = finishMember(run, "term_w", "completed", "all done", at);
+    await store.create(run);
+
+    const sendSpy = vi.spyOn(fake, "send");
+    await reconcile("run_stale_lead");
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(store.get("run_stale_lead")?.status).toBe("active");
+  });
+
+  it("keeps an active run open and requeues notifications when a live lead is merely busy", async () => {
+    await store.setLead(lead("team"));
+    const at = new Date(Date.now() - 60_000).toISOString();
+    let run = createRun({ id: "run_busy_lead", leadAgentId: "lead1", workspaceId: "w", mode: "team", title: "busy", rounds: 1, language: "en", now: at });
+    run = upsertMember(run, { role: "writer", agentId: "term_w", title: "writer", task: "" }, at);
+    run = finishMember(run, "term_w", "completed", "done", at);
+    await store.create(run);
+
+    fake.agents.set("lead1", { terminalId: "lead1", title: null, agent: "claude", state: "working", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
+    await advance("run_busy_lead");
+
+    expect(store.lead("lead1")?.endedAt).toBeNull();
+    expect(store.get("run_busy_lead")?.status).toBe("active");
+    expect(store.get("run_busy_lead")?.notifiedRound).toBe(0);
+    expect(fake.sent).toEqual([]);
   });
 });

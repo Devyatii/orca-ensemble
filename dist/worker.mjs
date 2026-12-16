@@ -998,7 +998,7 @@ function confirmsBrief(conversation, after, quote) {
   });
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/util.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -1854,7 +1854,7 @@ function constantCatch(value) {
   return fn;
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/core.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/core.js
 var _a;
 var _zodDesc = { value: void 0, enumerable: false };
 var _E = "captureStackTrace" in Error ? Error : null;
@@ -1972,7 +1972,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/errors.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -2087,7 +2087,7 @@ function formatError(error2, mapper = (issue2) => issue2.message) {
   return fieldErrors;
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/parse.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -2235,7 +2235,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
   return _safeParseAsync(_Err)(schema, value, _ctx);
 };
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/regexes.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/regexes.js
 var cuid = /^[cC][0-9a-z]{6,}$/;
 var cuid2 = /^[0-9a-z]+$/;
 var ulid = /^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$/;
@@ -2293,7 +2293,7 @@ var boolean = /^(?:true|false)$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/checks.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a3;
   inst._zod ?? (inst._zod = {});
@@ -2613,7 +2613,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/doc.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -2654,14 +2654,14 @@ ${content.join("\n")}
   }
 };
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/versions.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 7
 };
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/schemas.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a3;
   inst ?? (inst = {});
@@ -4073,7 +4073,7 @@ function handleRefineResult(result, payload, input, inst) {
   }
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/memoizer.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -4347,7 +4347,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/locales/en.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/locales/en.js
 var error = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -4472,7 +4472,7 @@ function en_default() {
   };
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/registries.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/registries.js
 var _a2;
 var $ZodRegistry = class {
   constructor() {
@@ -4520,7 +4520,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/api.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -5028,7 +5028,7 @@ function _check(fn, params) {
   return ch;
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/to-json-schema.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key2 of Reflect.ownKeys(source)) {
@@ -5558,7 +5558,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/json-schema-processors.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key2, value) => {
   if (agg[key2] === void 0 || value > agg[key2])
     agg[key2] = value;
@@ -6306,7 +6306,7 @@ function toJSONSchema(input, params) {
   return finalize(ctx, input);
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/classic/errors.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key2, make) {
   Object.defineProperty(proto, key2, {
@@ -6351,7 +6351,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/classic/parse.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/classic/parse.js
 var parse = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -6365,7 +6365,7 @@ var safeDecode = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/classic/schemas.js
+// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -8834,11 +8834,13 @@ var OrcaAdapter = class _OrcaAdapter {
       reason = goneShown(result.terminal);
     } catch (error2) {
       const message = String(error2.message);
-      alive = !/not.found|unknown|no terminal|exited/i.test(message);
       const code = error2.code;
+      alive = code !== "terminal_not_found" && code !== "terminal_gone";
       reason = `terminal show: ${code ? `${code}: ` : ""}${message}`.slice(0, 300);
     }
-    if (!alive) {
+    if (alive) {
+      this.goneReasons.delete(terminalId);
+    } else {
       this.agents.delete(terminalId);
       this.goneReasons.set(terminalId, reason);
     }
@@ -9049,7 +9051,7 @@ ${model ?? ""}`;
           this.senders.delete(home2);
           continue;
         }
-        if (/session|not_found|closed/i.test(code)) this.goneChats.add(handle);
+        if (code === "session_not_found" || code === "session_closed") this.goneChats.add(handle);
         else console.error(`[ensemble] mail to ${handle} failed (${code || "no code"}): ${error2.message}`);
         return false;
       }
@@ -9925,6 +9927,7 @@ async function leadContext(caller) {
   await store.load();
   const lead = store.lead(caller.id);
   if (!lead) throw new Error(`This terminal is not an agent team's lead. Start a team session from the Ensemble panel, or begin the first prompt of a new agent with "@team".`);
+  if (lead.endReason === "user") throw new Error("This team session has ended. Start a new session to run team commands.");
   const { team, source } = await readTeamRef(lead);
   const override = lead.mode;
   const locked = lead.locked;
@@ -10026,6 +10029,7 @@ async function reusableMember(leadId, spec) {
 }
 async function dispatch(ctx, leadId, spec, prompt, lang) {
   const existing = await reusableMember(leadId, spec);
+  if (store.lead(leadId)?.endedAt) throw new Error("This team session has ended.");
   if (existing === "busy") throw new Error(lang === "zh" ? `${spec.name} 正忙于其他工作；请等它完成，或把工作交给别的角色。` : `${spec.name} is busy with other work; wait for it to finish, or give the work to another role.`);
   if (existing) {
     const sent = await sendMember(existing, prompt);
@@ -10057,6 +10061,10 @@ ${P.memberStartPrompt(ctx.team, spec, prompt)}`;
     if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
     notes = [lang === "zh" ? `${spec.name}：Orca 这个版本不能以图形界面打开 ${spec.agent}，改用命令行（终端）。` : `${spec.name}: this Orca cannot open ${spec.agent} as a chat here; started it in a terminal instead.`];
     started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
+  }
+  if (store.lead(leadId)?.endedAt) {
+    await orca().closeTerminal(started.terminalId);
+    throw new Error("The team session ended while the member was starting.");
   }
   if (started.note) notes.push(launchNoteText(spec.agent, started.note, lang));
   const { terminalId } = started;
@@ -10123,15 +10131,20 @@ async function sendMember(id, text2, leadId) {
 }
 async function sendIfIdle(id, text2) {
   if (store.member(id)) return sendMember(id, text2);
-  const workspaceId = store.lead(id)?.workspaceId ?? null;
+  const lead = store.lead(id);
+  if (lead?.endedAt) return false;
+  const workspaceId = lead?.workspaceId ?? null;
   if (!await isIdleAgent(id, workspaceId)) return false;
   return orca().send(id, text2);
 }
 async function sendWhenIdle(id, text2, attempts = 8) {
+  if (store.lead(id)?.endedAt) return false;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     if (await sendIfIdle(id, text2)) return true;
     const member = store.member(id);
-    if (member && !await agentAlive(id, store.lead(member.leadTerminalId)?.workspaceId ?? null)) return false;
+    const workspaceId = member ? store.lead(member.leadTerminalId)?.workspaceId ?? null : store.lead(id)?.workspaceId ?? null;
+    if (!await agentAlive(id, workspaceId)) return false;
+    if (orca().isIdle(id) && !await orca().terminalAlive(id)) return false;
     await sleep(750);
   }
   return false;
@@ -10185,6 +10198,56 @@ async function memberTurnEnded(terminalId, member) {
   const worked = (seenWorking.get(terminalId) ?? 0) >= since;
   return { ended: agent !== "claude" && worked && Date.now() - since > 15e3, text: null };
 }
+function closeRunForEndedLead(run, stamp) {
+  if (run.status !== "active") return run;
+  const note = run.language === "zh" ? "协调器会话已结束。" : "Lead session ended.";
+  let next = run;
+  for (const member of workingMembers(next)) {
+    const report = reports.get(member.agentId);
+    reports.delete(member.agentId);
+    next = finishMember(next, member.agentId, report !== void 0 ? "completed" : "failed", report ?? note, stamp);
+  }
+  if (next.mode === "team") {
+    next = addPost(next, {
+      author: "lead",
+      agentId: next.leadAgentId,
+      kind: "note",
+      text: next.language === "zh" ? "协调器会话已结束，运行已关闭。" : "Lead session ended; run closed.",
+      to: [],
+      files: []
+    }, stamp).run;
+  }
+  return { ...next, status: "closed", claims: [], updatedAt: stamp };
+}
+var endingLeads = /* @__PURE__ */ new Set();
+async function endLead(terminalId, reason = "user") {
+  if (endingLeads.has(terminalId)) return;
+  endingLeads.add(terminalId);
+  try {
+    await store.load();
+    const lead = store.lead(terminalId);
+    const stamp = now();
+    if (lead && (!lead.endedAt || reason === "user")) await store.patchLead(terminalId, { endedAt: stamp, endReason: reason });
+    const active = store.activeRuns().filter((run) => run.leadAgentId === terminalId);
+    for (const run of active) {
+      await reconcile(run.id, false).catch((error2) => console.error(`[ensemble] could not reconcile ${run.id} before closing`, error2));
+      const closed = await store.mutate(run.id, (current) => {
+        if (reason === "gone" && !store.lead(terminalId)?.endedAt) return current;
+        return closeRunForEndedLead(current, stamp);
+      });
+      if (closed.status !== "closed") continue;
+      for (const member of closed.members) {
+        const session = store.member(member.agentId);
+        if (orchestra?.holds(session)) {
+          await orchestra.abandon(session.dispatchId).catch(() => void 0);
+          await store.setMember({ ...session, dispatchId: void 0, orcaTaskId: void 0 });
+        }
+      }
+    }
+  } finally {
+    endingLeads.delete(terminalId);
+  }
+}
 async function closeActive(leadId, lang) {
   const active = store.leadRun(leadId, true);
   if (!active) return null;
@@ -10208,12 +10271,13 @@ function staffableRoles(ctx, run) {
 }
 async function staff(runId) {
   const run = store.get(runId);
-  if (!run || run.mode !== "team" || run.status !== "active" || !run.brief) return;
+  if (!run || run.mode !== "team" || run.status !== "active" || !run.brief || store.lead(run.leadAgentId)?.endedAt) return;
   const roles = unstaffedRoles(run).filter((role) => !staffing.has(`${runId}:${key(role)}`));
   if (!roles.length) return;
   const ctx = await leadContext({ id: run.leadAgentId, workspaceId: run.workspaceId });
   for (const role of roles) {
     const current = store.get(runId);
+    if (current.status !== "active" || store.lead(current.leadAgentId)?.endedAt) break;
     if (current.members.filter((member) => !member.retired).length >= maxMembersOf(ctx.team)) break;
     const spec = roleSpec(ctx, role);
     if (!spec) continue;
@@ -10222,10 +10286,15 @@ async function staff(runId) {
     staffing.add(lock);
     try {
       const started = await dispatch(ctx, run.leadAgentId, spec, promptsFor(current.language).teamKickoffPrompt(current, current.brief, rosterOf(ctx, current, [spec]), spec, headerFor(spec, current.language)), current.language);
-      await store.mutate(runId, (latest) => {
+      const staffed = await store.mutate(runId, (latest) => {
+        if (latest.status !== "active" || store.lead(latest.leadAgentId)?.endedAt) return latest;
         const reopened = roundComplete(latest) && latest.notifiedRound >= latest.round ? { ...latest, round: latest.round + 1, rounds: Math.max(latest.rounds, latest.round + 1) } : latest;
         return addPost(upsertMember(reopened, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now()), { author: "lead", agentId: run.leadAgentId, kind: "note", text: latest.language === "zh" ? `${memberName({ title: started.title, role: spec.name }, true)}为它的待办任务加入了运行。` : `${memberName({ title: started.title, role: spec.name })} joined the run for its open tasks.`, to: [], files: [] }, now()).run;
       });
+      if (staffed.status !== "active" || store.lead(staffed.leadAgentId)?.endedAt) {
+        if (!started.continued) await orca().closeTerminal(started.agentId);
+        continue;
+      }
       if (!started.continued) await attachWorker(ctx, run.leadAgentId, started, spec, current.language);
       staffFailures.delete(lock);
     } catch (error2) {
@@ -10241,9 +10310,13 @@ function advance(runId, depth = 0) {
 }
 async function moveAlong(runId, depth) {
   if (depth > 6) return;
+  const live = store.get(runId);
+  if (!live || live.status !== "active") return;
+  if (store.lead(live.leadAgentId)?.endedAt) return;
   await staff(runId).catch((error2) => console.error(`[ensemble] staffing ${runId} failed`, error2));
   let action = null;
   await store.mutate(runId, (current) => {
+    if (current.status !== "active" || store.lead(current.leadAgentId)?.endedAt) return current;
     const step = nextStep(current);
     if (step.kind === "dispatch") {
       const next = assignTasks(current, step.assignments, now());
@@ -10335,8 +10408,9 @@ async function moveAlong(runId, depth) {
     const run2 = store.get(runId);
     const plans = taken.taskIds.map((id) => taskOf(run2, id)).filter((task) => !!task);
     const sent2 = await sendWhenIdle(run2.leadAgentId, plans.map((task) => promptsFor(run2.language).planWaitingPrompt(run2, task)).join("\n\n---\n\n"), 4).catch(() => false);
-    if (!sent2) await store.mutate(runId, (current) => markPlansNotified(current, taken.taskIds, false, now()));
-    else {
+    if (!sent2) {
+      await store.mutate(runId, (current) => markPlansNotified(current, taken.taskIds, false, now()));
+    } else {
       const seen = /* @__PURE__ */ new Set();
       await store.log(runId, plans.flatMap((task) => seen.has(task.id) ? [] : [{ component: "plans", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: (seen.add(task.id), task.id), note: excerpt(task.plan?.text, 140) }]));
     }
@@ -10387,8 +10461,9 @@ async function moveAlong(runId, depth) {
   }
   const run = store.get(runId);
   const sent = await sendWhenIdle(run.leadAgentId, promptsFor(run.language).leadNoticePrompt(run), 4).catch(() => false);
-  if (!sent) await store.mutate(runId, (current) => current.notifiedRound === taken.round ? { ...current, notifiedRound: taken.previous } : current);
-  else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : `batch ${taken.round}`, note: "" }]);
+  if (!sent) {
+    await store.mutate(runId, (current) => current.notifiedRound === taken.round ? { ...current, notifiedRound: taken.previous } : current);
+  } else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : `batch ${taken.round}`, note: "" }]);
 }
 async function notReached(runId, agentId, dispatchedAt, missed) {
   const run = store.get(runId);
@@ -10438,9 +10513,9 @@ async function turnResult(agentId, text2) {
   if (!await orca().terminalAlive(agentId)) return { gone: true, message: GONE_NOTE };
   return { gone: false, message: await lastMessage(agentId) };
 }
-async function reconcile(runId) {
+async function reconcile(runId, advanceRun = true) {
   const run = store.get(runId);
-  if (!run) return;
+  if (!run || run.status !== "active") return;
   const workspaceId = store.lead(run.leadAgentId)?.workspaceId ?? null;
   if (workingMembers(run).length) await refreshAgents(workspaceId);
   for (const member of workingMembers(run)) {
@@ -10508,7 +10583,7 @@ async function reconcile(runId) {
       await store.mutate(runId, (current) => memberOf(current, member.agentId)?.state === "attention" ? updateMember(current, member.agentId, { state: "working" }, now()) : current);
     }
   }
-  await advance(runId);
+  if (advanceRun) await advance(runId);
 }
 function outcomeOf(dispatch2, mainAgent) {
   return dispatch2 ? Orchestra.settled(dispatch2).outcome : mainAgent?.outcome === "failure" ? "failed" : mainAgent?.outcome === "cancellation" || mainAgent?.outcome === "interruption" ? "canceled" : "completed";
@@ -10519,6 +10594,7 @@ async function onAgentStatus(payload) {
   await store.load();
   if (payload.state === "working") seenWorking.set(terminalId, Date.now());
   const lead = store.lead(terminalId);
+  if (lead?.endedAt && lead.endReason !== "user") await store.patchLead(terminalId, { endedAt: null, endReason: void 0 });
   if (lead && payload.sessionId && lead.agentSessionId !== payload.sessionId) await store.patchLead(terminalId, { agentSessionId: payload.sessionId });
   const run = store.memberRun(terminalId);
   const member = run ? memberOf(run, terminalId) : void 0;
@@ -10557,7 +10633,7 @@ async function onAgentStatus(payload) {
   }
   const planner = store.planner(terminalId);
   if (planner && planner.status === "planning" && payload.state === "done") await finishPlanner(terminalId);
-  if (lead && payload.state === "done") {
+  if (lead && !lead.endedAt && payload.state === "done") {
     for (const delay of [0, 1500, 4e3, 9e3]) {
       if (delay) await sleep(delay);
       if (await trySummarize(terminalId)) break;
@@ -10943,6 +11019,7 @@ function buildTools(lang) {
         run = await store.mutate(run.id, (current) => ({ ...startBatch(current, now()), title: title?.trim() || current.title, reason: reason?.trim() || current.reason }));
       } else {
         const first = tasks[0].task;
+        if (store.lead(agent.id)?.endedAt) return fail(tr("This team session has ended.", "这个团队会话已结束。"));
         run = await store.create(createRun({ id: store.newId(), leadAgentId: agent.id, workspaceId: ctx.workspaceId, mode: "delegation", title: title?.trim() || excerpt(first, 60), reason, language: lang, now: now() }));
       }
       const overlaps = overlappingRoles([...byRole.values()].map((group) => group.spec));
@@ -10957,7 +11034,11 @@ ${part}`).join("\n\n");
           const started = await dispatch(ctx, agent.id, spec, P.delegationTaskPrompt(run, header ? `${header}
 
 ${task}` : task), lang);
-          run = await store.mutate(run.id, (current) => mirrorTask(upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task }, now()), spec.name, started.agentId, started.title, task));
+          run = await store.mutate(run.id, (current) => current.status === "active" && !store.lead(current.leadAgentId)?.endedAt ? mirrorTask(upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task }, now()), spec.name, started.agentId, started.title, task) : current);
+          if (run.status !== "active" || store.lead(run.leadAgentId)?.endedAt) {
+            if (!started.continued) await orca().closeTerminal(started.agentId);
+            break;
+          }
           run = await store.log(run.id, [contextEvent(started.agentId, spec, started.continued)]);
           lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员") : tr("started", "已启动")}`);
           if (started.note) lines.push(`  ${started.note}`);
@@ -11067,6 +11148,7 @@ ${check.errors.map((error2) => `- ${error2}`).join("\n")}`);
       if (blocked) return fail(blocked);
       await lockIfAuto(ctx, agent.id, "team");
       const full = { ...pending.brief, userConfirmation: userConfirmation.trim() };
+      if (store.lead(agent.id)?.endedAt) return fail(tr("This team session has ended.", "这个团队会话已结束。"));
       let run = await store.create(createRun({ id: store.newId(), leadAgentId: agent.id, workspaceId: ctx.workspaceId, mode: "team", title: full.title, reason: pending.reason, rounds: pending.rounds, brief: full, planApproval: pending.planApproval, language: lang, now: now() }));
       await store.setPendingBrief(agent.id, null);
       const plan = tasks.length ? tasks : specs.map((spec) => ({
@@ -11083,7 +11165,11 @@ ${check.errors.map((error2) => `- ${error2}`).join("\n")}`);
         for (const spec of specs) {
           try {
             const started = await dispatch(ctx, agent.id, spec, P.teamKickoffPrompt(run, full, roster, spec, headerFor(spec, lang)), lang);
-            run = await store.mutate(run.id, (current) => upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now()));
+            run = await store.mutate(run.id, (current) => current.status === "active" && !store.lead(current.leadAgentId)?.endedAt ? upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now()) : current);
+            if (run.status !== "active" || store.lead(run.leadAgentId)?.endedAt) {
+              if (!started.continued) await orca().closeTerminal(started.agentId);
+              break;
+            }
             lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员") : tr("started", "已启动")}`);
             if (started.note) lines.push(`  ${started.note}`);
             const attached = started.continued ? null : await attachWorker(ctx, agent.id, started, spec, lang);
@@ -11441,7 +11527,8 @@ ${tr("Claimed paths", "已认领的路径")}: ${run.claims.map((claim2) => `${cl
       if (recipients.some((name2) => key(name2) === "lead")) {
         await advance(run.id).catch((error2) => console.error(`[ensemble] telling the lead of ${run.id}`, error2));
         const told = (store.get(run.id)?.leadInboxSeq ?? 0) >= posted;
-        notes.push(told ? tr("The lead was told.", "已通知协调器。") : tr("The lead gets it as soon as it is free.", "协调器空闲时会收到。"));
+        const ended = !!store.lead(run.leadAgentId)?.endedAt;
+        notes.push(told ? tr("The lead was told.", "已通知协调器。") : ended ? tr("The lead session has ended.", "协调器会话已结束。") : tr("The lead gets it as soon as it is free.", "协调器空闲时会收到。"));
       }
       const targets = run.members.filter((entry) => entry.agentId !== agent.id && !entry.retired && entry.state !== "failed" && (everyone || recipients.some((name2) => key(name2) === key(entry.role) || key(name2) === key(entry.title))));
       for (const name2 of recipients) {
@@ -11695,6 +11782,8 @@ async function handleShim(request, caller = null) {
 ${parsed2.errors.map((error2) => `- ${error2}`).join("\n")}` };
   }
   const lead = store.lead(terminalId);
+  if (lead?.endReason === "user") return { isError: true, text: "This team session has ended. Start a new session to run team commands." };
+  if (lead?.endedAt) await store.patchLead(terminalId, { endedAt: null, endReason: void 0 });
   const member = store.member(terminalId);
   const memberLead = member ? store.lead(member.leadTerminalId) : void 0;
   const lang = lead?.language ?? memberLead?.language ?? "en";
@@ -12175,7 +12264,7 @@ ${prompt}`, focus: false });
       return { ok: true };
     },
     endSession: async ({ terminalId }) => {
-      await store2.patchLead(terminalId, { endedAt: (/* @__PURE__ */ new Date()).toISOString() });
+      await endLead(terminalId);
       return { ok: true };
     },
     nudge: async ({ runId }) => {
@@ -12287,7 +12376,7 @@ var CLIENT_HELP = `${CLIENT_BIN}: run tasks with an Ensemble agent team in Orca,
   ${CLIENT_BIN} confirm <lead>                   Confirm the brief and task plan waiting in team mode (as the panel's Confirm)
   ${CLIENT_BIN} mode <lead> <auto|team|delegation|none>   Switch the session's mode (until auto has chosen)
   ${CLIENT_BIN} report <lead|run> [--open]       The run: brief, tasks, members and their results; --open shows it in Orca
-  ${CLIENT_BIN} end <lead>                       End the session (its agents keep running in Orca)
+  ${CLIENT_BIN} end <lead>                       End the session and close active runs (agent tabs stay open)
 
   Add --json to any command for JSON. <path> is a project or workspace folder Orca knows; <lead> is the id \`start\`
   printed (a prefix is enough).
@@ -12562,7 +12651,7 @@ async function handleClient(request, deps) {
       const found = await lead(words[0]);
       if (typeof found === "string") return fail2(found);
       await api.endSession({ terminalId: found.terminalId });
-      return ok2([`Ended the session ${found.terminalId}. Its agents stay open in Orca.`], { ended: true });
+      return ok2([`Ended the session ${found.terminalId}. Active runs were closed and claims released. Agent tabs stay open in Orca.`], { ended: true });
     }
     default:
       return fail2(`Unknown command "${request.command}".
@@ -12823,7 +12912,7 @@ async function activate(orca2) {
   });
   orca2.events.on("workspace.removed", (payload) => {
     void (async () => {
-      for (const lead of store2.leads()) if (lead.path === payload.path && !lead.endedAt) await store2.patchLead(lead.terminalId, { endedAt: (/* @__PURE__ */ new Date()).toISOString() });
+      for (const lead of store2.leads()) if (lead.path === payload.path && !lead.endedAt) await endLead(lead.terminalId, "gone");
     })();
   });
   const hookDeps = {
@@ -12885,15 +12974,28 @@ async function activate(orca2) {
   } catch {
   }
   const stopSweep = startSweep();
+  const missingLeads = /* @__PURE__ */ new Set();
+  let checkingLiveness = false;
   const liveness = setInterval(() => {
+    if (checkingLiveness) return;
+    checkingLiveness = true;
     void (async () => {
+      for (const id of missingLeads) if (!store2.lead(id) || store2.lead(id)?.endedAt) missingLeads.delete(id);
+      const seenRecently = (id) => Date.now() - (adapter.agents.get(id)?.at ?? 0) < 12e4;
       for (const lead of store2.leads().filter((entry) => !entry.endedAt)) {
-        const seen = adapter.agents.get(lead.terminalId);
-        if (seen && Date.now() - seen.at < 12e4) continue;
-        if (!await adapter.terminalAlive(lead.terminalId)) await store2.patchLead(lead.terminalId, { endedAt: (/* @__PURE__ */ new Date()).toISOString() });
+        if (seenRecently(lead.terminalId) || (await adapter.listAgents(lead.workspaceId ?? void 0)).some((row) => row.terminalId === lead.terminalId || lead.agentSessionId && row.sessionId === lead.agentSessionId) || await adapter.terminalAlive(lead.terminalId) || seenRecently(lead.terminalId)) {
+          missingLeads.delete(lead.terminalId);
+          continue;
+        }
+        if (missingLeads.has(lead.terminalId)) {
+          await endLead(lead.terminalId, "gone");
+          missingLeads.delete(lead.terminalId);
+        } else missingLeads.add(lead.terminalId);
       }
       await store2.prune();
-    })().catch(() => void 0);
+    })().catch(() => void 0).finally(() => {
+      checkingLiveness = false;
+    });
   }, 12e4);
   liveness.unref?.();
   orca2.log(`${PLUGIN_MESSAGE_PREFIX} ready: socket ${socketPath(pluginRoot)}, data ${dataDir(pluginRoot)}, cli ${adapter.cliPath ?? "missing"}`);

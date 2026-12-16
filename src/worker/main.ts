@@ -14,7 +14,7 @@ import { OrcaAdapter, type OrcaWorker } from "./adapter";
 import { createApi } from "./api";
 import { CLIENT_BIN, handleClient } from "./client";
 import { installClientCommand, removeCurrent, writeCurrent } from "./client-install";
-import { handleShim, initCollaboration, lastMessage, noteAgentWorking, onAgentStatus, startSweep } from "./collab";
+import { endLead, handleShim, initCollaboration, lastMessage, noteAgentWorking, onAgentStatus, startSweep } from "./collab";
 import { onAgentLaunch, onAgentPrompt, type HookDeps } from "./hooks";
 import { listenRetrying, listenWhenFree, privateSocketFolder } from "./listen";
 import { adoptEarlierState } from "./migrate";
@@ -109,7 +109,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   });
   orca.events.on("workspace.removed", (payload: { workspaceId: string; path: string }) => {
     void (async () => {
-      for (const lead of store.leads()) if (lead.path === payload.path && !lead.endedAt) await store.patchLead(lead.terminalId, { endedAt: new Date().toISOString() });
+      for (const lead of store.leads()) if (lead.path === payload.path && !lead.endedAt) await endLead(lead.terminalId, "gone");
     })();
   });
 
@@ -184,15 +184,26 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   const stopSweep = startSweep();
 
   // Leads whose terminal is gone end; checked now and then, not on every view.
+  const missingLeads = new Set<string>();
+  let checkingLiveness = false;
   const liveness = setInterval(() => {
+    if (checkingLiveness) return;
+    checkingLiveness = true;
     void (async () => {
+      for (const id of missingLeads) if (!store.lead(id) || store.lead(id)?.endedAt) missingLeads.delete(id);
+      const seenRecently = (id: string) => Date.now() - (adapter.agents.get(id)?.at ?? 0) < 120_000;
       for (const lead of store.leads().filter((entry) => !entry.endedAt)) {
-        const seen = adapter.agents.get(lead.terminalId);
-        if (seen && Date.now() - seen.at < 120_000) continue;
-        if (!(await adapter.terminalAlive(lead.terminalId))) await store.patchLead(lead.terminalId, { endedAt: new Date().toISOString() });
+        if (seenRecently(lead.terminalId) || (await adapter.listAgents(lead.workspaceId ?? undefined)).some((row) => row.terminalId === lead.terminalId || (lead.agentSessionId && row.sessionId === lead.agentSessionId)) || await adapter.terminalAlive(lead.terminalId) || seenRecently(lead.terminalId)) {
+          missingLeads.delete(lead.terminalId);
+          continue;
+        }
+        if (missingLeads.has(lead.terminalId)) {
+          await endLead(lead.terminalId, "gone");
+          missingLeads.delete(lead.terminalId);
+        } else missingLeads.add(lead.terminalId);
       }
       await store.prune();
-    })().catch(() => undefined);
+    })().catch(() => undefined).finally(() => { checkingLiveness = false; });
   }, 120_000);
   liveness.unref?.();
 

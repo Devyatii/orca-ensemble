@@ -174,6 +174,18 @@ describe("a member terminal found gone", () => {
     expect(missing.goneReason("term_c")).toBe("terminal show: terminal_not_found: Terminal not found");
   });
 
+  it.each([
+    ["runtime_unavailable", "The process that last served this profile has exited"],
+    [undefined, "The orca CLI was not found"],
+    ["terminal_handle_stale", "The handle does not belong to this runtime"],
+    ["unknown_command", "Unknown command"],
+  ])("does not infer that an agent is gone from %s", async (code, message) => {
+    const adapter = new OrcaAdapter(worker);
+    vi.spyOn(adapter, "runCli").mockRejectedValue(Object.assign(new Error(message), { code }));
+    expect(await adapter.terminalAlive("term_live")).toBe(true);
+    expect(adapter.goneReason("term_live")).toBeNull();
+  });
+
   it("has no reason while it runs", async () => {
     const live = shown({ orphaned: false, connected: true });
     expect(await live.terminalAlive("term_d")).toBe(true);
