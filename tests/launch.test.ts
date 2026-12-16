@@ -212,6 +212,17 @@ describe("OpenCode's background service before an OpenCode 2 launch", () => {
     expect(count).toBeGreaterThan(1);
   });
 
+  it("waits for the launch's own model, which a service just started can list after its built-in ones (#37)", async () => {
+    const builtIn = { providerID: "opencode", id: "gpt-6.3-astra" };
+    const replies = [answer([builtIn]), answer([builtIn]), answer([builtIn, model])];
+    let count = 0;
+    const warmed = await warmOpenCode({ executable: "opencode2", cwd: "/repo", model: "opencode-go/deepseek-v4.1-flash#high", os: "darwin", pollMs: 1 }, async () => (count++, replies.shift()!));
+    expect(warmed).toEqual({ ready: true });
+    expect(count).toBe(3);
+    const missing = await warmOpenCode({ executable: "opencode2", cwd: null, model: "opencode-go/nope", os: "linux", catalogMs: 30, pollMs: 5 }, async () => answer([builtIn, model]));
+    expect(missing).toEqual({ ready: false, error: "OpenCode doesn't list opencode-go/nope" });
+  });
+
   it("gives up at once when OpenCode can't run, and never throws", async () => {
     let count = 0;
     const warmed = await warmOpenCode({ executable: "opencode2", cwd: "/repo", os: "darwin" }, async () => {
@@ -227,8 +238,8 @@ describe("OpenCode's background service before an OpenCode 2 launch", () => {
   it("is done before Orca launches an OpenCode 2 terminal whose hook sets the model, and for no other launch", async () => {
     const order: string[] = [];
     const adapter = new OrcaAdapter(worker);
-    adapter.prepareLaunch = async (agent, path) => {
-      order.push(`prepare ${agent} ${path}`);
+    adapter.prepareLaunch = async (agent, path, model) => {
+      order.push(`prepare ${agent} ${path} ${model}`);
     };
     vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
       order.push(args.slice(0, 2).join(" "));
@@ -236,7 +247,7 @@ describe("OpenCode's background service before an OpenCode 2 launch", () => {
       return { outcome: { kind: chat ? "structured" : "terminal", handle: chat ? "structured-agent-session-1" : "term_1" } };
     }) as never);
     await adapter.launch({ path: "/repo", agent: "opencode2", model: "opencode-go/deepseek-v4.1-flash", prompt: "[ensemble:L0000AB29]\nthe task", surface: "terminal" });
-    expect(order).toEqual(["prepare opencode2 /repo", "agent launch"]);
+    expect(order).toEqual(["prepare opencode2 /repo opencode-go/deepseek-v4.1-flash", "agent launch"]);
     order.length = 0;
     await adapter.launch({ path: "/repo", agent: "opencode2", model: "m", prompt: "the chat task", surface: "chat" });
     await adapter.launch({ path: "/repo", agent: "claude", model: "haiku", prompt: "[ensemble:L0000AB30]\nthe task", surface: "terminal" });
@@ -246,12 +257,12 @@ describe("OpenCode's background service before an OpenCode 2 launch", () => {
   it("is done before a new workspace's OpenCode 2 lead starts, in the project", async () => {
     const adapter = new OrcaAdapter(worker);
     const prepared: string[] = [];
-    adapter.prepareLaunch = async (agent, path) => {
-      prepared.push(`${agent} ${path}`);
+    adapter.prepareLaunch = async (agent, path, model) => {
+      prepared.push(`${agent} ${path} ${model}`);
     };
     vi.spyOn(adapter, "runCli").mockResolvedValue({ worktree: { id: "w1", path: "/repo/.worktrees/x" }, launch: { outcome: { kind: "terminal", handle: "term_lead" } } } as never);
     await adapter.createWorkspace({ projectPath: "/repo", name: "x", agent: "opencode2", model: "m", prompt: "[ensemble:L0000AB31]\nlead", surface: "terminal" });
-    expect(prepared).toEqual(["opencode2 /repo"]);
+    expect(prepared).toEqual(["opencode2 /repo m"]);
   });
 
   it("tells the lead an OpenCode 2 member may be on OpenCode's own default model, not its configured one", () => {
