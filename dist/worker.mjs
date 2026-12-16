@@ -322,7 +322,6 @@ var TASK_STATES = ["todo", "doing", "done", "dropped"];
 var MAX_NUDGES = 3;
 var MAX_REMINDERS = 2;
 var MAX_DISPATCHES = 6;
-var MAX_TEAM_SIZE = 8;
 var TO_ALL = "all";
 var MAX_ROUNDS = 3;
 var DEFAULT_TEAM_ROUNDS = 2;
@@ -652,7 +651,7 @@ function completeTask(run, agentId, id, result, now2) {
   if (!result.trim()) return { run, error: say(run, "Say what you changed and how you checked it in the result.", "请在 result 里写清改了什么、怎么验证的。") };
   const done = { ...task, state: "done", result: result.trim(), updatedAt: now2 };
   const next = task.files.length ? releaseClaims(run, agentId, task.files) : run;
-  return { run: { ...next, updatedAt: now2, tasks: next.tasks.map((entry) => entry.id === task.id ? done : entry) }, task: done };
+  return { run: { ...updateMember(next, agentId, { dispatches: 0 }, now2), tasks: next.tasks.map((entry) => entry.id === task.id ? done : entry) }, task: done };
 }
 function releaseTask(run, agentId, id, now2) {
   const task = taskOf(run, id);
@@ -7286,6 +7285,11 @@ var MODEL_SUGGESTIONS = {
 };
 var name = string2().trim().min(1);
 var optionalText = string2().trim().optional().transform((value) => value ? value : void 0);
+var DEFAULT_MAX_MEMBERS = 8;
+var MAX_MEMBERS_LIMIT = 16;
+function maxMembersOf(team) {
+  return team.maxMembers ?? DEFAULT_MAX_MEMBERS;
+}
 var RuntimeSchema = object({
   agent: name,
   model: optionalText,
@@ -7336,6 +7340,11 @@ var TeamSchema = object({
   candidates: CandidatesSchema.default([]),
   /** The language of the agents' instructions and replies; the app's when unset. */
   language: _enum(PROMPT_LANGUAGES).optional(),
+  /**
+   * Members a run may have (retired ones don't count) before the plugin stops starting members for roles that get work
+   * later; the roles a brief starts with all start. DEFAULT_MAX_MEMBERS when unset.
+   */
+  maxMembers: number2().int().min(1).max(MAX_MEMBERS_LIMIT).optional(),
   /** The preset the team was made from; a copy, so later edits of the preset don't change it. */
   preset: object({ id: string2(), name: string2() }).optional()
 }).superRefine((team, ctx) => {
@@ -10191,7 +10200,7 @@ var isStaffing = (runId) => [...staffing].some((lock) => lock.startsWith(`${runI
 var staffFailures = /* @__PURE__ */ new Map();
 var staffFailuresOf = (runId) => [...staffFailures].filter(([lock]) => lock.startsWith(`${runId}:`)).map(([, failure2]) => failure2);
 function staffableRoles(ctx, run) {
-  if (run.members.filter((member) => !member.retired).length >= MAX_TEAM_SIZE) return [];
+  if (run.members.filter((member) => !member.retired).length >= maxMembersOf(ctx.team)) return [];
   return unstaffedRoles(run).filter((role) => {
     const spec = roleSpec(ctx, role);
     return spec !== null && spec.name !== HELPER;
@@ -10205,7 +10214,7 @@ async function staff(runId) {
   const ctx = await leadContext({ id: run.leadAgentId, workspaceId: run.workspaceId });
   for (const role of roles) {
     const current = store.get(runId);
-    if (current.members.filter((member) => !member.retired).length >= MAX_TEAM_SIZE) break;
+    if (current.members.filter((member) => !member.retired).length >= maxMembersOf(ctx.team)) break;
     const spec = roleSpec(ctx, role);
     if (!spec) continue;
     const lock = `${runId}:${key(spec.name)}`;

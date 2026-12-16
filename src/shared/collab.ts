@@ -197,10 +197,12 @@ export interface Run {
 export const MAX_NUDGES = 3;
 /** Reminders a member gets about a task it still holds after its turn ended; past that, the lead decides (see stalledTasks). */
 export const MAX_REMINDERS = 2;
-/** Tasks the plugin hands an idle member per round; past that, the lead decides. */
+/**
+ * Tasks the plugin hands an idle member in a row without it finishing one (per round); past that, the lead decides. A
+ * member that finishes a task starts again from none: on a long run whose board never empties the round never ends,
+ * and a cap per round turned into one for the whole run (#35).
+ */
 export const MAX_DISPATCHES = 6;
-/** Members one run may have; staffing roles on demand stops there. */
-export const MAX_TEAM_SIZE = 8;
 /** Addressing every member of the run in a post's `to`. */
 export const TO_ALL = "all";
 export const MAX_ROUNDS = 3;
@@ -658,7 +660,8 @@ export function completeTask(run: Run, agentId: string, id: string, result: stri
   if (!result.trim()) return { run, error: say(run, "Say what you changed and how you checked it in the result.", "请在 result 里写清改了什么、怎么验证的。") };
   const done = { ...task, state: "done" as const, result: result.trim(), updatedAt: now };
   const next = task.files.length ? releaseClaims(run, agentId, task.files) : run;
-  return { run: { ...next, updatedAt: now, tasks: next.tasks.map((entry) => (entry.id === task.id ? done : entry)) }, task: done };
+  // A finished task restarts the member's dispatch budget: the cap is for a member that takes tasks and finishes none.
+  return { run: { ...updateMember(next, agentId, { dispatches: 0 }, now), tasks: next.tasks.map((entry) => (entry.id === task.id ? done : entry)) }, task: done };
 }
 
 /** The owner puts a task back on the board. */
@@ -737,7 +740,8 @@ export interface Assignment {
 
 /**
  * Which ready, unowned tasks go to which idle members: a task for a role goes to an idle member of that role, a task
- * for anyone to any idle member; one task per member at a time, and at most MAX_DISPATCHES per member per round.
+ * for anyone to any idle member; one task per member at a time, and at most MAX_DISPATCHES in a row to a member that
+ * finishes none of them (per round).
  */
 export function dispatchPlan(run: Run): Assignment[] {
   if (run.status !== "active" || run.mode !== "team") return [];

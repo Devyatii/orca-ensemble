@@ -145,7 +145,7 @@ orca plugin dev load .        # asks you to approve its access once
 }
 ```
 
-Roles own stable areas; candidates are a pool the lead assigns work to by their notes (and treats "do not give it" as a hard rule). Either may be empty, not both. `model` and `effort` are optional (the CLI's defaults). `language` is `zh`, `en`, or left out to follow Orca.
+Roles own stable areas; candidates are a pool the lead assigns work to by their notes (and treats "do not give it" as a hard rule). Either may be empty, not both. `model` and `effort` are optional (the CLI's defaults). `language` is `zh`, `en`, or left out to follow Orca. `maxMembers` (optional, 1–16, default 8) is how many members a run may have: past it, a role that gets work later gets no member of its own, and a retired member (`agent-team role` with `remove`) frees its place.
 
 ### Development
 
@@ -276,7 +276,7 @@ orca plugin dev load .        # 第一次需要批准权限
 
 ### 团队文件
 
-格式见上方英文部分的 [Team file](#team-file)。固定角色负责项目中稳定的区域；候选成员是一个模型池，协调器按描述分工（"不要交给它"的工作一律不给）。两者可以只有其一，但不能都为空。`model` 和 `effort` 可省略（用该 CLI 的默认值）；`language` 填 `zh`、`en`，或省略以跟随 Orca。
+格式见上方英文部分的 [Team file](#team-file)。固定角色负责项目中稳定的区域；候选成员是一个模型池，协调器按描述分工（"不要交给它"的工作一律不给）。两者可以只有其一，但不能都为空。`model` 和 `effort` 可省略（用该 CLI 的默认值）；`language` 填 `zh`、`en`，或省略以跟随 Orca。`maxMembers`（可选，1–16，默认 8）是一次运行最多有多少成员：到了上限，后来才有任务的角色不再启动新成员；退役的成员（`agent-team role` 加 `remove`）会让出名额。
 
 ### 开发
 

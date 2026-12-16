@@ -2,7 +2,7 @@
 // undo history, inline problems, and actions to save the team as a preset or start a session with it.
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { MODE_SPECS, TEAM_MODES, type TeamMode } from "../../shared/modes";
-import { blankTeam, candidateHandle, runtimeLabel } from "../../shared/team";
+import { blankTeam, candidateHandle, DEFAULT_MAX_MEMBERS, MAX_MEMBERS_LIMIT, runtimeLabel } from "../../shared/team";
 import { t } from "../i18n";
 import { AgentAvatar, Button, Icon, Segmented } from "../kit";
 import { call } from "../orca";
@@ -32,7 +32,7 @@ type SectionId = (typeof SECTIONS)[number]["id"];
 /** The section a field is shown in. */
 function sectionOf(field: string): SectionId {
   const head = field.split(".")[0];
-  if (head === "mode" || head === "language") return "collab";
+  if (head === "mode" || head === "language" || head === "maxMembers") return "collab";
   if (head === "lead" || head === "roles" || head === "candidates") return head;
   return "overview";
 }
@@ -180,6 +180,33 @@ function Section({ id, icon, tone, title, hint, count, actions, children }: { id
       </div>
       {children}
     </section>
+  );
+}
+
+/** How many members a run may have at once: empty for the plugin's default. */
+function TeamSizeField({ value, onChange }: { value: number | undefined; onChange(value: number | undefined): void }) {
+  const issues = useIssues("maxMembers");
+  return (
+    <>
+      <div className="te-lang" data-field="maxMembers">
+        <div className="grow">
+          <div className="te-label-strong"><Icon name="users" size={14} />{t("editor.section.maxMembers")}</div>
+          <div className="te-hint">{t("editor.section.maxMembersHint", { default: DEFAULT_MAX_MEMBERS, max: MAX_MEMBERS_LIMIT })}</div>
+        </div>
+        <input
+          className={`te-input te-size${hasError(issues) ? " invalid" : ""}`}
+          type="number"
+          min={1}
+          max={MAX_MEMBERS_LIMIT}
+          step={1}
+          value={value ?? ""}
+          placeholder={String(DEFAULT_MAX_MEMBERS)}
+          aria-label={t("editor.section.maxMembers")}
+          onChange={(event) => onChange(event.target.value.trim() === "" ? undefined : Number(event.target.value))}
+        />
+      </div>
+      <FieldIssues field="maxMembers" />
+    </>
   );
 }
 
@@ -569,6 +596,7 @@ export function Editor({ session, variant = "file", onBack }: { session: DocSess
                   </div>
                   <Segmented<LanguageChoice> value={language} options={languageOptions()} onChange={(value) => apply((draft) => ({ ...draft, language: value === "auto" ? undefined : value }))} />
                 </div>
+                <TeamSizeField value={team.maxMembers} onChange={(maxMembers) => apply((draft) => ({ ...draft, maxMembers }), "maxMembers")} />
               </Section>
 
               <Section id="lead" icon="crown" tone="var(--c-plans)" title={t("editor.section.lead")} hint={t("editor.section.leadHint")}>
