@@ -60,8 +60,8 @@ function fakeOrcaDocument(applyEditImpl?: (edit: { baseVersion: number; content:
   return {
     orcaStub,
     edits,
-    emitReadOnly() {
-      for (const handler of changeHandlers) handler({ version: 2, readOnly: true, content: { kind: "text", text: baseText } });
+    emitReadOnly(readOnly = true) {
+      for (const handler of changeHandlers) handler({ version: 1, readOnly, content: { kind: "text", text: baseText } });
     },
     async emitFlush() {
       await Promise.all([...flushHandlers].map((handler) => handler()));
@@ -118,9 +118,16 @@ describe("team editor document session", () => {
     const fake = fakeOrcaDocument();
     (globalThis as { window: unknown }).window = { orca: fake.orcaStub };
     const session = await openDocument();
+    const replace = vi.fn();
+    session.onReplace(replace);
     session.change(draft("pending"));
     fake.emitReadOnly();
+    expect(session.readOnly).toBe(true);
+    expect(replace).toHaveBeenCalledWith(draft("initial"));
     await fake.emitFlush();
+    fake.emitReadOnly(false);
+    expect(session.readOnly).toBe(false);
+    await session.flush();
     expect(fake.edits).toHaveLength(0);
     session.dispose?.();
   });

@@ -37,9 +37,15 @@ async function fallbackSession(doc: NonNullable<ReturnType<typeof orca>["documen
   const emit = (next: Draft) => replaced.forEach((handler) => handler(next));
 
   const didChange = doc.onDidChange((next) => {
-    if (disposed || next.version === latest.version) return;
+    if (disposed || (next.version === latest.version && next.readOnly === latest.readOnly)) return;
     latest = next;
-    if (dirty || inFlight) return;
+    if (next.readOnly) {
+      dirty = false;
+      if (timer) clearTimeout(timer);
+      timer = null;
+    } else if (dirty || inFlight) {
+      return;
+    }
     baseVersion = next.version;
     value = decodeTeam(next.content as Content);
     emit(value);
