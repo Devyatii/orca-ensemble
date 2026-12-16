@@ -1,6 +1,6 @@
 // Checks a draft with the team schema and maps each problem to the field it belongs to, plus a few warnings that don't
 // make a team invalid but usually mean it won't work as meant.
-import { TeamSchema, type Team } from "../../shared/team";
+import { MAX_MEMBERS_LIMIT, TeamSchema, type Team } from "../../shared/team";
 import { t } from "../i18n";
 import type { TeamDraft } from "./draft";
 
@@ -23,6 +23,7 @@ const quoted = (message: string) => /"([^"]*)"/.exec(message)?.[1] ?? "";
 
 function errorMessage(path: (string | number | symbol)[], code: string, message: string): string {
   const last = path[path.length - 1];
+  if (last === "maxMembers") return t("editor.v.maxMembers", { max: MAX_MEMBERS_LIMIT });
   if (code === "too_small") {
     if (last === "agent") return t("editor.v.agent");
     if (last === "name") return t("editor.v.roleName");

@@ -459,6 +459,18 @@ describe("team mode through agent-team", () => {
     expect((await shim(writer, "task", { action: "show" })).isError).toBe(true);
     expect((await shim("lead1", "board", { task: "T9" })).text).toContain("There is no task T9. Tasks: T1, T2.");
   });
+
+  it("starts members for roles given work later only up to the team's maxMembers (#35)", async () => {
+    await store.setLead({ ...lead("team"), team: { ...team("team"), maxMembers: 1 } });
+    await shim("lead1", "brief", { brief: { title: "Todo", goal: "A todo list", requirements: ["three items"], acceptance: ["three lines"] }, tasks: [{ title: "Write the list", role: "writer" }] });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    expect((await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel" })).isError).toBe(false);
+    expect(fake.launched).toHaveLength(1);
+    // Work for a role with no member: the team is full, so no checker is started (the default of 8 would start one).
+    await shim("lead1", "tasks", { add: [{ title: "Write the checks", role: "checker" }] });
+    expect(fake.launched).toHaveLength(1);
+    expect(store.leadRun("lead1", true)!.members.map((member) => member.role)).toEqual(["writer"]);
+  });
 });
 
 describe("Orca status", () => {
