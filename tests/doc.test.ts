@@ -23,6 +23,11 @@ function fakeOrcaDocument(applyEditImpl?: (edit: { baseVersion: number; content:
   const flushHandlers = new Set<() => unknown>();
   const changeHandlers = new Set<(doc: { version: number; readOnly: boolean; content: { kind: "text"; text: string } }) => void>();
   const edits: { baseVersion: number; text: string }[] = [];
+  let current = { version: 1, readOnly: false, content: { kind: "text" as const, text: baseText } };
+  const emitChange = (next: typeof current) => {
+    current = next;
+    for (const handler of changeHandlers) handler(current);
+  };
   let flushDisposed = 0;
   let changeDisposed = 0;
   const orcaStub = {
@@ -40,7 +45,7 @@ function fakeOrcaDocument(applyEditImpl?: (edit: { baseVersion: number; content:
     },
     document: {
       async get() {
-        return { version: 1, readOnly: false, content: { kind: "text" as const, text: baseText } };
+        return current;
       },
       onDidChange(handler: (doc: { version: number; readOnly: boolean; content: { kind: "text"; text: string } }) => void) {
         changeHandlers.add(handler);
@@ -53,6 +58,8 @@ function fakeOrcaDocument(applyEditImpl?: (edit: { baseVersion: number; content:
       async applyEdit(edit: { baseVersion: number; content: { kind: "text"; text: string } }) {
         edits.push({ baseVersion: edit.baseVersion, text: edit.content.text });
         if (applyEditImpl) await applyEditImpl(edit);
+        if (edit.baseVersion !== current.version) throw { code: "conflict" };
+        emitChange({ ...current, version: current.version + 1, content: edit.content });
         return null;
       },
     },
@@ -61,7 +68,7 @@ function fakeOrcaDocument(applyEditImpl?: (edit: { baseVersion: number; content:
     orcaStub,
     edits,
     emitReadOnly(readOnly = true) {
-      for (const handler of changeHandlers) handler({ version: 1, readOnly, content: { kind: "text", text: baseText } });
+      emitChange({ ...current, readOnly });
     },
     async emitFlush() {
       await Promise.all([...flushHandlers].map((handler) => handler()));
@@ -103,13 +110,17 @@ describe("team editor document session", () => {
     releaseFirst();
     await pending;
     expect(flushed).toBe(true);
-    expect(fake.edits).toHaveLength(2);
+    expect(fake.edits.map((edit) => edit.baseVersion)).toEqual([1, 2]);
+    expect(session.value).toEqual(draft("second"));
+    const saved = await fake.orcaStub.document.get();
+    expect(saved.version).toBe(3);
+    expect(JSON.parse(saved.content.text).name).toBe("second");
     expect(JSON.parse(fake.edits[1]!.text).name).toBe("second");
 
     // Native Orca editor.flush writes an immediate edit right before save.
     session.change(draft("native-saved"));
     await fake.emitFlush();
-    expect(fake.edits).toHaveLength(3);
+    expect(fake.edits.map((edit) => edit.baseVersion)).toEqual([1, 2, 3]);
     expect(JSON.parse(fake.edits[2]!.text).name).toBe("native-saved");
     session.dispose?.();
   });

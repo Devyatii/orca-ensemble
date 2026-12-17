@@ -60,8 +60,9 @@ async function fallbackSession(doc: NonNullable<ReturnType<typeof orca>["documen
     const attempt = doc
       .applyEdit({ baseVersion, content: encodeTeam(sent) })
       .then(() => {
-        if (!disposed && !dirty && latest.version !== baseVersion) {
-          baseVersion = latest.version;
+        if (disposed || latest.version === baseVersion) return;
+        baseVersion = latest.version;
+        if (!dirty) {
           value = decodeTeam(latest.content as Content);
           emit(value);
         }
