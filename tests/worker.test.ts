@@ -1061,7 +1061,7 @@ describe("OpenCode 2 launch hook", () => {
       agent: "opencode", workspaceId: "p::/repo", terminalId: "t_oc", command: `opencode --standalone --prompt ${shellQuote("[ensemble:L0000AC05]\nthe task")}`, env: {},
     });
     expect(seedOpenCodeSession).toHaveBeenCalledWith(expect.objectContaining({ executable: "opencode", model: undefined }));
-    expect(event.command).toContain("'--session' 'ses_default'");
+    expect(shellWords(event.command)).toEqual(["opencode", "--session", "ses_default", "--prompt", "the task"]);
   });
 
   it("continues launch and reports unapplied settings when OpenCode 2 session seeding fails or times out", async () => {

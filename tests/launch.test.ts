@@ -464,6 +464,14 @@ describe("OpenCode's background service before an OpenCode 2 launch", () => {
     expect(missing).toEqual({ ready: false, error: "OpenCode doesn't list opencode-go/nope" });
   });
 
+  it.each(["1.4.0", "opencode v2.6.1"])("checks the version before warming opencode (%s)", async (version) => {
+    const run = vi.fn(async (_file: string, args: string[]) =>
+      args[0] === "--version" ? { stdout: version } : answer([model]),
+    );
+    expect(await warmOpenCode({ executable: "opencode", cwd: "/repo", os: "darwin" }, run)).toEqual({ ready: true });
+    expect(run.mock.calls.map(([, args]) => args[0])).toEqual(version.startsWith("1.") ? ["--version"] : ["--version", "api"]);
+  });
+
   it("gives up at once when OpenCode can't run, and never throws", async () => {
     let count = 0;
     const warmed = await warmOpenCode({ executable: "opencode2", cwd: "/repo", os: "darwin" }, async () => {
@@ -476,7 +484,7 @@ describe("OpenCode's background service before an OpenCode 2 launch", () => {
     expect(await warmOpenCode({ executable: "opencode2", cwd: "C:\\repo", os: "win32", env: { PATH: "C:\\nowhere" } }, async () => answer([model]))).toEqual({ ready: false, error: "no opencode2.exe to run on PATH" });
   });
 
-  it("is done before Orca launches an OpenCode 2 terminal whose hook sets the model, and for no other launch", async () => {
+  it.each(["opencode", "opencode2"])("prepares marked %s terminal launches before Orca starts them", async (agent) => {
     const order: string[] = [];
     const adapter = new OrcaAdapter(worker);
     adapter.prepareLaunch = async (agent, path, model) => {
@@ -487,8 +495,8 @@ describe("OpenCode's background service before an OpenCode 2 launch", () => {
       const chat = args.includes("chat");
       return { outcome: { kind: chat ? "structured" : "terminal", handle: chat ? "structured-agent-session-1" : "term_1" } };
     }) as never);
-    await adapter.launch({ path: "/repo", agent: "opencode2", model: "opencode-go/deepseek-v4.1-flash", prompt: "[ensemble:L0000AB29]\nthe task", surface: "terminal" });
-    expect(order).toEqual(["prepare opencode2 /repo opencode-go/deepseek-v4.1-flash", "agent launch", "terminal wait"]);
+    await adapter.launch({ path: "/repo", agent, model: "opencode-go/deepseek-v4.1-flash", prompt: "[ensemble:L0000AB29]\nthe task", surface: "terminal" });
+    expect(order).toEqual([`prepare ${agent} /repo opencode-go/deepseek-v4.1-flash`, "agent launch", "terminal wait"]);
     order.length = 0;
     await adapter.launch({ path: "/repo", agent: "opencode2", model: "m", prompt: "the chat task", surface: "chat" });
     await adapter.launch({ path: "/repo", agent: "claude", model: "haiku", prompt: "[ensemble:L0000AB30]\nthe task", surface: "terminal" });

@@ -206,6 +206,10 @@ export async function warmOpenCode(
     return wanted ? rows.some((row) => { const { providerID, id } = (row ?? {}) as { providerID?: string; id?: string }; return `${providerID}/${id}` === wanted; }) : rows.length > 0;
   };
   try {
+    if (input.executable === "opencode") {
+      const version = await run(program, ["--version"], { cwd: input.cwd ?? undefined, env, windowsHide: true, timeout: OPENCODE_HOOK_BUDGET_MS });
+      if (!isOpenCode2(version.stdout)) return { ready: true };
+    }
     // The first call starts the service when it isn't running.
     let ready = await listed(input.startMs ?? OPENCODE_WARM_START_MS);
     const until = Date.now() + (input.catalogMs ?? OPENCODE_WARM_CATALOG_MS);
@@ -273,6 +277,10 @@ export function windowsProgram(command: string, env: Record<string, string | und
   return null;
 }
 
+function isOpenCode2(version: string): boolean {
+  return /^(opencode v)?2[.]/m.test(version.trim());
+}
+
 async function defaultSeedOpenCodeSession(input: { executable: string; cwd: string | null; env: Record<string, string>; prompt: string; model?: string; effort?: string; openCodeAgent?: string; timeoutMs?: number }): Promise<{ sessionId: string | null; submitted?: boolean; note?: LaunchNote; error?: string }> {
   const deadline = Date.now() + Math.max(200, input.timeoutMs ?? OPENCODE_HOOK_BUDGET_MS);
   const remaining = () => Math.max(100, deadline - Date.now() - 75);
@@ -288,7 +296,7 @@ async function defaultSeedOpenCodeSession(input: { executable: string; cwd: stri
   try {
     if (posix.basename(input.executable) !== "opencode2") {
       const version = await execFileAsync(program, ["--version"], { ...baseOptions, timeout: remaining() });
-      if (!/^(opencode v)?2[.]/m.test(version.stdout.trim())) return { sessionId: null };
+      if (!isOpenCode2(version.stdout)) return { sessionId: null };
     }
     const [requested, rawVariant] = input.model?.split("#", 2) ?? [];
     const getRows = async <T>(path: string): Promise<T[]> => {
@@ -430,7 +438,7 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   let selectedEffort: string | undefined;
   let openCodeAgent: string | undefined;
   let registerLaunch: (() => Promise<void>) | undefined;
-  let submittedOpenCodePrompt = false;
+  let seededOpenCodeSession = false;
   if (marker) {
     const launchId = marker[1]!;
     const launch = deps.store.pendingLaunch(launchId);
@@ -489,18 +497,15 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     at += 2;
   }
   if (!openCodeAgent) await registerLaunch?.();
-  let profileApplied = false;
   // On Windows too: there Orca's `--standalone` server can still have an empty model list when `--prompt` submits, and
   // OpenCode falls back to a catalog default the account can't use (#27).
   if ((event.agent === "opencode2" || event.agent === "opencode") && (marker || systemPrompt) && /^opencode2?$/.test(posix.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
     const seed = deps.seedOpenCodeSession ?? defaultSeedOpenCodeSession;
     const seeded = await seedWithBudget(seed, { executable: words[0]!, cwd: workspaceParts(event.workspaceId).path, env, prompt, model: selectedModel, effort: selectedEffort, ...(openCodeAgent ? { openCodeAgent } : {}) });
     if (seeded.sessionId) {
-      profileApplied = true;
+      seededOpenCodeSession = true;
       // An attached OpenCode 2 session treats --prompt as a draft. Keep it only if the API did not queue the turn.
       if (seeded.submitted) {
-        // The API queued the turn on the background server. Attach the TUI to that same server.
-        submittedOpenCodePrompt = true;
         const rewrittenPromptIndex = promptIndex + cliArgs.length;
         next.splice(promptFlag ? rewrittenPromptIndex - 1 : rewrittenPromptIndex, promptFlag ? 2 : 1);
       }
@@ -514,7 +519,7 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     }
   }
   if (openCodeAgent) {
-    if (!profileApplied) {
+    if (!seededOpenCodeSession) {
       deps.orca.log(`${PLUGIN_MESSAGE_PREFIX} Could not start OpenCode agent profile "${openCodeAgent}" in this workspace.`);
       next.splice(promptFlag ? promptIndex + cliArgs.length - 1 : promptIndex + cliArgs.length, promptFlag ? 2 : 1);
     } else {
@@ -532,7 +537,8 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     }
     next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
   }
-  if (submittedOpenCodePrompt || (openCodeAgent && profileApplied)) next = next.filter((token) => token.value !== "--standalone");
+  // Attach to the server that owns the session even when its first prompt is still a draft.
+  if (seededOpenCodeSession) next = next.filter((token) => token.value !== "--standalone");
   if (marker) {
     deps.store.takeLaunch(marker[1]!);
     markHookHandled(marker[1]!);

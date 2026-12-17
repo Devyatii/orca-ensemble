@@ -653,7 +653,7 @@ export class OrcaAdapter {
    * share one wait. Replaced in tests.
    */
   prepareLaunch = async (agent: string, path: string, model?: string): Promise<void> => {
-    if (agent !== "opencode2") return;
+    if (agent !== "opencode2" && agent !== "opencode") return;
     const key = `${agent}\n${path}\n${model ?? ""}`;
     let warming = this.warming.get(key);
     if (!warming) {
@@ -687,7 +687,7 @@ export class OrcaAdapter {
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     const focusAfterLaunch = input.focus && deferOpenCodeFocus(input.agent, surface);
     if (input.focus && !focusAfterLaunch) args.push("--focus");
-    if (hookModel) await this.prepareLaunch(input.agent, input.path, input.model);
+    if (launchId && surface === "terminal" && (input.agent === "opencode2" || input.agent === "opencode")) await this.prepareLaunch(input.agent, input.path, input.model);
     if (launchId) setLaunchAttempt(launchId, { model: input.model, effort: input.effort });
     let result: { outcome: { kind: string; handle?: string }; agentTerminalHandle?: string };
     try {
@@ -769,7 +769,7 @@ export class OrcaAdapter {
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     if (input.baseBranch) args.push("--base-branch", input.baseBranch);
-    if (hookModel) await this.prepareLaunch(input.agent, input.projectPath, input.model);
+    if (launchId && surface === "terminal" && (input.agent === "opencode2" || input.agent === "opencode")) await this.prepareLaunch(input.agent, input.projectPath, input.model);
     if (launchId) setLaunchAttempt(launchId, { model: input.model, effort: input.effort });
     let result: { worktree: { id: string; path: string }; launch?: { outcome?: { kind?: string; handle?: string } }; agentTerminalHandle?: string };
     try {

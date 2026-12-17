@@ -8227,6 +8227,10 @@ async function warmOpenCode(input, run = (file, args, options) => execFileAsync(
     }) : rows.length > 0;
   };
   try {
+    if (input.executable === "opencode") {
+      const version2 = await run(program, ["--version"], { cwd: input.cwd ?? void 0, env, windowsHide: true, timeout: OPENCODE_HOOK_BUDGET_MS });
+      if (!isOpenCode2(version2.stdout)) return { ready: true };
+    }
     let ready = await listed(input.startMs ?? OPENCODE_WARM_START_MS);
     const until = Date.now() + (input.catalogMs ?? OPENCODE_WARM_CATALOG_MS);
     while (!ready && Date.now() < until) {
@@ -8279,6 +8283,9 @@ function windowsProgram(command, env, fs = { exists: existsSync2, read: (path) =
   }
   return null;
 }
+function isOpenCode2(version2) {
+  return /^(opencode v)?2[.]/m.test(version2.trim());
+}
 async function defaultSeedOpenCodeSession(input) {
   const deadline = Date.now() + Math.max(200, input.timeoutMs ?? OPENCODE_HOOK_BUDGET_MS);
   const remaining = () => Math.max(100, deadline - Date.now() - 75);
@@ -8294,7 +8301,7 @@ async function defaultSeedOpenCodeSession(input) {
   try {
     if (posix2.basename(input.executable) !== "opencode2") {
       const version2 = await execFileAsync(program, ["--version"], { ...baseOptions, timeout: remaining() });
-      if (!/^(opencode v)?2[.]/m.test(version2.stdout.trim())) return { sessionId: null };
+      if (!isOpenCode2(version2.stdout)) return { sessionId: null };
     }
     const [requested, rawVariant] = input.model?.split("#", 2) ?? [];
     const getRows = async (path) => {
@@ -8419,7 +8426,7 @@ async function onAgentLaunch(deps, event) {
   let selectedEffort;
   let openCodeAgent;
   let registerLaunch;
-  let submittedOpenCodePrompt = false;
+  let seededOpenCodeSession = false;
   if (marker) {
     const launchId = marker[1];
     const launch = deps.store.pendingLaunch(launchId);
@@ -8474,14 +8481,12 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
     at += 2;
   }
   if (!openCodeAgent) await registerLaunch?.();
-  let profileApplied = false;
   if ((event.agent === "opencode2" || event.agent === "opencode") && (marker || systemPrompt) && /^opencode2?$/.test(posix2.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
     const seed = deps.seedOpenCodeSession ?? defaultSeedOpenCodeSession;
     const seeded = await seedWithBudget(seed, { executable: words[0], cwd: workspaceParts(event.workspaceId).path, env, prompt, model: selectedModel, effort: selectedEffort, ...openCodeAgent ? { openCodeAgent } : {} });
     if (seeded.sessionId) {
-      profileApplied = true;
+      seededOpenCodeSession = true;
       if (seeded.submitted) {
-        submittedOpenCodePrompt = true;
         const rewrittenPromptIndex = promptIndex + cliArgs.length;
         next.splice(promptFlag ? rewrittenPromptIndex - 1 : rewrittenPromptIndex, promptFlag ? 2 : 1);
       }
@@ -8495,7 +8500,7 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
     }
   }
   if (openCodeAgent) {
-    if (!profileApplied) {
+    if (!seededOpenCodeSession) {
       deps.orca.log(`${PLUGIN_MESSAGE_PREFIX} Could not start OpenCode agent profile "${openCodeAgent}" in this workspace.`);
       next.splice(promptFlag ? promptIndex + cliArgs.length - 1 : promptIndex + cliArgs.length, promptFlag ? 2 : 1);
     } else {
@@ -8510,7 +8515,7 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
     }
     next = withFullAccess(event.agent, next, at, { text: (token) => token.value, make: (value) => ({ value }) }).words;
   }
-  if (submittedOpenCodePrompt || openCodeAgent && profileApplied) next = next.filter((token) => token.value !== "--standalone");
+  if (seededOpenCodeSession) next = next.filter((token) => token.value !== "--standalone");
   if (marker) {
     deps.store.takeLaunch(marker[1]);
     markHookHandled(marker[1]);
@@ -9028,7 +9033,7 @@ var OrcaAdapter = class _OrcaAdapter {
    * share one wait. Replaced in tests.
    */
   prepareLaunch = async (agent, path, model) => {
-    if (agent !== "opencode2") return;
+    if (agent !== "opencode2" && agent !== "opencode") return;
     const key2 = `${agent}
 ${path}
 ${model ?? ""}`;
@@ -9062,7 +9067,7 @@ ${model ?? ""}`;
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     const focusAfterLaunch = input.focus && deferOpenCodeFocus(input.agent, surface);
     if (input.focus && !focusAfterLaunch) args.push("--focus");
-    if (hookModel) await this.prepareLaunch(input.agent, input.path, input.model);
+    if (launchId && surface === "terminal" && (input.agent === "opencode2" || input.agent === "opencode")) await this.prepareLaunch(input.agent, input.path, input.model);
     if (launchId) setLaunchAttempt(launchId, { model: input.model, effort: input.effort });
     let result;
     try {
@@ -9136,7 +9141,7 @@ ${model ?? ""}`;
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     if (input.baseBranch) args.push("--base-branch", input.baseBranch);
-    if (hookModel) await this.prepareLaunch(input.agent, input.projectPath, input.model);
+    if (launchId && surface === "terminal" && (input.agent === "opencode2" || input.agent === "opencode")) await this.prepareLaunch(input.agent, input.projectPath, input.model);
     if (launchId) setLaunchAttempt(launchId, { model: input.model, effort: input.effort });
     let result;
     try {
