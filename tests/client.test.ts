@@ -218,30 +218,83 @@ describe("talking to a session", () => {
 
 describe("the command installed in ~/.local/bin", () => {
   it("runs the orca-ensemble of the plugin Orca runs now, with its socket and Node", async () => {
-    const { mkdtempSync, writeFileSync, mkdirSync, rmSync, statSync } = await import("node:fs");
+    const { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync, statSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
     const { execFileSync } = await import("node:child_process");
-    const { installClientCommand, writeCurrent, removeCurrent, currentFile } = await import("../src/worker/client-install");
+    const { installClientCommand, installAgentTeamCommand, writeCurrent, removeCurrent, currentFile } = await import("../src/worker/client-install");
     const home = mkdtempSync(join(tmpdir(), "ens-home-"));
     try {
       const installed = installClientCommand(home);
       expect(statSync(installed).mode & 0o777).toBe(0o755);
-      // No plugin running: a clear error.
+      // The chat's command: a stable path that follows the running plugin, not its version's folder.
+      const team = installAgentTeamCommand(home)!;
+      expect(team).toBe(join(home, ".local", "bin", "agent-team"));
+      expect(statSync(team).mode & 0o777).toBe(0o755);
+      // No plugin running: a clear error from both.
       expect(() => execFileSync("/bin/sh", [installed, "sessions"], { env: { HOME: home, PATH: "/usr/bin:/bin" }, stdio: "pipe" })).toThrow();
-      // A plugin folder whose orca-ensemble prints what it got.
+      expect(() => execFileSync("/bin/sh", [team, "status"], { env: { HOME: home, PATH: "/usr/bin:/bin" }, stdio: "pipe" })).toThrow();
+      // A plugin folder whose commands print what they got.
       const root = join(home, "plugin dir");
       mkdirSync(join(root, "bin"), { recursive: true });
       writeFileSync(join(root, "bin", "orca-ensemble"), '#!/bin/sh\necho "$ORCA_ENSEMBLE_SOCKET|$AGENT_TEAM_NODE|$*"\n', { mode: 0o755 });
+      writeFileSync(join(root, "bin", "agent-team"), '#!/bin/sh\necho "$AGENT_TEAM_SOCKET|$AGENT_TEAM_NODE|$*"\n', { mode: 0o755 });
       writeCurrent(home, { socket: "/tmp/x.sock", pluginRoot: root, node: "/Apps/Orca", pid: 4242 });
       expect(statSync(currentFile(home)).mode & 0o777).toBe(0o600);
+      expect((JSON.parse(readFileSync(currentFile(home), "utf8")) as { team?: string }).team).toBe(join(root, "bin", "agent-team"));
       const out = execFileSync("/bin/sh", [installed, "start", "/code/app", "Add dark mode"], { env: { HOME: home, PATH: "/usr/bin:/bin" } }).toString();
       expect(out.trim()).toBe("/tmp/x.sock|/Apps/Orca|start /code/app Add dark mode");
+      const chat = execFileSync("/bin/sh", [team, "status", "{}"], { env: { HOME: home, PATH: "/usr/bin:/bin" } }).toString();
+      expect(chat.trim()).toBe("/tmp/x.sock|/Apps/Orca|status {}");
       // Only the process that wrote it removes it.
       removeCurrent(home, 1);
       expect(statSync(currentFile(home)).isFile()).toBe(true);
       removeCurrent(home, 4242);
       expect(() => statSync(currentFile(home))).toThrow();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves a file it did not write, never follows a symlink, and never runs ./agent-team", async () => {
+    const { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync, symlinkSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { spawnSync } = await import("node:child_process");
+    const { installAgentTeamCommand } = await import("../src/worker/client-install");
+    const home = mkdtempSync(join(tmpdir(), "ens-home-"));
+    const bin = join(home, ".local", "bin");
+    mkdirSync(bin, { recursive: true });
+    try {
+      // Someone else's agent-team: left as it is, and no shim path to name.
+      const foreign = join(bin, "agent-team");
+      writeFileSync(foreign, "#!/bin/sh\necho mine\n", { mode: 0o755 });
+      expect(installAgentTeamCommand(home, "/plugins/ensemble/bin/agent-team")).toBeNull();
+      expect(readFileSync(foreign, "utf8")).toContain("echo mine");
+      // A symlink is not written through.
+      const target = join(home, "target");
+      writeFileSync(target, "#!/bin/sh\necho target\n", { mode: 0o755 });
+      rmSync(foreign);
+      symlinkSync(target, foreign);
+      expect(installAgentTeamCommand(home, "/plugins/ensemble/bin/agent-team")).toBeNull();
+      expect(readFileSync(target, "utf8")).toContain("echo target");
+      // With no current.json the baked-in plugin command runs, never an ./agent-team of the working directory.
+      rmSync(foreign);
+      const plugin = join(home, "plugin dir");
+      mkdirSync(join(plugin, "bin"), { recursive: true });
+      const fallback = join(plugin, "bin", "agent-team");
+      writeFileSync(fallback, '#!/bin/sh\necho "fallback:$*"\n', { mode: 0o755 });
+      const shim = installAgentTeamCommand(home, fallback)!;
+      const cwd = join(home, "cwd");
+      mkdirSync(cwd, { recursive: true });
+      writeFileSync(join(cwd, "agent-team"), '#!/bin/sh\necho relative\n', { mode: 0o755 });
+      const env = { HOME: home, PATH: "/usr/bin:/bin" };
+      expect(spawnSync("/bin/sh", [shim, "status"], { cwd, env, encoding: "utf8" }).stdout?.trim()).toBe("fallback:status");
+      // Without a baked-in command it refuses (exit 2) rather than going relative.
+      const bare = installAgentTeamCommand(home, "")!;
+      const refused = spawnSync("/bin/sh", [bare, "status"], { cwd, env, encoding: "utf8" });
+      expect(refused.status).toBe(2);
+      expect(refused.stdout.trim()).toBe("");
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
