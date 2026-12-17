@@ -50,6 +50,7 @@ function commandUsage(): string[] {
   return [
     `## ${TEAM_BIN} 命令`,
     `你只能通过 \`${TEAM_BIN}\` 命令联系团队，插件已把它放进你的 PATH。用你的 shell 工具运行它：\`${TEAM_BIN} <command> '<json>'\`；文本较长时，也可以通过 stdin 传入 JSON：`,
+    `如果你的 shell 说找不到 \`${TEAM_BIN}\`（登录 profile 可能重建了 PATH），改运行 \`"$AGENT_TEAM_BIN/${TEAM_BIN}" <command> '<json>'\`；插件把 \`AGENT_TEAM_BIN\` 导出为它的 bin 目录。`,
     "```sh",
     `${TEAM_BIN} delegate <<'JSON'`,
     `{"tasks":[{"role":"api","task":"..."}]}`,
@@ -145,7 +146,7 @@ export function orchestratorPrompt(team: Team, source: string): string {
 
 /** The lead's first message: who it is, and the user's request when there is one. */
 export function leadStartPrompt(team: Team, source: string, request: string): string {
-  const head = `${PLUGIN_MESSAGE_PREFIX} 你是智能体团队「${team.name || source}」的协调器。现在运行 \`${T.status}\`：它会输出你的常驻指令、团队和协作模式。整个会话都按它们执行；只通过 \`${TEAM_BIN}\` 启动成员和给成员发消息。请用简体中文回复。`;
+  const head = `${PLUGIN_MESSAGE_PREFIX} 你是智能体团队「${team.name || source}」的协调器。现在运行 \`${T.status}\`（如果 PATH 上找不到 \`${TEAM_BIN}\`，改运行 \`"$AGENT_TEAM_BIN/${TEAM_BIN}" status\`）：它会输出你的常驻指令、团队和协作模式。整个会话都按它们执行；只通过 \`${TEAM_BIN}\` 启动成员和给成员发消息。请用简体中文回复。`;
   return request.trim()
     ? `${head}\n\n用户的请求：\n${request.trim()}`
     : `${head}\n\n然后简要总结团队（角色和候选成员，以及各自的智能体/模型）和协作模式，并说明你已准备好接收请求。暂时不要启动成员。`;
@@ -167,7 +168,7 @@ export function memberSystemPrompt(team: Team, role: RoleNote): string {
     team.goal.trim() ? `团队目标：${team.goal.trim()}` : "",
     role.folders.length ? `你的文件夹：${role.folders.join(", ")}。除非任务另有说明，不要超出这些文件夹。` : "你没有文件夹限制，但只做任务要求的事。",
     role.instructions.trim() ? `角色说明：${role.instructions.trim()}` : "",
-    `你只能通过 PATH 中的 \`${TEAM_BIN}\` 命令联系团队（\`${TEAM_BIN} <command> '<json>'\`，或通过 stdin 传入 JSON；\`${TEAM_BIN} help\` 列出所有命令）。发给你的消息会附在你运行的任何 ${TEAM_BIN} 命令的输出里。`,
+    `你只能通过 PATH 中的 \`${TEAM_BIN}\` 命令联系团队（\`${TEAM_BIN} <command> '<json>'\`，或通过 stdin 传入 JSON；\`${TEAM_BIN} help\` 列出所有命令）。如果找不到 \`${TEAM_BIN}\`（登录 profile 可能重建了 PATH），改运行 \`"$AGENT_TEAM_BIN/${TEAM_BIN}"\`。发给你的消息会附在你运行的任何 ${TEAM_BIN} 命令的输出里。`,
     `协调器的每条消息都会说明这是哪种运行：委派任务，由你独自完成，最后用 \`${M.report}\` 汇报；或者团队运行，有共享的任务板和黑板，你通过 \`${M.read}\`、\`${M.task}\`、\`${M.post}\` 和 \`${M.claim}\` 使用它们。`,
   ].filter(Boolean).join("\n");
 }

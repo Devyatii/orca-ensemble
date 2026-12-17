@@ -153,6 +153,14 @@ describe("Chinese prompts", () => {
     for (const line of chinese.split("\n")) expect(line).not.toContain("——");
   });
 
+  it("gives agents a fallback when a login profile rebuilds PATH (#21)", () => {
+    const team = makeTeam();
+    for (const text of [en.orchestratorPrompt(team, "web"), en.memberSystemPrompt(team, role), en.leadStartPrompt(team, "web", ""), zh.orchestratorPrompt(team, "web"), zh.memberSystemPrompt(team, role), zh.leadStartPrompt(team, "web", "")]) {
+      expect(text).toContain('"$AGENT_TEAM_BIN/agent-team"');
+      expect(text).toContain("AGENT_TEAM_BIN");
+    }
+  });
+
   it("tells the lead and the members to work in Simplified Chinese", () => {
     const team = makeTeam();
     for (const text of [zh.orchestratorPrompt(team, "web"), zh.memberSystemPrompt(team, role), zh.memberStartPrompt(team, role, "work")]) {
