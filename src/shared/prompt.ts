@@ -39,6 +39,7 @@ function commandUsage(): string[] {
   return [
     `## The ${TEAM_BIN} command`,
     `You reach the team only through the \`${TEAM_BIN}\` command, which the plugin put on your PATH. Run it with your shell tool: \`${TEAM_BIN} <command> '<json>'\`, or pass the JSON on stdin for long text:`,
+    `If your shell says \`${TEAM_BIN}\` is not found (a login profile can rebuild PATH), run it as \`"$AGENT_TEAM_BIN/${TEAM_BIN}" <command> '<json>'\` instead; the plugin exports \`AGENT_TEAM_BIN\` as its bin folder.`,
     "```sh",
     `${TEAM_BIN} delegate <<'JSON'`,
     `{"tasks":[{"role":"api","task":"..."}]}`,
@@ -133,7 +134,7 @@ export function orchestratorPrompt(team: Team, source: string): string {
 
 /** The lead's first message: who it is, and the user's request when there is one. */
 export function leadStartPrompt(team: Team, source: string, request: string): string {
-  const head = `${PLUGIN_MESSAGE_PREFIX} You are the lead of the agent team "${team.name || source}". Run \`${T.status}\` now: it prints your standing instructions, the team and the collaboration mode. Follow them for the whole session; start and message members only through \`${TEAM_BIN}\`.`;
+  const head = `${PLUGIN_MESSAGE_PREFIX} You are the lead of the agent team "${team.name || source}". Run \`${T.status}\` now (if \`${TEAM_BIN}\` is not found on your PATH, run \`"$AGENT_TEAM_BIN/${TEAM_BIN}" status\` instead): it prints your standing instructions, the team and the collaboration mode. Follow them for the whole session; start and message members only through \`${TEAM_BIN}\`.`;
   return request.trim()
     ? `${head}\n\nThe user's request:\n${request.trim()}`
     : `${head}\n\nThen reply with a short summary of the team (roles and candidates with agent/model) and the mode, and say you are ready for a request. Do not start members yet.`;
@@ -154,7 +155,7 @@ export function memberSystemPrompt(team: Team, role: RoleNote): string {
     team.goal.trim() ? `Team goal: ${team.goal.trim()}` : "",
     role.folders.length ? `Your folders: ${role.folders.join(", ")}. Stay inside them unless a task says otherwise.` : "You have no folder limit, but keep to what your task asks.",
     role.instructions.trim() ? `Role notes: ${role.instructions.trim()}` : "",
-    `You reach the team only through the \`${TEAM_BIN}\` command on your PATH (\`${TEAM_BIN} <command> '<json>'\`, or the JSON on stdin; \`${TEAM_BIN} help\` lists the commands). Messages for you are added to the output of any ${TEAM_BIN} command you run.`,
+    `You reach the team only through the \`${TEAM_BIN}\` command on your PATH (\`${TEAM_BIN} <command> '<json>'\`, or the JSON on stdin; \`${TEAM_BIN} help\` lists the commands). If \`${TEAM_BIN}\` is not found (a login profile can rebuild PATH), run \`"$AGENT_TEAM_BIN/${TEAM_BIN}"\` instead. Messages for you are added to the output of any ${TEAM_BIN} command you run.`,
     `Each message from the lead says what kind of run it is: a delegation task, which you do alone and finish with \`${M.report}\`, or a team run with a shared task board and message board, which you use through \`${M.read}\`, \`${M.task}\`, \`${M.post}\` and \`${M.claim}\`.`,
   ].filter(Boolean).join("\n");
 }
