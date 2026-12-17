@@ -258,6 +258,8 @@ export class OrcaAdapter {
   chatLead: (handle: string) => string | null = () => null;
   /** The `agent-team` command, for agents whose shell has no PATH from the launch hook (chats). */
   teamBin = "agent-team";
+  /** The stable `agent-team` installed in ~/.local/bin, which a chat's first message names; null when it could not be installed. */
+  teamShim: string | null = null;
   private cli: string | null;
   private profile: string | null;
   /** Whether Orca named the profile itself; then nothing an agent reports changes it. */
