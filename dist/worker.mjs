@@ -7431,6 +7431,7 @@ function commandUsage() {
   return [
     `## The ${TEAM_BIN} command`,
     `You reach the team only through the \`${TEAM_BIN}\` command, which the plugin put on your PATH. Run it with your shell tool: \`${TEAM_BIN} <command> '<json>'\`, or pass the JSON on stdin for long text:`,
+    `If your shell says \`${TEAM_BIN}\` is not found (a login profile can rebuild PATH), run it as \`"$AGENT_TEAM_BIN/${TEAM_BIN}" <command> '<json>'\` instead; the plugin exports \`AGENT_TEAM_BIN\` as its bin folder.`,
     "```sh",
     `${TEAM_BIN} delegate <<'JSON'`,
     `{"tasks":[{"role":"api","task":"..."}]}`,
@@ -7515,7 +7516,7 @@ function orchestratorPrompt(team, source) {
   ].filter((line, index, lines) => line !== "" || lines[index - 1] !== "").join("\n");
 }
 function leadStartPrompt(team, source, request) {
-  const head = `${PLUGIN_MESSAGE_PREFIX} You are the lead of the agent team "${team.name || source}". Run \`${T.status}\` now: it prints your standing instructions, the team and the collaboration mode. Follow them for the whole session; start and message members only through \`${TEAM_BIN}\`.`;
+  const head = `${PLUGIN_MESSAGE_PREFIX} You are the lead of the agent team "${team.name || source}". Run \`${T.status}\` now (if \`${TEAM_BIN}\` is not found on your PATH, run \`"$AGENT_TEAM_BIN/${TEAM_BIN}" status\` instead): it prints your standing instructions, the team and the collaboration mode. Follow them for the whole session; start and message members only through \`${TEAM_BIN}\`.`;
   return request.trim() ? `${head}
 
 The user's request:
@@ -7535,7 +7536,7 @@ function memberSystemPrompt(team, role) {
     team.goal.trim() ? `Team goal: ${team.goal.trim()}` : "",
     role.folders.length ? `Your folders: ${role.folders.join(", ")}. Stay inside them unless a task says otherwise.` : "You have no folder limit, but keep to what your task asks.",
     role.instructions.trim() ? `Role notes: ${role.instructions.trim()}` : "",
-    `You reach the team only through the \`${TEAM_BIN}\` command on your PATH (\`${TEAM_BIN} <command> '<json>'\`, or the JSON on stdin; \`${TEAM_BIN} help\` lists the commands). Messages for you are added to the output of any ${TEAM_BIN} command you run.`,
+    `You reach the team only through the \`${TEAM_BIN}\` command on your PATH (\`${TEAM_BIN} <command> '<json>'\`, or the JSON on stdin; \`${TEAM_BIN} help\` lists the commands). If \`${TEAM_BIN}\` is not found (a login profile can rebuild PATH), run \`"$AGENT_TEAM_BIN/${TEAM_BIN}"\` instead. Messages for you are added to the output of any ${TEAM_BIN} command you run.`,
     `Each message from the lead says what kind of run it is: a delegation task, which you do alone and finish with \`${M.report}\`, or a team run with a shared task board and message board, which you use through \`${M.read}\`, \`${M.task}\`, \`${M.post}\` and \`${M.claim}\`.`
   ].filter(Boolean).join("\n");
 }
@@ -7681,8 +7682,8 @@ function modeChangedPrompt(mode, configured) {
   const now2 = mode ?? configured;
   return `${PLUGIN_MESSAGE_PREFIX} The user set this session's collaboration mode to ${now2}${mode === null ? " (the team's mode)" : ""}. ${MODE_LINE[now2]} Follow it from the next request; a run already in progress keeps its mode.`;
 }
-function chatNote(bin) {
-  const run = isWindowsPath(bin) ? [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path, in the form for your shell:`, `  '${bin}' status          (Git Bash, sh)`, `  & '${bin}.cmd' status    (PowerShell)`, `  "${bin}.cmd" status      (cmd)`] : [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path:`, `  '${bin}' status`];
+function chatNote(bin, shim = null) {
+  const run = isWindowsPath(bin) ? [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path, in the form for your shell:`, `  '${bin}' status          (Git Bash, sh)`, `  & '${bin}.cmd' status    (PowerShell)`, `  "${bin}.cmd" status      (cmd)`] : shim ? [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat. Run the team's commands as \`${TEAM_BIN}\` (the plugin installed it; if your shell can't find it, run \`'${shim}'\`).`] : [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path:`, `  '${bin}' status`];
   return [
     ...run,
     `Team messages from the lead or other members arrive as Orca mail (a message from "Ensemble"). Answer with \`${TEAM_BIN}\` tools, such as ${M.report}, not with \`orca orchestration reply\`.`
@@ -7749,6 +7750,7 @@ function commandUsage2() {
   return [
     `## ${TEAM_BIN} 命令`,
     `你只能通过 \`${TEAM_BIN}\` 命令联系团队，插件已把它放进你的 PATH。用你的 shell 工具运行它：\`${TEAM_BIN} <command> '<json>'\`；文本较长时，也可以通过 stdin 传入 JSON：`,
+    `如果你的 shell 说找不到 \`${TEAM_BIN}\`（登录 profile 可能重建了 PATH），改运行 \`"$AGENT_TEAM_BIN/${TEAM_BIN}" <command> '<json>'\`；插件把 \`AGENT_TEAM_BIN\` 导出为它的 bin 目录。`,
     "```sh",
     `${TEAM_BIN} delegate <<'JSON'`,
     `{"tasks":[{"role":"api","task":"..."}]}`,
@@ -7834,7 +7836,7 @@ function orchestratorPrompt2(team, source) {
   ].filter((line, index, lines) => line !== "" || lines[index - 1] !== "").join("\n");
 }
 function leadStartPrompt2(team, source, request) {
-  const head = `${PLUGIN_MESSAGE_PREFIX} 你是智能体团队「${team.name || source}」的协调器。现在运行 \`${T2.status}\`：它会输出你的常驻指令、团队和协作模式。整个会话都按它们执行；只通过 \`${TEAM_BIN}\` 启动成员和给成员发消息。请用简体中文回复。`;
+  const head = `${PLUGIN_MESSAGE_PREFIX} 你是智能体团队「${team.name || source}」的协调器。现在运行 \`${T2.status}\`（如果 PATH 上找不到 \`${TEAM_BIN}\`，改运行 \`"$AGENT_TEAM_BIN/${TEAM_BIN}" status\`）：它会输出你的常驻指令、团队和协作模式。整个会话都按它们执行；只通过 \`${TEAM_BIN}\` 启动成员和给成员发消息。请用简体中文回复。`;
   return request.trim() ? `${head}
 
 用户的请求：
@@ -7855,7 +7857,7 @@ function memberSystemPrompt2(team, role) {
     team.goal.trim() ? `团队目标：${team.goal.trim()}` : "",
     role.folders.length ? `你的文件夹：${role.folders.join(", ")}。除非任务另有说明，不要超出这些文件夹。` : "你没有文件夹限制，但只做任务要求的事。",
     role.instructions.trim() ? `角色说明：${role.instructions.trim()}` : "",
-    `你只能通过 PATH 中的 \`${TEAM_BIN}\` 命令联系团队（\`${TEAM_BIN} <command> '<json>'\`，或通过 stdin 传入 JSON；\`${TEAM_BIN} help\` 列出所有命令）。发给你的消息会附在你运行的任何 ${TEAM_BIN} 命令的输出里。`,
+    `你只能通过 PATH 中的 \`${TEAM_BIN}\` 命令联系团队（\`${TEAM_BIN} <command> '<json>'\`，或通过 stdin 传入 JSON；\`${TEAM_BIN} help\` 列出所有命令）。如果找不到 \`${TEAM_BIN}\`（登录 profile 可能重建了 PATH），改运行 \`"$AGENT_TEAM_BIN/${TEAM_BIN}"\`。发给你的消息会附在你运行的任何 ${TEAM_BIN} 命令的输出里。`,
     `协调器的每条消息都会说明这是哪种运行：委派任务，由你独自完成，最后用 \`${M2.report}\` 汇报；或者团队运行，有共享的任务板和黑板，你通过 \`${M2.read}\`、\`${M2.task}\`、\`${M2.post}\` 和 \`${M2.claim}\` 使用它们。`
   ].filter(Boolean).join("\n");
 }
@@ -8003,8 +8005,8 @@ function modeChangedPrompt2(mode, configured) {
   const now2 = mode ?? configured;
   return `${PLUGIN_MESSAGE_PREFIX} 用户把本会话的协作模式设为 ${now2}${mode === null ? "（团队配置的模式）" : ""}。${MODE_LINE2[now2]}从下一个请求开始按此执行；已在进行的运行保持原来的模式。`;
 }
-function chatNote2(bin) {
-  const run = isWindowsPath(bin) ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请按你的 shell 用对应的完整路径调用：`, `  '${bin}' status          （Git Bash、sh）`, `  & '${bin}.cmd' status    （PowerShell）`, `  "${bin}.cmd" status      （cmd）`] : [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请用完整路径调用：`, `  '${bin}' status`];
+function chatNote2(bin, shim = null) {
+  const run = isWindowsPath(bin) ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请按你的 shell 用对应的完整路径调用：`, `  '${bin}' status          （Git Bash、sh）`, `  & '${bin}.cmd' status    （PowerShell）`, `  "${bin}.cmd" status      （cmd）`] : shim ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行。团队命令直接用 \`${TEAM_BIN}\`（插件已安装；如果你的 shell 找不到它，就用 \`'${shim}'\`）。`] : [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请用完整路径调用：`, `  '${bin}' status`];
   return [
     ...run,
     `协调器和其他成员的消息会以 Orca 邮件的形式送达（发件人是「Ensemble」）。请用 \`${TEAM_BIN}\` 的工具回复，例如 ${M2.report}，不要用 \`orca orchestration reply\`。`
@@ -8606,6 +8608,8 @@ var OrcaAdapter = class _OrcaAdapter {
   chatLead = () => null;
   /** The `agent-team` command, for agents whose shell has no PATH from the launch hook (chats). */
   teamBin = "agent-team";
+  /** The stable `agent-team` installed in ~/.local/bin, which a chat's first message names; null when it could not be installed. */
+  teamShim = null;
   cli;
   profile;
   /** Whether Orca named the profile itself; then nothing an agent reports changes it. */
@@ -9907,7 +9911,7 @@ var orca = () => adapterRef;
 var store = null;
 var readTeamRef = async (lead) => ({ team: lead.team, source: "the session's copy" });
 var orchestra = null;
-function initCollaboration(adapter, runs, readTeam, teamBin = "agent-team") {
+function initCollaboration(adapter, runs, readTeam, teamBin = "agent-team", teamShim = null) {
   adapterRef = adapter;
   store = runs;
   readTeamRef = readTeam;
@@ -9915,6 +9919,7 @@ function initCollaboration(adapter, runs, readTeam, teamBin = "agent-team") {
   resetOrchestrationSupport();
   void detectOrchestration(adapter).then((on) => adapter.orca.log(`[ensemble] Orca orchestration ${on ? "on: members ride Orca's Runs" : "not available: members are dispatched by the plugin"}`)).catch(() => void 0);
   adapter.teamBin = teamBin;
+  adapter.teamShim = teamShim;
   adapter.chatLead = (handle) => store.lead(handle) ? handle : store.member(handle)?.leadTerminalId ?? null;
   adapter.chatHome = (handle) => {
     const member = store.member(handle);
@@ -10046,7 +10051,7 @@ async function dispatch(ctx, leadId, spec, prompt, lang) {
   await store.addLaunch({ id: launchId, kind: "member", prompt, systemPrompt, member, model, effort: spec.effort, createdAt: now() });
   const forTerminal = `[ensemble:${launchId}]
 ${spec.agent === "claude" ? prompt : P.memberStartPrompt(ctx.team, spec, prompt)}`;
-  const forChat = `${P.chatNote(orca().teamBin)}
+  const forChat = `${P.chatNote(orca().teamBin, orca().teamShim)}
 
 ${P.memberStartPrompt(ctx.team, spec, prompt)}`;
   let notes = [];
@@ -12024,7 +12029,7 @@ function createApi(deps) {
     const sourceLabel = source.kind === "file" ? source.file : source.kind === "preset" ? `the preset "${teamTitle(team)}"` : "the team chosen at start";
     const prompt = P.leadStartPrompt(team, sourceLabel, input.request);
     const systemPrompt = P.orchestratorPrompt(team, sourceLabel);
-    const chatMarked = `${promptsFor(language).chatNote(adapter.teamBin)}
+    const chatMarked = `${promptsFor(language).chatNote(adapter.teamBin, adapter.teamShim)}
 
 ${prompt}`;
     const base = { projectId: null, projectName: "", source, team, language, mode: override, locked: null, roles: [], brief: null };
@@ -12572,13 +12577,13 @@ ${CLIENT_HELP}`);
 }
 
 // src/worker/client-install.ts
-import { chmodSync, mkdirSync as mkdirSync2, readFileSync as readFileSync3, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync as lstatSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync3, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname as dirname2, join as join8 } from "node:path";
 function writeCurrent(home2, info) {
   const file = currentFile(home2);
   mkdirSync2(dirname2(file), { recursive: true, mode: 448 });
   const temporary = `${file}.${info.pid}.tmp`;
-  const record = { socket: info.socket, bin: join8(info.pluginRoot, "bin", CLIENT_BIN), node: info.node, pluginRoot: info.pluginRoot, pid: info.pid, startedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  const record = { socket: info.socket, bin: join8(info.pluginRoot, "bin", CLIENT_BIN), team: join8(info.pluginRoot, "bin", TEAM_BIN), node: info.node, pluginRoot: info.pluginRoot, pid: info.pid, startedAt: (/* @__PURE__ */ new Date()).toISOString() };
   writeFileSync(temporary, `${JSON.stringify(record, null, 2)}
 `, { mode: 384 });
   renameSync(temporary, file);
@@ -12603,6 +12608,29 @@ var CLIENT_SCRIPT = [
   'ORCA_ENSEMBLE_SOCKET="${ORCA_ENSEMBLE_SOCKET:-$(field socket)}" AGENT_TEAM_NODE="${AGENT_TEAM_NODE:-$(field node)}" exec "$bin" "$@"',
   ""
 ].join("\n");
+var SHIM_MARKER = "# Installed by the Ensemble plugin";
+function shellQuote2(value) {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+function teamScript(fallback) {
+  return [
+    "#!/bin/sh",
+    `${SHIM_MARKER} for Orca: runs the agent-team command of the plugin Orca is running now.`,
+    'info="$HOME/.orca-ensemble/current.json"',
+    'field() { sed -n "s/.*\\"$1\\": *\\"\\([^\\"]*\\)\\".*/\\1/p" "$info" 2>/dev/null | head -n 1; }',
+    `fallback=${shellQuote2(fallback)}`,
+    "team=$(field team)",
+    "bin=$(field bin)",
+    'if [ -z "$team" ] && [ -n "$bin" ]; then team="$(dirname "$bin")/agent-team"; fi',
+    'if [ -z "$team" ] || [ ! -x "$team" ]; then team="$fallback"; fi',
+    'if [ -z "$team" ] || [ ! -x "$team" ]; then',
+    '  echo "agent-team: Orca with the Ensemble plugin is not running (open Orca and enable the plugin)." >&2',
+    "  exit 2",
+    "fi",
+    'AGENT_TEAM_SOCKET="${AGENT_TEAM_SOCKET:-$(field socket)}" AGENT_TEAM_NODE="${AGENT_TEAM_NODE:-$(field node)}" exec "$team" "$@"',
+    ""
+  ].join("\n");
+}
 function installClientCommand(home2) {
   const dir = join8(home2, ".local", "bin");
   mkdirSync2(dir, { recursive: true });
@@ -12611,9 +12639,32 @@ function installClientCommand(home2) {
   chmodSync(path, 493);
   return path;
 }
+function mayWriteShim(path) {
+  let stat2;
+  try {
+    stat2 = lstatSync2(path);
+  } catch {
+    return true;
+  }
+  if (!stat2.isFile()) return false;
+  try {
+    return (readFileSync3(path, "utf8").split("\n")[1] ?? "").startsWith(SHIM_MARKER);
+  } catch {
+    return false;
+  }
+}
+function installAgentTeamCommand(home2, fallback = "") {
+  const dir = join8(home2, ".local", "bin");
+  mkdirSync2(dir, { recursive: true });
+  const path = join8(dir, TEAM_BIN);
+  if (!mayWriteShim(path)) return null;
+  writeFileSync(path, teamScript(fallback), { mode: 493 });
+  chmodSync(path, 493);
+  return path;
+}
 
 // src/worker/listen.ts
-import { chmodSync as chmodSync2, existsSync as existsSync5, lstatSync as lstatSync2, mkdirSync as mkdirSync3, statSync, unlinkSync as unlinkSync2 } from "node:fs";
+import { chmodSync as chmodSync2, existsSync as existsSync5, lstatSync as lstatSync3, mkdirSync as mkdirSync3, statSync, unlinkSync as unlinkSync2 } from "node:fs";
 import { connect } from "node:net";
 import { homedir as homedir4 } from "node:os";
 import { dirname as dirname3, sep } from "node:path";
@@ -12622,7 +12673,7 @@ function privateSocketFolder(path, uid = process.getuid?.(), home2 = homedir4())
   const dir = dirname3(path);
   try {
     mkdirSync3(dir, { recursive: true, mode: 448 });
-    const stat2 = dir.startsWith(home2 + sep) ? statSync(dir) : lstatSync2(dir);
+    const stat2 = dir.startsWith(home2 + sep) ? statSync(dir) : lstatSync3(dir);
     if (!stat2.isDirectory()) return `${dir} is not a folder`;
     if (uid !== void 0 && stat2.uid !== uid) return `${dir} belongs to another user`;
     if ((stat2.mode & 63) !== 0) chmodSync2(dir, 448);
@@ -12771,7 +12822,17 @@ async function activate(orca2) {
   if (adopted.length) orca2.log(`took in the teams of earlier versions from ${adopted.join(", ")}`);
   const store2 = new Store(dataDir(pluginRoot));
   await store2.load();
-  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), join10(pluginRoot, "bin", "agent-team"));
+  const teamBin = join10(pluginRoot, "bin", TEAM_BIN);
+  let teamShim = null;
+  if (process.platform !== "win32") {
+    try {
+      teamShim = installAgentTeamCommand(homedir5(), teamBin);
+      if (!teamShim) orca2.log(`leaving ${join10(homedir5(), ".local", "bin", TEAM_BIN)} alone: it is not the Ensemble plugin's shim, so chats use the full path`);
+    } catch (error2) {
+      orca2.log(`installing agent-team in ~/.local/bin: ${String(error2)}`);
+    }
+  }
+  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), teamBin, teamShim);
   const problems = [];
   if (!adapter.cliPath) problems.push("The orca CLI was not found (it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH), so members can't be started or messaged in the background.");
   const settings = async () => {
@@ -12860,12 +12921,25 @@ async function activate(orca2) {
   });
   orca2.commands.register("ensemble.installCommand", async () => {
     const zh = locale.startsWith("zh");
+    let path;
     try {
-      const path = installClientCommand(homedir5());
-      return zh ? `已安装 ${path}。其他 agent 或终端可以运行 \`${CLIENT_BIN} help\` 来驱动团队（需要 ~/.local/bin 在 PATH 上，否则用完整路径）。` : `Installed ${path}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`;
+      path = installClientCommand(homedir5());
     } catch (error2) {
       return zh ? `安装失败：${String(error2)}` : `Could not install the command: ${String(error2)}`;
     }
+    let team = null;
+    let teamProblem = null;
+    if (process.platform !== "win32") {
+      try {
+        team = installAgentTeamCommand(homedir5(), join10(pluginRoot, "bin", TEAM_BIN));
+        if (!team) teamProblem = zh ? "没有改动已有的 ~/.local/bin/agent-team（它不是本插件的 shim）。" : "Left the existing ~/.local/bin/agent-team alone (it is not this plugin's shim).";
+      } catch (error2) {
+        teamProblem = zh ? `agent-team 未安装：${String(error2)}。` : `agent-team was not installed: ${String(error2)}.`;
+      }
+    }
+    const installed = zh ? `已安装 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或终端可以运行 \`${CLIENT_BIN} help\` 来驱动团队（需要 ~/.local/bin 在 PATH 上，否则用完整路径）。` : `Installed ${path}${team ? ` and ${team}` : ""}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`;
+    if (!teamProblem) return installed;
+    return zh ? `${installed}${teamProblem}` : `${installed} ${teamProblem}`;
   });
   orca2.commands.register("ensemble.startHere", async () => {
     await orca2.host.call("commands.run", { action: "sidebar.right.toggle" }).catch(() => void 0);
