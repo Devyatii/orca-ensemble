@@ -100,6 +100,7 @@ function cases(): Array<[string, string, string]> {
     both("modeChangedPrompt (team's mode)", (m) => m.modeChangedPrompt, null, "delegation"),
     both("memberStartPrompt", (m) => m.memberStartPrompt, team, role, "First work."),
     both("chatNote", (m) => m.chatNote, "/plugins/ensemble/bin/agent-team"),
+    both("chatNote (installed)", (m) => m.chatNote, "/plugins/ensemble/bin/agent-team", "/home/me/.local/bin/agent-team"),
     both("chatNote (Windows)", (m) => m.chatNote, "C:\\plugins\\ensemble\\bin\\agent-team"),
   ];
 }
@@ -150,6 +151,14 @@ describe("Chinese prompts", () => {
 
   it.each(cases())("%s has no line with an em dash pair", (_label, _english, chinese) => {
     for (const line of chinese.split("\n")) expect(line).not.toContain("——");
+  });
+
+  it("gives agents a fallback when a login profile rebuilds PATH (#21)", () => {
+    const team = makeTeam();
+    for (const text of [en.orchestratorPrompt(team, "web"), en.memberSystemPrompt(team, role), en.leadStartPrompt(team, "web", ""), zh.orchestratorPrompt(team, "web"), zh.memberSystemPrompt(team, role), zh.leadStartPrompt(team, "web", "")]) {
+      expect(text).toContain('"$AGENT_TEAM_BIN/agent-team"');
+      expect(text).toContain("AGENT_TEAM_BIN");
+    }
   });
 
   it("tells the lead and the members to work in Simplified Chinese", () => {

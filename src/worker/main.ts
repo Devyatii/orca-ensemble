@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { toJson } from "../shared/json";
-import { PLUGIN_MESSAGE_PREFIX } from "../shared/modes";
+import { PLUGIN_MESSAGE_PREFIX, TEAM_BIN } from "../shared/modes";
 import { dataDir, otherVersions, socketPath, versionDataDir } from "../shared/paths";
 import type { ShimExec, ShimExecResult, ShimRequest } from "../shared/ipc";
 import type { Caller } from "./caller";
@@ -13,7 +13,7 @@ import type { AppState } from "../shared/views";
 import { OrcaAdapter, type OrcaWorker } from "./adapter";
 import { createApi } from "./api";
 import { CLIENT_BIN, handleClient } from "./client";
-import { installClientCommand, removeCurrent, writeCurrent } from "./client-install";
+import { installAgentTeamCommand, installClientCommand, removeCurrent, writeCurrent } from "./client-install";
 import { handleShim, initCollaboration, lastMessage, noteAgentWorking, onAgentStatus, startSweep } from "./collab";
 import { onAgentLaunch, onAgentPrompt, type HookDeps } from "./hooks";
 import { listenRetrying, listenWhenFree, privateSocketFolder } from "./listen";
@@ -46,7 +46,20 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   const store = new Store(dataDir(pluginRoot));
   await store.load();
   adapter.consumePendingLaunch = (id) => store.takeLaunch(id);
-  initCollaboration(adapter, store, (lead) => teamOfLead(orca, lead), join(pluginRoot, "bin", "agent-team"));
+  // A chat has no PATH from the launch hook: give its first message a stable command to name. Best effort: without the
+  // shim (or on Windows), chats get the plugin's full path instead. The shim also carries this plugin's own agent-team,
+  // so a chat works for the moment a reload or update keeps current.json away.
+  const teamBin = join(pluginRoot, "bin", TEAM_BIN);
+  let teamShim: string | null = null;
+  if (process.platform !== "win32") {
+    try {
+      teamShim = installAgentTeamCommand(homedir(), teamBin);
+      if (!teamShim) orca.log(`leaving ${join(homedir(), ".local", "bin", TEAM_BIN)} alone: it is not the Ensemble plugin's shim, so chats use the full path`);
+    } catch (error) {
+      orca.log(`installing agent-team in ~/.local/bin: ${String(error)}`);
+    }
+  }
+  initCollaboration(adapter, store, (lead) => teamOfLead(orca, lead), teamBin, teamShim);
   const problems: string[] = [];
   if (!adapter.cliPath) problems.push("The orca CLI was not found (it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH), so members can't be started or messaged in the background.");
 
@@ -154,14 +167,28 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   });
   orca.commands.register("ensemble.installCommand", async () => {
     const zh = locale.startsWith("zh");
+    let path: string;
     try {
-      const path = installClientCommand(homedir());
-      return zh
-        ? `已安装 ${path}。其他 agent 或终端可以运行 \`${CLIENT_BIN} help\` 来驱动团队（需要 ~/.local/bin 在 PATH 上，否则用完整路径）。`
-        : `Installed ${path}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`;
+      path = installClientCommand(homedir());
     } catch (error) {
       return zh ? `安装失败：${String(error)}` : `Could not install the command: ${String(error)}`;
     }
+    // The team shim is a second, best-effort file: its failure must not report the command itself as not installed.
+    let team: string | null = null;
+    let teamProblem: string | null = null;
+    if (process.platform !== "win32") {
+      try {
+        team = installAgentTeamCommand(homedir(), join(pluginRoot, "bin", TEAM_BIN));
+        if (!team) teamProblem = zh ? "没有改动已有的 ~/.local/bin/agent-team（它不是本插件的 shim）。" : "Left the existing ~/.local/bin/agent-team alone (it is not this plugin's shim).";
+      } catch (error) {
+        teamProblem = zh ? `agent-team 未安装：${String(error)}。` : `agent-team was not installed: ${String(error)}.`;
+      }
+    }
+    const installed = zh
+      ? `已安装 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或终端可以运行 \`${CLIENT_BIN} help\` 来驱动团队（需要 ~/.local/bin 在 PATH 上，否则用完整路径）。`
+      : `Installed ${path}${team ? ` and ${team}` : ""}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`;
+    if (!teamProblem) return installed;
+    return zh ? `${installed}${teamProblem}` : `${installed} ${teamProblem}`;
   });
   orca.commands.register("ensemble.startHere", async () => {
     await orca.host.call("commands.run", { action: "sidebar.right.toggle" }).catch(() => undefined);

@@ -260,6 +260,8 @@ export class OrcaAdapter {
   teamBin = "agent-team";
   /** Consumes an unconsumed PendingLaunch when a launch failed, opened as a chat, or skipped the launch hook. */
   consumePendingLaunch?: (launchId: string) => { prompt: string; systemPrompt?: string } | undefined;
+  /** The stable `agent-team` installed in ~/.local/bin, which a chat's first message names; null when it could not be installed. */
+  teamShim: string | null = null;
   private cli: string | null;
   private profile: string | null;
   /** Whether Orca named the profile itself; then nothing an agent reports changes it. */

@@ -800,6 +800,7 @@ describe("the launch hook", () => {
   it("puts agent-team on every agent's PATH", async () => {
     const event = await onAgentLaunch(deps(), { agent: "codex", workspaceId: "p::/repo", terminalId: "t1", command: "codex", env: {} });
     expect(event.env.PATH?.startsWith(`${join("/plugins/agent-team", "bin")}${delimiter}`)).toBe(true);
+    expect(event.env.AGENT_TEAM_BIN).toBe(join("/plugins/agent-team", "bin"));
     expect(event.env.AGENT_TEAM_SOCKET).toBe("/tmp/s.sock");
   });
 
