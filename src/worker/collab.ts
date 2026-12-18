@@ -6,7 +6,7 @@ import {
   addBatch, addHandoff, addPost, addTasks, assignTasks, attachPacket, batchToSummarize, briefText, claimPaths, claimTask, completeTask, confirmsBrief, createRun,
   DEFAULT_TEAM_ROUNDS, excerpt, finishMember, heldTasks, inboxOf, inboxText, leadInbox, markCollected, markHandoffDelivered, markInbox, markPlansNotified, markVerdictsDelivered, MAX_NUDGES,
   MAX_ROUNDS, MEMBER_POST_KINDS, memberName, memberOf, memberTitle, nextStep, pathsOverlap, pendingPlans, rejectTask, releaseClaims, releaseTask,
-  retireMember, retireRole, reviewPlan, returnToLead, roundComplete, runFinished, runSummary, startBatch, startRound, submitPlan, summarizeBatch, summarizeSwarm, taskBoardText, taskDetail, taskOf,
+  retireMember, retireRole, resolveHandoff, reviewPlan, returnToLead, roundComplete, runFinished, runSummary, startBatch, startRound, submitPlan, summarizeBatch, summarizeSwarm, taskBoardText, taskDetail, taskOf,
   taskReady, TO_ALL, touchMember, undeliveredHandoffs, undeliveredVerdicts, unstaffedRoles, updateMember, updateTasks, upsertMember, wakeMembers, workingMembers, mayTake,
   boardPage, type BoardTask, type Brief, type Handoff, type NewTask, type PendingBrief, type Run, type RunMember, type TaskChange,
 } from "../shared/collab";
@@ -741,36 +741,25 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
       const fromMember = run.members.find((entry) => entry.agentId === handoff.from);
       const fromTitle = fromMember?.title ?? handoff.from;
       const msg = P.handoffPrompt(run, fromTitle, task?.title ?? null, handoff.context);
+      const ctx = await leadContext({ id: run.leadAgentId, workspaceId: run.workspaceId }).catch(() => null);
+      const spec = ctx ? roleSpec(ctx, receiver?.role ?? handoff.to) : null;
       let delivered = false;
-      if (receiver) {
-        delivered = await sendWhenIdle(receiver.agentId, msg).catch(() => false);
-        if (!delivered) {
-          const ctx = await leadContext({ id: run.leadAgentId, workspaceId: run.workspaceId }).catch(() => null);
-          if (ctx) {
-            const spec = roleSpec(ctx, receiver.role);
-            if (spec) {
-              const started = await dispatch(ctx, run.leadAgentId, spec, msg, run.language).catch(() => null);
-              if (started) {
-                await store.mutate(runId, (current) => upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now()));
-                delivered = true;
-              }
-            }
-          }
-        }
-      } else {
-        const ctx = await leadContext({ id: run.leadAgentId, workspaceId: run.workspaceId }).catch(() => null);
-        const spec = ctx ? roleSpec(ctx, handoff.to) : null;
-        if (spec) {
-          const started = await dispatch(ctx!, run.leadAgentId, spec, msg, run.language).catch(() => null);
-          if (started) {
-            await store.mutate(runId, (current) => upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now()));
-            delivered = true;
-          }
+      let agentId = receiver?.agentId ?? "";
+      // An idle receiver takes the note; a busy one, or a role with no member yet, gets a member started with it.
+      if (receiver) delivered = await sendWhenIdle(receiver.agentId, msg).catch(() => false);
+      if (!delivered && spec) {
+        const started = await dispatch(ctx!, run.leadAgentId, spec, msg, run.language).catch(() => null);
+        if (started) {
+          agentId = started.agentId;
+          delivered = true;
         }
       }
       if (delivered) {
-        await store.mutate(runId, (current) => markHandoffDelivered(current, seq, now()));
-        await store.log(runId, [{ component: "handoffs" as const, action: "handoff" as const, direction: "out" as const, from: "plugin" as const, to: [handoff.to], subject: `H${seq}`, note: "" }]);
+        await store.mutate(runId, (current) => {
+          const withMember = memberOf(current, agentId) ? current : upsertMember(current, { role: spec!.name, agentId, title: spec!.name, task: "" }, now());
+          return resolveHandoff(withMember, seq, agentId, now());
+        });
+        await store.log(runId, [{ component: "handoffs" as const, action: "handoff" as const, direction: "out" as const, from: "plugin" as const, to: [agentId], subject: `H${seq}`, note: "" }]);
       }
     }
     await advance(runId, depth + 1);
@@ -1567,7 +1556,11 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         tr(`Roles: ${pending.roles.join(", ")} · rounds: ${pending.rounds}${pending.planApproval ? " · plans need your approval" : ""}`, `角色：${pending.roles.join(", ")} · 轮数：${pending.rounds}${pending.planApproval ? " · 计划需要你审批" : ""}`),
       ];
       if (auto) {
-        const started = await startTeam(await leadContext(agent), agent.id, store.pendingBrief(agent.id) ?? pending, "");
+        // A team locked to swarm starts its runs as swarms: the entry member is the brief's first role.
+        const swarm = ctx.effective === "swarm";
+        const started = swarm
+          ? await startSwarm(await leadContext(agent), agent.id, store.pendingBrief(agent.id) ?? pending, "", undefined, undefined)
+          : await startTeam(await leadContext(agent), agent.id, store.pendingBrief(agent.id) ?? pending, "");
         if (started.isError) {
           return fail([
             tr(`Brief recorded. The team auto-approves briefs, but it could not start yet: ${started.text}`, `需求简报已记录。团队开启了自动审批，但暂时无法启动：${started.text}`),
@@ -1675,8 +1668,10 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const started = await dispatch(ctx, leadId, spec, kickoffPrompt, lang);
       run = await store.mutate(run.id, (current) => {
         const withMember = upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now());
-        const { run: withHandoff } = addHandoff(withMember, { at: now(), from: leadId, to: started.agentId, taskId: null, kind: "goal", context: excerpt(`${full.goal}${goalContext ? `\n\n${goalContext}` : ""}`, 2000) }, now());
-        return addPost(withHandoff, { author: "lead", agentId: leadId, kind: "brief", text: briefText(full, lang), to: [], files: [] }, now()).run;
+        const { run: withHandoff, handoff } = addHandoff(withMember, { at: now(), from: leadId, to: started.agentId, taskId: null, kind: "goal", context: excerpt(`${full.goal}${goalContext ? `\n\n${goalContext}` : ""}`, 2000) }, now());
+        // The goal was in the launch prompt: it reached the entry member already, so it owes nothing.
+        const delivered = markHandoffDelivered(withHandoff, handoff.seq, now());
+        return addPost(delivered, { author: "lead", agentId: leadId, kind: "brief", text: briefText(full, lang), to: [], files: [] }, now()).run;
       });
       lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员") : tr("started", "已启动")}`);
       if (started.note) lines.push(`  ${started.note}`);
@@ -2327,34 +2322,30 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const spec = ctx ? roleSpec(ctx, to) : null;
       if (!spec && !targetMember) return fail(tr(`No role or member "${to}" in this swarm. Members: ${run.members.filter((entry) => !entry.retired).map((entry) => memberName(entry)).join(", ")}.`, `蜂群中没有角色或成员「${to}」。成员：${run.members.filter((entry) => !entry.retired).map((entry) => memberName(entry, true)).join("、")}。`));
       const ctx2 = ctx ?? await leadContext({ id: run.leadAgentId, workspaceId: run.workspaceId });
-      const { run: withHandoff, handoff } = await (async () => {
-        let result!: { run: Run; handoff: Handoff };
-        await store.mutate(run.id, (current) => {
-          const r = addHandoff(current, { at: now(), from: agent.id, to: targetMember?.agentId ?? spec!.name, taskId: taskId ?? null, kind: "pass", context: excerpt(context, 2000) }, now());
-          result = r;
-          return r.run;
-        });
-        return result;
-      })();
-      const task = taskId ? taskOf(withHandoff, taskId) : null;
+      const task = taskId ? taskOf(run, taskId) : null;
       const P = promptsFor(run.language);
-      const handoffMsg = P.handoffPrompt(withHandoff, member.title, task?.title ?? null, context);
-      let started = false;
+      const handoffMsg = P.handoffPrompt(run, member.title, task?.title ?? null, context);
+      // Deliver first, so the record can name the receiver's real agent id: a role name would not match a member when
+      // the plugin retries delivery.
+      let delivered = false;
+      let receiver: { agentId: string; role: string; title: string } | null = targetMember ? { agentId: targetMember.agentId, role: targetMember.role, title: targetMember.title } : null;
       if (targetMember) {
-        started = await sendWhenIdle(targetMember.agentId, handoffMsg).catch(() => false);
-        if (started) await store.mutate(run.id, (current) => markHandoffDelivered(current, handoff.seq, now()));
+        delivered = await sendWhenIdle(targetMember.agentId, handoffMsg).catch(() => false);
       } else if (spec) {
         const dispatched = await dispatch(ctx2, run.leadAgentId, spec, handoffMsg, run.language).catch(() => null);
         if (dispatched) {
-          await store.mutate(run.id, (current) => {
-            const withMember = upsertMember(current, { role: spec.name, agentId: dispatched.agentId, title: dispatched.title, task: "" }, now());
-            return markHandoffDelivered(withMember, handoff.seq, now());
-          });
-          started = true;
+          receiver = { agentId: dispatched.agentId, role: spec.name, title: dispatched.title };
+          delivered = true;
         }
       }
+      await store.mutate(run.id, (current) => {
+        const withMember = receiver && !memberOf(current, receiver.agentId) ? upsertMember(current, { role: receiver.role, agentId: receiver.agentId, title: receiver.title, task: "" }, now()) : current;
+        const { run: withHandoff, handoff } = addHandoff(withMember, { at: now(), from: agent.id, to: receiver?.agentId ?? spec!.name, taskId: taskId ?? null, kind: "pass", context: excerpt(context, 2000) }, now());
+        // Not delivered: it stays owed, and the plugin hands it over when the receiver is free.
+        return delivered ? markHandoffDelivered(withHandoff, handoff.seq, now()) : withHandoff;
+      });
       await advance(run.id);
-      return withMail(run.id, agent.id, ok(started
+      return withMail(run.id, agent.id, ok(delivered
         ? tr(`Handed off to ${to}. End your turn now.`, `已交给 ${to}。请现在结束你的回合。`)
         : tr(`Handoff recorded for ${to}; the plugin will deliver it once they are free. End your turn now.`, `已记录给 ${to} 的交接；插件会在对方空闲时送达。请现在结束你的回合。`)));
     },
