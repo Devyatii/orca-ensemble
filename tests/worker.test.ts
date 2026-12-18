@@ -474,6 +474,54 @@ describe("team mode through agent-team", () => {
   });
 });
 
+describe("a team that auto-approves briefs", () => {
+  it("starts the team when the brief is recorded, without the user's confirmation", async () => {
+    await store.setLead({ ...lead("team"), team: { ...team("team"), autoApprove: true } });
+    const recorded = await shim("lead1", "brief", {
+      brief: { title: "Todo", goal: "A todo list", requirements: ["three items"], acceptance: ["three lines"] },
+      tasks: [{ title: "Write the list", role: "writer" }, { title: "Write the checks", role: "checker", after: [1] }],
+    });
+    expect(recorded.isError).toBe(false);
+    expect(recorded.text).toContain("auto-approved");
+    expect(recorded.text).toContain("# Todo");
+    expect(recorded.text).toMatch(/Team run \S+ "Todo" started/);
+    expect(store.pendingBrief("lead1")).toBeNull();
+    const run = store.leadRun("lead1", true)!;
+    expect(run.brief).toMatchObject({ title: "Todo", userConfirmation: "", autoApproved: true });
+    expect(run.tasks.map((task) => [task.id, task.role])).toEqual([["T1", "writer"], ["T2", "checker"]]);
+    expect(run.members.map((member) => member.role).sort()).toEqual(["checker", "writer"]);
+    expect(run.events.some((event) => event.component === "brief" && event.action === "confirm" && event.from === "plugin")).toBe(true);
+  });
+
+  it("keeps the brief, approved, when the team can't start yet, so kickoff starts it without a confirmation", async () => {
+    await store.setLead({ ...lead("team"), team: { ...team("team"), autoApprove: true } });
+    const first = await shim("lead1", "brief", { brief: { title: "One", goal: "g", requirements: ["r"], acceptance: ["a"] }, tasks: [{ title: "t", role: "writer" }] });
+    expect(first.isError).toBe(false);
+    // The first run still works, so a second brief can't start another one.
+    const second = await shim("lead1", "brief", { brief: { title: "Two", goal: "g", requirements: ["r"], acceptance: ["a"] }, tasks: [{ title: "t", role: "checker" }] });
+    expect(second.isError).toBe(true);
+    expect(second.text).toContain("could not start yet");
+    expect(store.pendingBrief("lead1")).toMatchObject({ confirmedBy: "auto" });
+    for (const member of store.leadRun("lead1", true)!.members) {
+      await shim(member.agentId, "task", { action: "claim" });
+      await shim(member.agentId, "task", { action: "done", id: "T1", result: "done" });
+    }
+    await store.mutate(store.leadRun("lead1", true)!.id, (current) => ({ ...current, members: current.members.map((member) => ({ ...member, state: "done" as const })) }));
+    const started = await shim("lead1", "kickoff");
+    expect(started.isError, started.text).toBe(false);
+    expect(store.leadRun("lead1", true)!.title).toBe("Two");
+  });
+
+  it("is off by default: kickoff still needs the user's words", async () => {
+    await store.setLead(lead("team"));
+    await shim("lead1", "brief", { brief: { title: "Todo", goal: "g", requirements: ["r"], acceptance: ["a"] }, tasks: [{ title: "t", role: "writer" }] });
+    expect(store.leadRun("lead1", true)).toBeFalsy();
+    const refused = await shim("lead1", "kickoff");
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("userConfirmation must quote");
+  });
+});
+
 describe("Orca status", () => {
   it("doesn't end a member's turn on the idle status it reports while starting", async () => {
     await store.setLead(lead("delegation"));
@@ -1145,8 +1193,13 @@ describe("dead lead notifications and cascade run shutdown", () => {
     expect(closed.posts.at(-1)?.text).toContain("Lead session ended; run closed.");
   });
 
-  it("closes a newly launched member if its lead session ended during launch", async () => {
-    await store.setLead(lead("delegation"));
+  it.each(["delegation", "swarm"] as const)("closes a newly launched %s member if its lead session ended during launch", async (mode) => {
+    await store.setLead(lead(mode));
+    if (mode === "swarm") {
+      await shim("lead1", "brief", { brief: { title: "Todo", goal: "A todo list", requirements: ["three items"], acceptance: ["three lines"] }, roles: ["writer"] });
+      const pending = store.pendingBrief("lead1")!;
+      await store.setPendingBrief("lead1", { ...pending, confirmedBy: "panel" });
+    }
     let allowLaunch!: () => void;
     let startedLaunch!: () => void;
     const starting = new Promise<void>((resolve) => { startedLaunch = resolve; });
@@ -1160,12 +1213,14 @@ describe("dead lead notifications and cascade run shutdown", () => {
     const close = vi.spyOn(fake, "closeTerminal").mockResolvedValue(undefined);
     const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "" }), locale: () => "en", problems: () => [] });
 
-    const delegation = shim("lead1", "delegate", { tasks: [{ role: "writer", task: "Write" }] });
+    const kickoff = mode === "swarm"
+      ? shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" })
+      : shim("lead1", "delegate", { tasks: [{ role: "writer", task: "Write" }] });
     await starting;
     await api.endSession({ terminalId: "lead1" });
     allowLaunch();
 
-    expect((await delegation).text).toContain("session ended while the member was starting");
+    expect((await kickoff).text).toContain(mode === "swarm" ? "This team session has ended." : "session ended while the member was starting");
     expect(close).toHaveBeenCalledWith("term_m1");
     const run = store.leadRun("lead1", false);
     expect(run?.status).toBe("closed");

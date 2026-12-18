@@ -9,7 +9,25 @@ export function App() {
   const [session, setSession] = useState<DocSession | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    openDocument().then(setSession, (reason: Error) => setError(reason?.message === "no-document" ? t("editor.noDocument") : t("editor.loadFailed", { error: reason?.message ?? String(reason) })));
+    let cancelled = false;
+    let opened: DocSession | null = null;
+    openDocument().then(
+      (next) => {
+        if (cancelled) {
+          next.dispose?.();
+          return;
+        }
+        opened = next;
+        setSession(next);
+      },
+      (reason: Error) => {
+        if (!cancelled) setError(reason?.message === "no-document" ? t("editor.noDocument") : t("editor.loadFailed", { error: reason?.message ?? String(reason) }));
+      },
+    );
+    return () => {
+      cancelled = true;
+      opened?.dispose?.();
+    };
   }, []);
   if (error) {
     return (

@@ -14,9 +14,10 @@
 
 | Mode | Pattern | How it goes |
 | --- | --- | --- |
-| **Team** | MA-08, shared board | Intake with you first (the lead restates the request and asks), then a brief and a task plan you confirm. Members share a task board (dependencies, atomic claims, the plugin hands ready tasks to idle members), post on a team board (questions, findings, answers), claim the files they edit, optionally get their plans approved, and review each other's done tasks in a review round. |
+| **Team** | MA-08, shared board | Intake with you first (the lead restates the request and asks), then a brief and a task plan you confirm (or, with **Auto-approve** on, that start right away). Members share a task board (dependencies, atomic claims, the plugin hands ready tasks to idle members), post on a team board (questions, findings, answers), claim the files they edit, optionally get their plans approved, and review each other's done tasks in a review round. |
 | **Delegation** | MA-04, orchestrator–workers | The lead splits the request into self-contained packets, one per role; each member works alone in its own context and reports only to the lead, who sums up. |
-| **Auto** | | The lead picks team or delegation per request; the first run fixes the session to that mode. |
+| **Swarm** | MA-01, peer handoffs | The lead agrees a goal and success criteria with you, hands the goal to one entry member, and the work then passes between members (`agent-team handoff`, each carrying its progress) until they report back; the lead sums up. |
+| **Auto** | | The lead picks team, delegation or swarm per request; the first run fixes the session to that mode. |
 | **None** | | No members: the lead works alone. |
 
 Everything the team does is recorded as a **data flow**: who wrote into which part of the mode (the brief, the task board, plan approval, the board, file claims; or the split, the sub-agent contexts, the reports and the summary) and what each part handed to whom. The plugin shows it live.
@@ -46,7 +47,7 @@ Everything the team does is recorded as a **data flow**: who wrote into which pa
 - **Ensemble panel** (right sidebar, robot icon): the focused workspace's team session, its mode (switch it, or see it locked), the brief waiting for your **Confirm**, the members with their live state (click to show a member's terminal), and the run's data-flow diagram with a page per component. Members are named after their role, and each shows its agent CLI's mark with the model's mark on the corner.
   - **Start**: pick a team file of the project or a preset, write the request, choose this workspace or a **new worktree**, the mode and the language; or make an agent already running here the lead.
   - **Teams**: the project's team files (open one in the team editor), create a team, **plan a team with AI** (an agent reads the project, checks which agent CLIs you have and writes the team file), and the presets (edit one in the team editor, copy one to the project, rename or delete it). The list follows the files: after you save a team in the editor, a renamed team shows here within a few seconds, and the refresh button reads the files again right away.
-- **Team editor**: `.agents/teams/*.team.json` files open in a visual editor (Orca's Source view still shows the JSON): mode cards, language, the lead's agent/model/effort, fixed roles (folders, instructions) and the candidate pool (described by what each is good at and must not do), inline validation, undo/redo, **Save** (⌘S), **Save as preset**, **Start a session**. Edits reach Orca as you type; the file changes when you save it in Orca.
+- **Team editor**: `.agents/teams/*.team.json` files open in a visual editor (Orca's Source view still shows the JSON): mode cards, language, **Auto-approve**, the lead's agent/model/effort, fixed roles (folders, instructions) and the candidate pool (described by what each is good at and must not do), inline validation, undo/redo, **Save** (⌘S), **Save as preset**, **Start a session**. Edits reach Orca as you type; the file changes when you save it in Orca.
   - **Chat or terminal**: for an agent Orca can open as a chat, each runtime (lead, role, candidate) has an **Opens as** choice: **Chat (GUI)**, Orca's own chat client, or **Terminal (CLI)**. claude, codex, grok, cursor, kimi and copilot default to a chat; pi and opencode default to a terminal, because a pi chat starts and stays idle on Orca 1.4.261; dsh (DeepSeek Harness) also starts in a terminal, and a dsh member with a model is started as its chat, the only place Orca passes dsh a model. Where Orca refuses a chat, the agent starts in a terminal instead and the run says so. A chat has no PATH from the launch hook, so the plugin installs `agent-team` in `~/.local/bin` and its first message names that command (falling back to the plugin's full path if it could not be installed); the plugin's messages reach it as Orca mail.
   - **A model Orca won't pass**: when an agent can't take a model at launch (zcode, or dsh in a terminal), the plugin retries where the model works or without it, and the run says that the agent runs its own configured model instead.
   - **Models from Orca**: each model list offers the models Orca's own model picker shows for that agent, the ones of the account or gateway it runs on, with each model's name (for example `group/auto-claude-opus[1m]` · Claude Opus). The effort list follows the chosen model (Codex models that take `ultra` offer it). When Orca has no list for an agent yet, opening the list asks Orca to make one, as its picker does; an agent Orca can't list (not installed or signed in) keeps the plugin's suggestions, and the list says where it came from. Any model id can still be typed.
@@ -90,7 +91,7 @@ Orca plugins can't give agents new tools, so the plugin puts a command, `agent-t
 - The lead never waits in a command for its members: after handing out work it ends its turn, so its terminal or chat stays free while they work. The plugin messages it when it is needed: every member of a delegation batch has reported, a team round has finished, a plan waits for approval, a member writes to it, or a member waits for you on a permission prompt (it then tells you which one). `agent-team wait` returns at once with what has come in; a notice the lead was too busy for is sent when its turn ends, or by the minute sweep.
 - A member whose turn ends while it still holds a team-mode task (it waits for another member, or for a background command) keeps the task, and its last reply goes on the board as an update, not as "done". The plugin reminds it twice; after that the lead hears which task is still held and wakes the member or gives the task to someone else. The review round starts only once every task is done. `agent-team board '{"task":"T1"}'` (members: `agent-team read`) shows one task in full, with its whole result.
 - Turn ends come from Orca's agent status and, for Claude, its session transcript (`stop_reason: end_turn`), so an agent's idle status while it starts up is not taken for a finished turn.
-- Team mode's intake can't be skipped: `agent-team kickoff` needs your own words confirming the brief, found in the lead's transcript or on its screen after the brief was recorded, or your **Confirm** in the panel.
+- Team mode's intake can't be skipped: `agent-team kickoff` needs your own words confirming the brief, found in the lead's transcript or on its screen after the brief was recorded, or your **Confirm** in the panel. The one exception is a team with **Auto-approve** (`"autoApprove": true`): once the lead records the brief and task plan (`agent-team brief`), the team starts right away, and the run report notes that it was auto-approved.
 - State lives in `~/.orca-ensemble/<plugin>/` (sessions and runs), one folder for every version Orca installs: updating the plugin while a team runs keeps the team, and the agents it started still reach the new version. Team files live in the project, `.agents/teams/*.team.json`, shared through git. A run report opens on a small link file in `.agents/runs/`, which the plugin keeps out of git.
 
 **Native delegation.** When the lead runs `agent-team delegate` or `kickoff`, the plugin has that command run `orca agent launch` in the lead's own shell, so Orca treats the lead as the one delegating: each member shows in the lead's chat as **Handed off to agent**, exactly as when an agent in Orca launches another one itself. In delegation mode each task is also an Orca task assigned to its member (`orchestration task-create` and `dispatch`, without injecting another turn); when the member runs `agent-team report`, the plugin sends Orca's `worker_done` from the member's own shell, so the result shows in the lead's chat as **Update from worker** and Orca settles the task. Team-mode members work many turns (claims, reviews, mentions) and are tracked by the plugin. On an older Orca without `orca orchestration`, the plugin launches and reads members itself.
@@ -133,6 +134,7 @@ orca plugin dev load .        # asks you to approve its access once
   "name": "web",
   "goal": "Ship features in the web app end to end",
   "mode": "auto",
+  "autoApprove": false,
   "language": "en",
   "lead": { "agent": "claude", "model": "opus", "effort": "high" },
   "roles": [
@@ -145,7 +147,7 @@ orca plugin dev load .        # asks you to approve its access once
 }
 ```
 
-Roles own stable areas; candidates are a pool the lead assigns work to by their notes (and treats "do not give it" as a hard rule). Either may be empty, not both. `model` and `effort` are optional (the CLI's defaults). `language` is `zh`, `en`, or left out to follow Orca. `maxMembers` (optional, 1–16, default 8) is how many members a run may have: past it, a role that gets work later gets no member of its own, and a retired member (`agent-team role` with `remove`) frees its place.
+Roles own stable areas; candidates are a pool the lead assigns work to by their notes (and treats "do not give it" as a hard rule). Either may be empty, not both. `model` and `effort` are optional (the CLI's defaults). `language` is `zh`, `en`, or left out to follow Orca. `maxMembers` (optional, 1–16, default 8) is how many members a run may have: past it, a role that gets work later gets no member of its own, and a retired member (`agent-team role` with `remove`) frees its place. `autoApprove: true` starts a team-mode run as soon as the lead has divided the work among the members, without asking you to confirm the brief (off when left out).
 
 ### Development
 
@@ -166,8 +168,9 @@ Versions: each release is a git tag `vX.Y.Z`, the version in `orca-plugin.json` 
 
 | 模式 | 模式编号 | 过程 |
 | --- | --- | --- |
-| **团队** | MA-08，共享黑板 | 先需求对接：协调器复述需求、提问，再写出需求简报和任务计划，由你确认。成员共用任务板（依赖、原子认领、插件把就绪任务派给空闲成员），在团队黑板上提问、报告问题、回答，认领要改的文件，可选计划审批，最后一轮互相评审已完成的任务。 |
+| **团队** | MA-08，共享黑板 | 先需求对接：协调器复述需求、提问，再写出需求简报和任务计划，由你确认（开启**自动审批**后则直接开工）。成员共用任务板（依赖、原子认领、插件把就绪任务派给空闲成员），在团队黑板上提问、报告问题、回答，认领要改的文件，可选计划审批，最后一轮互相评审已完成的任务。 |
 | **委派** | MA-04，编排者-执行者 | 协调器把需求拆成独立的任务包，每个角色一个；成员各自在自己的上下文里完成，只向协调器汇报，协调器汇总。 |
+| **蜂群** | MA-01，对等交接 | 协调器与你商定目标和成功标准，把目标交给一个入口成员；工作在成员之间传递（`agent-team handoff`，每次附上当前进展），直到成员交回结果；协调器汇总。 |
 | **自动** | | 协调器按需求选择团队或委派；第一次运行后整个会话固定为该模式。 |
 | **无** | | 不启动成员，协调器独自完成。 |
 
@@ -195,7 +198,7 @@ Versions: each release is a git tag `vX.Y.Z`, the version in `orca-plugin.json` 
 - **「智能体团队」面板**（右侧边栏，机器人图标）：当前工作区的团队会话、协作模式（可切换，自动模式确定后显示锁定）、等你**确认**的需求简报、成员及实时状态（点击可打开成员终端）、运行的数据流图，每个组件都能点进详情。
   - **开始**：选项目里的团队文件或预设，写需求，选择在当前工作区或**新建 worktree**、模式和语言；也可以把当前工作区里已经在运行的 agent 设为协调器。
   - **团队**：项目里的团队文件（在团队编辑器里打开）、新建团队、**用 AI 规划团队**（一个 agent 阅读项目、查看你装了哪些 agent CLI，然后写出团队文件），以及预设（在团队编辑器里编辑、复制到项目、重命名或删除）。列表会跟着文件更新：在团队编辑器里保存之后，改过名的团队几秒内就会显示新名字；右上角的刷新按钮会立即重读文件。
-- **团队编辑器**：`.agents/teams/*.team.json` 会用可视化编辑器打开（Orca 的 Source 视图仍可看 JSON）：模式卡片、语言、协调器的 agent / 模型 / 推理强度、固定角色（目录、说明）和候选成员池（写清擅长什么、不要交给它什么），即时校验、撤销重做、**保存**（⌘S）、**另存为预设**、**开始会话**。编辑会实时交给 Orca，保存文件时才写入磁盘。
+- **团队编辑器**：`.agents/teams/*.team.json` 会用可视化编辑器打开（Orca 的 Source 视图仍可看 JSON）：模式卡片、语言、**自动审批**、协调器的 agent / 模型 / 推理强度、固定角色（目录、说明）和候选成员池（写清擅长什么、不要交给它什么），即时校验、撤销重做、**保存**（⌘S）、**另存为预设**、**开始会话**。编辑会实时交给 Orca，保存文件时才写入磁盘。
   - **图形界面或命令行**：对 Orca 能以聊天打开的智能体，协调器、角色和候选成员各有一个**打开方式**选项：**图形界面**（Orca 自带的聊天客户端）或**命令行**（终端）。claude、codex、grok、cursor、kimi、copilot 默认图形界面；pi 和 opencode 默认命令行，因为在 Orca 1.4.261 上 pi 的聊天会启动后不干活；dsh（DeepSeek Harness）也从终端启动，带模型的 dsh 成员会改以它的聊天启动，因为 Orca 只在聊天里给 dsh 传模型。选图形界面但 Orca 打不开时，会改用终端启动，运行结果里会写明。聊天没有启动钩子给的 PATH，所以插件把 `agent-team` 安装到 `~/.local/bin`，第一条消息直接让它用这个命令（装不上时才给插件的完整路径）；插件给它的消息以 Orca 邮件送达。
   - **Orca 不接受的模型**：智能体不能在启动时接收模型时（zcode，或终端里的 dsh），插件会改在能用的地方重试或去掉模型，运行结果里会说明它改用自己配置的模型。
   - **模型来自 Orca**：每个模型下拉列出的是 Orca 自己的模型选择器为该智能体显示的模型，也就是它所用账号或网关接入的模型，并附模型名称（例如 `group/auto-claude-opus[1m]` · Claude Opus）。推理强度跟随所选模型（支持 `ultra` 的 Codex 模型会多出这一档）。Orca 还没有某个智能体的列表时，打开下拉会请 Orca 去列，和它自己的选择器一样；Orca 列不出来的智能体（没装或没登录）保留插件自带的建议值，列表底部会注明来源。也可以直接输入任意模型 id。
@@ -239,7 +242,7 @@ Orca 插件不能给 agent 加工具，所以插件通过 `agent.launch.before` 
 - 协调器不会停在命令里等成员：派出工作后就结束本轮，成员工作期间它的终端或会话保持空闲。需要它时插件会给它发消息：委派的一批成员都已汇报、团队的一轮结束、有计划待审批、有成员给它留言，或有成员在等你处理权限请求（它会告诉你是哪一个）。`agent-team wait` 立即返回已收到的内容；协调器正忙时错过的通知，会在它这一轮结束或每分钟的巡检时补发。
 - 团队模式下，成员在手上还有任务时结束回合（比如在等别的成员，或在等后台命令），任务仍归它，它的最后回复会作为 update 而不是 done 贴到黑板上。插件会提醒它两次；之后协调器会收到哪个任务还被占着的通知，由它叫醒成员或把任务交给别人。所有任务完成后才进入互评轮。`agent-team board '{"task":"T1"}'`（成员用 `agent-team read`）可读取单个任务的全文和完整结果。
 - 回合结束依据 Orca 的 agent 状态，Claude 还会读取它的会话记录（`stop_reason: end_turn`），不会把启动时的空闲状态误当成完成。
-- 团队模式的需求对接不能跳过：`agent-team kickoff` 需要你在简报之后亲口确认的原话（从协调器的会话记录或屏幕里核对），或你在面板里按**确认**。
+- 团队模式的需求对接不能跳过：`agent-team kickoff` 需要你在简报之后亲口确认的原话（从协调器的会话记录或屏幕里核对），或你在面板里按**确认**。唯一的例外是开启了**自动审批**的团队（`"autoApprove": true`）：协调器记录需求简报和任务计划（`agent-team brief`）后团队直接开工，运行报告会注明这次是自动审批。
 - 状态保存在 `~/.orca-ensemble/<plugin>/`，Orca 安装的各个版本共用这一个目录：团队运行中更新插件，团队不会丢，已启动的 agent 也能连上新版本。团队文件保存在项目里的 `.agents/teams/*.team.json`，通过 git 共享。运行报告打开的是 `.agents/runs/` 下的小链接文件，插件会把它排除在 git 之外。
 
 **原生委派。** 协调者运行 `agent-team delegate` 或 `kickoff` 时，插件让这个命令在协调者自己的 shell 里执行 `orca agent launch`，所以在 Orca 看来是协调者自己在委派：每个成员都会在协调者的聊天里显示为「**已移交给智能体**」，和在 Orca 里让一个 agent 直接启动另一个 agent 时完全一样。委派模式下，每个任务还会登记为 Orca 任务并派给对应成员（`orchestration task-create` 和 `dispatch`，不额外注入回合）；成员运行 `agent-team report` 时，插件从成员自己的 shell 发出 Orca 的 `worker_done`，结果会在协调者的聊天里显示为「**来自工作者的更新**」，Orca 同时把任务标记为完成。团队模式的成员会有很多回合（认领、互评、被 @），由插件跟踪。没有 `orca orchestration` 的旧版 Orca 上，仍由插件自己启动和读取成员。
@@ -276,7 +279,7 @@ orca plugin dev load .        # 第一次需要批准权限
 
 ### 团队文件
 
-格式见上方英文部分的 [Team file](#team-file)。固定角色负责项目中稳定的区域；候选成员是一个模型池，协调器按描述分工（"不要交给它"的工作一律不给）。两者可以只有其一，但不能都为空。`model` 和 `effort` 可省略（用该 CLI 的默认值）；`language` 填 `zh`、`en`，或省略以跟随 Orca。`maxMembers`（可选，1–16，默认 8）是一次运行最多有多少成员：到了上限，后来才有任务的角色不再启动新成员；退役的成员（`agent-team role` 加 `remove`）会让出名额。
+格式见上方英文部分的 [Team file](#team-file)。固定角色负责项目中稳定的区域；候选成员是一个模型池，协调器按描述分工（"不要交给它"的工作一律不给）。两者可以只有其一，但不能都为空。`model` 和 `effort` 可省略（用该 CLI 的默认值）；`language` 填 `zh`、`en`，或省略以跟随 Orca。`maxMembers`（可选，1–16，默认 8）是一次运行最多有多少成员：到了上限，后来才有任务的角色不再启动新成员；退役的成员（`agent-team role` 加 `remove`）会让出名额。`autoApprove: true` 表示团队模式下协调器给成员分好工后直接开工，不再请你确认需求简报（省略即关闭）。
 
 ### 开发
 

@@ -7,13 +7,13 @@ import type { BoardTask, Run } from "./collab";
 import type { CollabMode } from "./modes";
 
 /** The parts of a collaboration mode that agents read from and write to. */
-export const RUN_COMPONENTS = ["brief", "tasks", "plans", "board", "claims", "split", "contexts", "reports", "summary"] as const;
+export const RUN_COMPONENTS = ["brief", "tasks", "plans", "board", "claims", "handoffs", "split", "contexts", "reports", "summary"] as const;
 export type RunComponent = (typeof RUN_COMPONENTS)[number];
 
 export const FLOW_ACTIONS = [
   "confirm", "publish", "deliver", "add", "update", "drop", "reopen", "claim", "assign", "done", "release", "reassign", "reject",
   "submit", "approve", "return", "verdict", "notify", "post", "read", "round", "conflict", "report", "collect", "close", "selfClaim",
-  "split", "followup", "warn", "start", "continue", "attention", "resume", "summarize",
+  "split", "followup", "warn", "start", "continue", "attention", "resume", "summarize", "handoff",
 ] as const;
 export type FlowAction = (typeof FLOW_ACTIONS)[number];
 
@@ -47,7 +47,9 @@ const FOLDED = new Set<FlowAction>(["read", "deliver"]);
 
 /** The components a run of the mode has, in the order the dashboard shows them. */
 export function componentsOf(mode: CollabMode): RunComponent[] {
-  return mode === "team" ? ["brief", "tasks", "plans", "board", "claims"] : ["split", "contexts", "reports", "summary"];
+  if (mode === "team") return ["brief", "tasks", "plans", "board", "claims"];
+  if (mode === "swarm") return ["brief", "handoffs", "board", "claims", "summary"];
+  return ["split", "contexts", "reports", "summary"];
 }
 
 const clip = (text: string | null | undefined, max: number) => {
@@ -90,11 +92,12 @@ export function traceRun(before: Run | null, after: Run, actor: FlowParty = "plu
   const events: NewEvent[] = [];
   const add = (component: RunComponent, action: FlowAction, direction: "in" | "out", from: FlowParty, to: string[] = [], subject = "", note = "") =>
     events.push({ component, action, direction, from, to, subject, note });
-  const prior: Run = before ?? { ...after, brief: null, members: [], posts: [], claims: [], tasks: [], batches: [], leadReadSeq: 0, leadInboxSeq: 0, notifiedRound: 0, round: after.round };
+  const prior: Run = before ?? { ...after, brief: null, members: [], posts: [], claims: [], tasks: [], batches: [], handoffs: [], leadReadSeq: 0, leadInboxSeq: 0, notifiedRound: 0, round: after.round };
   const delegation = after.mode === "delegation";
+  const swarm = after.mode === "swarm";
 
   // Delegation: each split of a request, the overlap check on it, and the lead's summary once the reports are in.
-  for (const batch of after.batches ?? []) {
+  for (const batch of delegation ? after.batches ?? [] : []) {
     const was = (prior.batches ?? []).find((entry) => entry.round === batch.round && entry.at === batch.at);
     if (!was) {
       if (batch.followUp) add("split", "followup", "in", "lead", [], String(batch.round), clip(batch.title, 120));
@@ -107,8 +110,29 @@ export function traceRun(before: Run | null, after: Run, actor: FlowParty = "plu
     }
   }
 
+  // Swarm: each handoff — the goal to the entry member, work passed between members, results returning to the lead,
+  // and the lead's summary to the user.
+  if (swarm) {
+    const lastHandoff = prior.handoffs.at(-1)?.seq ?? 0;
+    for (const handoff of after.handoffs.filter((entry) => entry.seq > lastHandoff)) {
+      const subject = handoff.taskId ?? `H${handoff.seq}`;
+      if (handoff.kind === "goal") {
+        add("handoffs", "assign", "out", "lead", [handoff.to], subject, clip(handoff.context, 140));
+        if (after.brief) add("brief", "deliver", "out", "lead", [handoff.to], "", "");
+      } else if (handoff.kind === "pass") {
+        add("handoffs", "handoff", "in", handoff.from, [handoff.to], subject, clip(handoff.context, 140));
+      } else if (handoff.kind === "return") {
+        add("handoffs", "report", "in", handoff.from, ["lead"], subject, clip(handoff.context, 140));
+      } else {
+        add("summary", "summarize", "in", "lead", [], subject, clip(handoff.context, 160));
+        add("summary", "deliver", "out", "lead", ["user"], subject, "");
+      }
+    }
+  }
+
   if (!prior.brief && after.brief) {
     if (after.brief.userConfirmation) add("brief", "confirm", "in", "user", [], "", clip(after.brief.userConfirmation, 160));
+    else if (after.brief.autoApproved) add("brief", "confirm", "in", "plugin", [], "", "");
     add("brief", "publish", "in", "lead", [], "", clip(after.brief.title, 120));
   }
 
@@ -150,11 +174,11 @@ export function traceRun(before: Run | null, after: Run, actor: FlowParty = "plu
   for (const [agentId, paths] of byAgent(after.claims.filter((claim) => !had.has(key(claim))))) add("claims", "claim", "in", agentId, [], paths.join(", "));
   for (const [agentId, paths] of byAgent(prior.claims.filter((claim) => !has.has(key(claim))))) add("claims", "release", "in", agentId, [], paths.join(", "));
 
-  // A team run's next round; a delegation run's next batch is its split instead.
-  if (before && after.round > prior.round && !delegation) {
+  // A team run's next round; a delegation run's next batch is its split instead, and a swarm has no rounds.
+  if (before && after.round > prior.round && !delegation && !swarm) {
     add("board", "round", "out", actor, after.members.filter((member) => member.state === "working").map((member) => member.agentId), String(after.round));
   }
-  if (before && prior.status === "active" && after.status === "closed") add(delegation ? "summary" : "tasks", "close", "in", actor);
+  if (before && prior.status === "active" && after.status === "closed") add(delegation || swarm ? "summary" : "tasks", "close", "in", actor);
   return events;
 }
 

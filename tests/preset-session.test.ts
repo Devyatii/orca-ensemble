@@ -111,3 +111,19 @@ describe("a preset in the team editor", () => {
     expect(names).toEqual(["one", "two"]);
   });
 });
+
+describe("auto-approve in a team file", () => {
+  it("is read, kept through the editor's draft, and left out when off", async () => {
+    const { decodeTeam, encodeTeam } = await import("../src/ui/team/draft");
+    const on = decodeTeam({ kind: "text", text: JSON.stringify({ ...base, autoApprove: true }) });
+    expect(on.kind === "team" && on.team.autoApprove).toBe(true);
+    const text = encodeTeam(on).text;
+    expect(JSON.parse(text).autoApprove).toBe(true);
+    const checked = checkTeam(JSON.parse(text));
+    expect(checked.ok && checked.team.autoApprove).toBe(true);
+    const off = decodeTeam({ kind: "text", text: JSON.stringify(base) });
+    expect(off.kind === "team" && off.team.autoApprove).toBeUndefined();
+    expect(encodeTeam(off).text).not.toContain("autoApprove");
+    expect(decodeTeam({ kind: "text", text: JSON.stringify({ ...base, autoApprove: "yes" }) }).kind).toBe("broken");
+  });
+});

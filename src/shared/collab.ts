@@ -16,8 +16,10 @@ export interface Brief {
   acceptance: string[];
   constraints: string[];
   outOfScope: string[];
-  /** The user's own words confirming the brief, quoted by the lead. */
+  /** The user's own words confirming the brief, quoted by the lead; empty when the team auto-approved it. */
   userConfirmation: string;
+  /** The team auto-approves briefs: the run started without asking the user. */
+  autoApproved?: boolean;
 }
 
 export interface BoardPost {
@@ -67,6 +69,11 @@ export interface RunMember {
   reminders: number;
   /** A round whose prompt couldn't reach it (it was busy in a turn of its own); it gets it once idle. 0 when none. */
   roundOwed: number;
+  /**
+   * Swarm: the seq of a handoff directed to this member that the plugin hasn't delivered yet; 0 when none. The plugin
+   * wakes it once idle, then clears this field.
+   */
+  handoffOwed: number;
 }
 
 export interface Claim {
@@ -139,6 +146,22 @@ export interface DelegationBatch {
 }
 
 /**
+ * One handoff of a swarm run (MA-01): the goal going from the lead to the entry member, a task with its progress going
+ * from one member to the next, a member's finished result going back to the lead, and the lead's summary to the user.
+ */
+export interface Handoff {
+  seq: number;
+  at: string;
+  from: string;
+  to: string;
+  /** The task handed over; null for the goal, a returned result or the summary. */
+  taskId: string | null;
+  kind: "goal" | "pass" | "return" | "summary";
+  /** What the handing agent passes along: the goal and success criteria, or the progress so far. */
+  context: string;
+}
+
+/**
  * A task as the lead or a member describes it. `after` names the tasks it waits for: ids such as T2, or the 1-based
  * position of an earlier task in the same list.
  */
@@ -191,6 +214,8 @@ export interface Run {
   eventSeq: number;
   /** Delegation runs: each split of a request into packets, and its summary. */
   batches: DelegationBatch[];
+  /** Swarm runs: each handoff — the goal to the entry member, a task passed between members, results returned to the lead. */
+  handoffs: Handoff[];
 }
 
 /** Wake-ups a member can get for posts addressed to it, per round. */
@@ -262,6 +287,7 @@ export function createRun(input: { id: string; leadAgentId: string; workspaceId:
     events: [],
     eventSeq: 0,
     batches: [],
+    handoffs: [],
   };
 }
 
@@ -275,9 +301,10 @@ export function normalizeRun(run: Run): Run {
     leadMailNotified: run.leadMailNotified ?? run.leadInboxSeq ?? 0,
     events: Array.isArray(run.events) ? run.events : [],
     batches: Array.isArray(run.batches) ? run.batches : [],
+    handoffs: Array.isArray((run as { handoffs?: unknown }).handoffs) ? (run as { handoffs: Handoff[] }).handoffs : [],
     eventSeq: run.eventSeq ?? (Array.isArray(run.events) ? run.events.at(-1)?.seq ?? 0 : 0),
     tasks: (Array.isArray(run.tasks) ? run.tasks : []).map((task) => ({ ...task, plan: task.plan ? { ...task.plan, delivered: task.plan.delivered ?? true } : null, feedback: task.feedback ?? "", returnedBy: task.returnedBy ?? null })),
-    members: run.members.map((member) => ({ ...member, dispatches: member.dispatches ?? 0, inboxSeq: member.inboxSeq ?? 0, retired: member.retired ?? false, attentionTold: member.attentionTold ?? "", reminders: member.reminders ?? 0, roundOwed: member.roundOwed ?? 0 })),
+    members: run.members.map((member) => ({ ...member, dispatches: member.dispatches ?? 0, inboxSeq: member.inboxSeq ?? 0, retired: member.retired ?? false, attentionTold: member.attentionTold ?? "", reminders: member.reminders ?? 0, roundOwed: member.roundOwed ?? 0, handoffOwed: member.handoffOwed ?? 0 })),
   };
 }
 
@@ -291,7 +318,7 @@ export function updateMember(run: Run, agentId: string, patch: Partial<RunMember
 
 /** Adds the member, or puts an existing one back to work on the new task. */
 export function upsertMember(run: Run, member: Pick<RunMember, "role" | "agentId" | "title" | "task">, now: string): Run {
-  const fresh: RunMember = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false, attentionTold: "", reminders: 0, roundOwed: 0 };
+  const fresh: RunMember = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false, attentionTold: "", reminders: 0, roundOwed: 0, handoffOwed: 0 };
   const exists = memberOf(run, member.agentId) !== undefined;
   return { ...run, updatedAt: now, members: exists ? run.members.map((entry) => (entry.agentId === member.agentId ? fresh : entry)) : [...run.members, fresh] };
 }
@@ -363,11 +390,23 @@ export function roundComplete(run: Run): boolean {
 
 /** Every member finished the run's last round or batch and no open task is waiting for an idle member; a follow-up may still reopen it. */
 export function runFinished(run: Run): boolean {
-  return roundComplete(run) && (run.mode === "delegation" || (run.round >= run.rounds && !dispatchPlan(run).length && !pendingPlans(run).length && !undeliveredVerdicts(run).length && !owingMembers(run).length));
+  if (!roundComplete(run)) return false;
+  if (run.mode === "delegation") return true;
+  if (run.mode === "swarm") return !openTasks(run).length && !openHandoffs(run).length;
+  return run.round >= run.rounds && !dispatchPlan(run).length && !pendingPlans(run).length && !undeliveredVerdicts(run).length && !owingMembers(run).length;
 }
 
 export function workingMembers(run: Run): RunMember[] {
   return run.members.filter(busy);
+}
+
+/** Handoffs in a swarm run that are still in flight (goal/pass not yet returned or delivered). */
+export function openHandoffs(run: Run): Handoff[] {
+  if (run.mode !== "swarm") return [];
+  // A handoff is open if it has kind "goal" or "pass" and no corresponding "return" or "summary" came after it.
+  const done = run.handoffs.some((h) => h.kind === "return" || h.kind === "summary");
+  if (done) return [];
+  return run.handoffs.filter((h) => h.kind === "goal" || h.kind === "pass");
 }
 
 /** Tasks still to do: open, or being done. */
@@ -383,15 +422,15 @@ export function heldTasks(run: Run, agentId: string): BoardTask[] {
   return run.tasks.filter((task) => task.owner === agentId && task.state === "doing" && !waitsForVerdict(task));
 }
 
-/** Idle members of a team run the plugin wakes: a round prompt couldn't reach them, or they hold a task and have reminders left. */
+/** Idle members of a team or swarm run the plugin wakes: a round prompt couldn't reach them, or they hold a task and have reminders left. */
 export function owingMembers(run: Run): string[] {
-  if (run.mode !== "team" || run.status !== "active") return [];
+  if ((run.mode !== "team" && run.mode !== "swarm") || run.status !== "active") return [];
   return run.members.filter((member) => member.state === "done" && !member.retired && (member.roundOwed === run.round || (heldTasks(run, member.agentId).length > 0 && member.reminders < MAX_REMINDERS))).map((member) => member.agentId);
 }
 
 /** Tasks held by members that are idle and were reminded as often as they get: the lead wakes them or reassigns the tasks. */
 export function stalledTasks(run: Run): BoardTask[] {
-  if (run.mode !== "team") return [];
+  if (run.mode !== "team" && run.mode !== "swarm") return [];
   return run.tasks.filter((task) => task.state === "doing" && !waitsForVerdict(task) && memberOf(run, task.owner ?? "")?.state === "done");
 }
 
@@ -403,6 +442,8 @@ export type NextStep =
   | { kind: "next-round"; round: number }
   /** Wake idle members that still hold a task, or that a round's prompt couldn't reach while they were busy. */
   | { kind: "remind"; agentIds: string[] }
+  /** Swarm: deliver a pending handoff to its receiver (wake the member with the handoff context). */
+  | { kind: "deliver-handoff"; handoffSeqs: number[] }
   /** Wake the lead for posts addressed to it (up to `mail`) and members that need attention. */
   | { kind: "tell-lead"; mail: number; attention: string[] }
   | { kind: "notify-lead" };
@@ -441,6 +482,14 @@ export function nextStep(run: Run): NextStep {
     if (tell) return tell;
     // The round can't end while plans wait for the lead's verdict, or a verdict waits for its owner.
     if (plans.length || verdicts.length) return { kind: "none" };
+  }
+  if (run.mode === "swarm") {
+    // Deliver pending handoffs to their receivers before anything else.
+    const pending = undeliveredHandoffs(run);
+    if (pending.length) return { kind: "deliver-handoff", handoffSeqs: pending.map((h) => h.seq) };
+    // Wake members that received a handoff but are idle (the delivery woke them; this covers a retry).
+    const remind = owingMembers(run);
+    if (remind.length) return { kind: "remind", agentIds: remind };
   }
   if (tell) return tell;
   if (!roundComplete(run)) return { kind: "none" };
@@ -511,6 +560,44 @@ export function summarizeBatch(run: Run, text: string, now: string): Run {
   return { ...run, updatedAt: now, batches: run.batches.map((entry) => (entry === batch ? { ...entry, summary: excerpt(text, 8000), summaryAt: now } : entry)) };
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Swarm handoffs
+
+/** Appends a handoff record and marks its receiver as owing it, so the plugin delivers it once the member is idle. */
+export function addHandoff(run: Run, handoff: Omit<Handoff, "seq">, now: string): { run: Run; handoff: Handoff } {
+  const seq = (run.handoffs.at(-1)?.seq ?? 0) + 1;
+  const fresh: Handoff = { ...handoff, seq };
+  let next = { ...run, updatedAt: now, handoffs: [...run.handoffs, fresh] };
+  if (handoff.kind === "goal" || handoff.kind === "pass") {
+    next = { ...next, members: next.members.map((member) => (member.agentId === handoff.to ? { ...member, handoffOwed: seq } : member)) };
+  }
+  return { run: next, handoff: fresh };
+}
+
+/** Handoffs the plugin hasn't delivered yet: a member still owes the seq. */
+export function undeliveredHandoffs(run: Run): Handoff[] {
+  const owed = new Set(run.members.filter((member) => member.handoffOwed > 0).map((member) => member.handoffOwed));
+  return run.handoffs.filter((handoff) => owed.has(handoff.seq));
+}
+
+/** Clears a delivered handoff's owed marker; the caller puts the receiver back to work itself. */
+export function markHandoffDelivered(run: Run, seq: number, now: string): Run {
+  return { ...run, updatedAt: now, members: run.members.map((member) => (member.handoffOwed === seq ? { ...member, handoffOwed: 0 } : member)) };
+}
+
+/** A swarm member's finished result going back to the lead, who collects and sums up. */
+export function returnToLead(run: Run, agentId: string, text: string, now: string): Run {
+  return addHandoff(run, { at: now, from: agentId, to: run.leadAgentId, taskId: null, kind: "return", context: excerpt(text, 4000) }, now).run;
+}
+
+/** Records the lead's reply after collecting a swarm's returns as the run's summary. */
+export function summarizeSwarm(run: Run, text: string, now: string): Run {
+  if (run.mode !== "swarm" || run.handoffs.some((handoff) => handoff.kind === "summary")) return run;
+  const returned = run.handoffs.filter((handoff) => handoff.kind === "return");
+  if (!returned.length) return run;
+  return addHandoff(run, { at: now, from: run.leadAgentId, to: run.leadAgentId, taskId: null, kind: "summary", context: excerpt(text, 8000) }, now).run;
+}
+
 /** The lead has seen every finished member's result, and the posts up to `readSeq` (all of them when omitted). */
 export function markCollected(run: Run, now: string, readSeq?: number): Run {
   return { ...run, updatedAt: now, leadReadSeq: Math.max(run.leadReadSeq, readSeq ?? run.posts.at(-1)?.seq ?? 0), members: run.members.map((member) => (busy(member) ? member : { ...member, collected: true })) };
@@ -528,7 +615,7 @@ export function finishMember(run: Run, agentId: string, outcome: "completed" | "
   if (!member) return run;
   const zh = run.language === "zh";
   const result = excerpt(lastMessage, 4000) || null;
-  if (run.mode === "team" && outcome === "completed" && !member.retired && (member.roundOwed === run.round || heldTasks(run, agentId).length > 0)) {
+  if ((run.mode === "team" || run.mode === "swarm") && outcome === "completed" && !member.retired && (member.roundOwed === run.round || heldTasks(run, agentId).length > 0)) {
     return updateMember(run, agentId, { state: "done", result, collected: false }, now);
   }
   let next = updateMember(run, agentId, { state: outcome === "failed" ? "failed" : "done", result, collected: false, roundOwed: 0 }, now);
@@ -919,7 +1006,7 @@ const WORDS = {
     run: (id: string, mode: string, pattern: string, title: string) => `Run ${id} (${mode} mode, ${pattern}) "${title}"`,
     roundOf: (round: number, rounds: number) => `round ${round} of ${rounds}`, batch: (round: number) => `batch ${round}`,
     task: "task", claims: "Claims", noMembers: "no members yet", board: (count: number, unread: number) => `Board: ${count} posts, ${unread} unread.`,
-    mode: { team: "team", delegation: "delegation" } as Record<CollabMode, string>,
+    mode: { team: "team", delegation: "delegation", swarm: "swarm" } as Record<CollabMode, string>,
     colon: ": ", comma: ", ", paren: (text: string) => ` (${text})`,
     shortened: (readOne: string) => `(Results and plans are shortened here. Read one task in full: ${readOne}.)`,
     detail: { role: "Role", owner: "Owner", after: "After", addedBy: "Added by", updated: "Updated", detail: "Detail", result: "Result", plan: "Plan", leadSaid: "The lead", sentBack: "Sent back", waiting: "waiting for" },
@@ -937,7 +1024,7 @@ const WORDS = {
     run: (id: string, mode: string, pattern: string, title: string) => `运行 ${id}（${mode}模式，${pattern}）「${title}」`,
     roundOf: (round: number, rounds: number) => `第 ${round}/${rounds} 轮`, batch: (round: number) => `第 ${round} 批`,
     task: "任务", claims: "已认领", noMembers: "还没有成员", board: (count: number, unread: number) => `黑板：${count} 条帖子，${unread} 条未读。`,
-    mode: { team: "团队", delegation: "委派" } as Record<CollabMode, string>,
+    mode: { team: "团队", delegation: "委派", swarm: "蜂群" } as Record<CollabMode, string>,
     colon: "：", comma: "，", paren: (text: string) => `（${text}）`,
     shortened: (readOne: string) => `（以上结果和计划有删节。读取单个任务全文：${readOne}。）`,
     detail: { role: "角色", owner: "负责人", after: "依赖", addedBy: "创建者", updated: "更新于", detail: "说明", result: "结果", plan: "计划", leadSaid: "协调器", sentBack: "被打回", waiting: "等待中" },
@@ -1048,10 +1135,10 @@ export function runSummary(run: Run, readOne?: string): string {
   const lang = run.language ?? "en";
   const w = WORDS[lang];
   const state = run.status === "closed" ? w.runState.closed : runFinished(run) ? w.runState.finished : w.runState.progress;
-  const head = `${w.run(run.id, w.mode[run.mode], MODE_SPECS[run.mode].pattern, run.title)} · ${state} · ${run.mode === "team" ? w.roundOf(run.round, run.rounds) : w.batch(run.round)}`;
+  const head = `${w.run(run.id, w.mode[run.mode], MODE_SPECS[run.mode].pattern, run.title)} · ${state} · ${run.mode === "team" ? w.roundOf(run.round, run.rounds) : run.mode === "swarm" ? `${run.handoffs.length} handoffs` : w.batch(run.round)}`;
   const members = run.members.map((member) => `- ${memberName(member, lang === "zh")}: ${w.memberState[member.state]}${member.task ? ` · ${w.task}: ${excerpt(member.task, 120)}` : ""}`);
   const claims = run.claims.length ? [`${w.claims}:`, ...run.claims.map((claim) => `- ${claim.role}: ${claim.path || "."}`)] : [];
-  return [head, ...(members.length ? members : [`- ${w.noMembers}`]), ...claims, run.tasks.length ? taskBoardText(run, lang, readOne) : "", run.mode === "team" ? w.board(run.posts.length, run.posts.filter((post) => post.seq > run.leadReadSeq).length) : ""].filter(Boolean).join("\n");
+  return [head, ...(members.length ? members : [`- ${w.noMembers}`]), ...claims, run.tasks.length ? taskBoardText(run, lang, readOne) : "", (run.mode === "team" || run.mode === "swarm") ? w.board(run.posts.length, run.posts.filter((post) => post.seq > run.leadReadSeq).length) : ""].filter(Boolean).join("\n");
 }
 
 const squash = (text: string) => text.toLowerCase().replace(/\s+/g, " ").replace(/^["'“”「」『』]+|["'“”「」『』]+$/g, "").trim();

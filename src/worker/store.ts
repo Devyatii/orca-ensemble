@@ -39,7 +39,8 @@ export interface LeadSession {
   mode: TeamMode | null;
   locked: CollabMode | null;
   roles: SessionRole[];
-  brief: (PendingBrief & { confirmedBy?: "panel"; transcript?: string[]; chat?: string[] }) | null;
+  /** `confirmedBy`: the user pressed Confirm in the panel, or the team auto-approves briefs. */
+  brief: (PendingBrief & { confirmedBy?: "panel" | "auto"; transcript?: string[]; chat?: string[] }) | null;
   agentSessionId: string | null;
   createdAt: string;
   endedAt: string | null;

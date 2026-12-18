@@ -33,7 +33,7 @@ const brief: Brief = {
   userConfirmation: "好的，开始吧",
 };
 
-function makeRun(planApproval: boolean, mode: "team" | "delegation" = "team"): Run {
+function makeRun(planApproval: boolean, mode: "team" | "delegation" | "swarm" = "team"): Run {
   let run = createRun({ id: "R1A2B3C4D", leadAgentId: "lead", workspaceId: "w", mode, title: "Login", planApproval, brief, language: "zh", now: NOW });
   run = upsertMember(run, { role: "api", agentId: "a1", title: "api", task: "" }, NOW);
   run = upsertMember(run, { role: "fast", agentId: "f1", title: "fast", task: "" }, NOW);
@@ -69,6 +69,7 @@ function cases(): Array<[string, string, string]> {
   return [
     both("orchestratorPrompt", (m) => m.orchestratorPrompt, team, ".agents/teams/web.team.json"),
     both("orchestratorPrompt (no roles)", (m) => m.orchestratorPrompt, bare, "preset web"),
+    both("orchestratorPrompt (auto-approve)", (m) => m.orchestratorPrompt, { ...team, autoApprove: true }, ".agents/teams/web.team.json"),
     both("leadStartPrompt (request)", (m) => m.leadStartPrompt, team, "web", "Add a login page"),
     both("leadStartPrompt (no request)", (m) => m.leadStartPrompt, team, "web", "  "),
     both("teamChangedMessage", (m) => m.teamChangedMessage, team, "web.team.json"),
@@ -92,6 +93,9 @@ function cases(): Array<[string, string, string]> {
     both("broadcastPrompt (role)", (m) => m.broadcastPrompt, plain, "Use the new schema.", "api"),
     both("leadNoticePrompt (team)", (m) => m.leadNoticePrompt, plain),
     both("leadNoticePrompt (delegation)", (m) => m.leadNoticePrompt, delegation),
+    both("leadNoticePrompt (swarm)", (m) => m.leadNoticePrompt, makeRun(false, "swarm")),
+    both("swarmKickoffPrompt", (m) => m.swarmKickoffPrompt, makeRun(false, "swarm"), brief, [role, freeRole], role, ""),
+    both("handoffPrompt", (m) => m.handoffPrompt, makeRun(false, "swarm"), "api", "Add login endpoint", "Done the schema, need the handler."),
     both("planWaitingPrompt", (m) => m.planWaitingPrompt, gated, approved),
     both("leadAttentionPrompt", (m) => m.leadAttentionPrompt, plain, [{ ...post, to: ["lead"] }], [{ ...plain.members[0]!, state: "attention" as const }]),
     both("leadAttentionPrompt (mail only)", (m) => m.leadAttentionPrompt, plain, [{ ...post, to: ["lead"] }], []),
@@ -191,5 +195,15 @@ describe("Chinese prompts", () => {
 
   it("has no em dash pair anywhere in the source", () => {
     expect(readFileSync(new URL("../src/shared/prompt-zh.ts", import.meta.url), "utf8")).not.toContain("——");
+  });
+});
+
+describe("auto-approve in the lead's instructions", () => {
+  it("tells the lead that recording the brief starts the team, only when the team sets it", () => {
+    const team = makeTeam();
+    expect(en.orchestratorPrompt({ ...team, autoApprove: true }, "web")).toContain("This team auto-approves briefs");
+    expect(zh.orchestratorPrompt({ ...team, autoApprove: true }, "web")).toContain("本团队开启了自动审批");
+    expect(en.orchestratorPrompt(team, "web")).not.toContain("auto-approves");
+    expect(en.orchestratorPrompt(team, "web")).toContain("Only after the user replies to confirm it");
   });
 });
