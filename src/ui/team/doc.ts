@@ -10,6 +10,7 @@ export interface DocSession {
   /** Saves now: edits waiting for a save go to the file instead of waiting for Orca's next one. */
   flush(): Promise<void>;
   onReplace(handler: (value: Draft) => void): { dispose(): void };
+  dispose?(): void;
 }
 
 type Content = { kind: "text"; text: string };
@@ -29,15 +30,22 @@ async function fallbackSession(doc: NonNullable<ReturnType<typeof orca>["documen
   let baseVersion = latest.version;
   let value = decodeTeam(latest.content);
   let dirty = false;
+  let disposed = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let inFlight: Promise<void> | null = null;
   const replaced = new Set<(value: Draft) => void>();
   const emit = (next: Draft) => replaced.forEach((handler) => handler(next));
 
-  doc.onDidChange((next) => {
-    if (next.version === latest.version) return;
+  const didChange = doc.onDidChange((next) => {
+    if (disposed || (next.version === latest.version && next.readOnly === latest.readOnly)) return;
     latest = next;
-    if (dirty || inFlight) return;
+    if (next.readOnly) {
+      dirty = false;
+      if (timer) clearTimeout(timer);
+      timer = null;
+    } else if (dirty || inFlight) {
+      return;
+    }
     baseVersion = next.version;
     value = decodeTeam(next.content as Content);
     emit(value);
@@ -46,12 +54,19 @@ async function fallbackSession(doc: NonNullable<ReturnType<typeof orca>["documen
   function send(): Promise<void> {
     if (timer) clearTimeout(timer);
     timer = null;
-    if (!dirty || latest.readOnly) return Promise.resolve();
+    if (disposed || !dirty || latest.readOnly) return Promise.resolve();
     const sent = value;
     dirty = false;
     const attempt = doc
       .applyEdit({ baseVersion, content: encodeTeam(sent) })
-      .then(() => undefined)
+      .then(() => {
+        if (disposed || latest.version === baseVersion) return;
+        baseVersion = latest.version;
+        if (!dirty) {
+          value = decodeTeam(latest.content as Content);
+          emit(value);
+        }
+      })
       .catch((error: { code?: string }) => {
         if (error?.code !== "conflict") throw error;
         // The file changed outside: it wins, as Orca's own session does without a merge.
@@ -61,12 +76,30 @@ async function fallbackSession(doc: NonNullable<ReturnType<typeof orca>["documen
         emit(value);
       })
       .finally(() => {
-        inFlight = null;
-        if (dirty) void send().catch(() => undefined);
+        if (inFlight === attempt) inFlight = null;
+        if (!disposed && dirty) void send().catch(() => undefined);
       });
     inFlight = attempt;
     return attempt;
   }
+
+  async function flush(): Promise<void> {
+    if (disposed) return;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    while (!disposed) {
+      if (inFlight) {
+        await inFlight;
+        continue;
+      }
+      if (!dirty || latest.readOnly) break;
+      await send();
+    }
+  }
+
+  const flushSub = typeof orca()?.on === "function" ? orca().on("editor.flush", () => flush().catch(() => undefined)) : { dispose() {} };
 
   return {
     get value() {
@@ -76,22 +109,28 @@ async function fallbackSession(doc: NonNullable<ReturnType<typeof orca>["documen
       return latest.readOnly;
     },
     change(next) {
-      if (latest.readOnly) return;
+      if (disposed || latest.readOnly) return;
       value = next;
       dirty = true;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;
-        if (!inFlight) void send().catch(() => undefined);
+        if (!disposed && !inFlight) void send().catch(() => undefined);
       }, 250);
     },
-    async flush() {
-      if (inFlight) await inFlight;
-      await send();
-    },
+    flush,
     onReplace(handler) {
       replaced.add(handler);
       return { dispose: () => replaced.delete(handler) };
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      didChange.dispose();
+      flushSub.dispose();
+      replaced.clear();
     },
   };
 }
