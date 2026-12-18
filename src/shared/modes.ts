@@ -2,7 +2,7 @@
 // keeps it for the whole session). Each mode is a pattern from the multi-agent catalogue (MA-xx).
 
 /** The modes a collaboration run can use. */
-export const COLLAB_MODES = ["team", "delegation"] as const;
+export const COLLAB_MODES = ["team", "delegation", "swarm"] as const;
 export type CollabMode = (typeof COLLAB_MODES)[number];
 
 /** What a team or a session can be set to: one mode, "auto" to pick one, or "none" for no collaboration. */
@@ -39,6 +39,14 @@ export const MODE_SPECS: Record<CollabMode, ModeSpec> = {
     visibility: "isolated",
     fit: "the request splits into parts with clear owners that can be done without talking to each other (independent features, research per area, read-only exploration)",
     unfit: "parts that must agree on shared details while they are built, or many parts writing the same files",
+  },
+  swarm: {
+    id: "swarm",
+    pattern: "MA-01",
+    intake: true,
+    visibility: "shared",
+    fit: "the request unfolds as it is worked on — the next step depends on what the previous agent found, roles and boundaries aren't predictable up front, and passing the work along is cheaper than planning every part in advance",
+    unfit: "work that splits cleanly into independent parts with known owners (use delegation instead)",
   },
 };
 
@@ -84,6 +92,7 @@ export const MEMBER_TOOLS = {
   post: `${TEAM_BIN} post`,
   claim: `${TEAM_BIN} claim`,
   task: `${TEAM_BIN} task`,
+  handoff: `${TEAM_BIN} handoff`,
   report: `${TEAM_BIN} report`,
 } as const;
 

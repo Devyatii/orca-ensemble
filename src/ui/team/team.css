@@ -81,6 +81,7 @@
 .te-mode.m-auto { --tone: var(--c-summary); }
 .te-mode.m-team { --tone: var(--c-board); }
 .te-mode.m-delegation { --tone: var(--c-split); }
+.te-mode.m-swarm { --tone: var(--c-handoffs); }
 .te-mode:hover:not(:disabled) { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
 .te-mode.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 6%, var(--card)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 17%, transparent); }
 .te-mode:disabled { cursor: default; }
@@ -97,6 +98,9 @@
 .te-lang { display: flex; align-items: center; gap: 12px 18px; margin-top: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); flex-wrap: wrap; }
 .te-lang .seg { flex: none; }
 .te-lang .te-size { width: 84px; flex: none; }
+.te-auto { cursor: pointer; align-items: flex-start; }
+.te-auto input { margin: 3px 0 0; flex: none; cursor: pointer; }
+.te-auto.off .grow { opacity: .6; }
 .te-label-strong { display: flex; align-items: center; gap: 7px; font-weight: 650; }
 .te-label-strong svg { color: var(--muted-fg); }
 

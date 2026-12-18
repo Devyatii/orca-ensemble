@@ -20,6 +20,7 @@ export const COMPONENT_ICON: Record<RunComponent, string> = {
   plans: "clipboard",
   board: "messages",
   claims: "file-lock",
+  handoffs: "share-2",
   split: "split",
   contexts: "boxes",
   reports: "inbox",
@@ -108,6 +109,13 @@ export function summaryOf(component: RunComponent, run: RunView, pending: Pendin
       return t("flow.summary.board", { count: run.postCount });
     case "claims":
       return run.claims.length ? t("flow.summary.claims", { count: run.claims.length }) : t("flow.summary.claimsNone");
+    case "handoffs": {
+      const handoffs = run.handoffs ?? [];
+      if (!handoffs.length) return t("flow.summary.handoffsNone");
+      const passed = handoffs.filter((handoff) => handoff.kind === "pass").length;
+      const returned = handoffs.filter((handoff) => handoff.kind === "return").length;
+      return t("flow.summary.handoffs", { count: handoffs.length, passed, returned });
+    }
     case "reports":
       return t("flow.summary.reports", { done: run.members.filter((member) => member.state === "done" || member.state === "failed").length, total: run.members.length });
     case "split": {
@@ -148,6 +156,7 @@ export function overviewOf(run: RunDetail): RunView {
     claims: run.claims.map((claim) => ({ role: claim.role, path: claim.path })),
     events: run.events,
     batches: run.batches.map((batch) => ({ round: batch.round, title: batch.title, packets: batch.taskIds.length, warnings: batch.warnings.length, followUp: batch.followUp, summarized: batch.summaryAt !== null })),
+    handoffs: run.handoffs,
   };
 }
 

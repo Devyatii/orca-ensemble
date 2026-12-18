@@ -56,6 +56,7 @@ export function runView(run: Run, memberOf: (agentId: string) => { agent: string
     claims: run.claims.map((claim) => ({ role: claim.role, path: claim.path || "." })),
     events: run.events.slice(-60),
     batches: run.batches.map((batch) => ({ round: batch.round, title: excerpt(batch.title, 120), packets: batch.taskIds.length, warnings: batch.warnings.length, followUp: batch.followUp, summarized: batch.summaryAt !== null })),
+    handoffs: run.handoffs.map((handoff) => ({ seq: handoff.seq, at: handoff.at, from: handoff.from, to: handoff.to, taskId: handoff.taskId, kind: handoff.kind, context: excerpt(handoff.context, 300) })),
   };
 }
 
@@ -84,6 +85,7 @@ function detailView(run: Run, deps: ApiDeps): RunDetail {
     claims: run.claims.map((claim) => ({ ...claim, path: claim.path || "." })),
     events: run.events,
     batches: run.batches.map((batch) => ({ ...batch })),
+    handoffs: run.handoffs.map((handoff) => ({ ...handoff })),
   };
 }
 
@@ -97,7 +99,7 @@ function pendingView(lead: LeadSession): PendingBriefView | null {
     planApproval: pending.planApproval,
     tasks: (pending.tasks ?? []).map((task) => ({ title: task.title, detail: task.detail ?? "", role: task.role ?? null, after: (task.after ?? []).map(String), files: task.files ?? [] })),
     at: pending.at,
-    confirmed: pending.confirmedBy === "panel",
+    confirmed: !!pending.confirmedBy,
   };
 }
 

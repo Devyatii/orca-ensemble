@@ -22,6 +22,8 @@ export interface RunView {
   claims: { role: string; path: string }[];
   events: RunEvent[];
   batches: { round: number; title: string; packets: number; warnings: number; followUp: boolean; summarized: boolean }[];
+  /** Swarm runs: each handoff between agents (the goal, a pass between members, a result back, the lead's summary). */
+  handoffs: { seq: number; at: string; from: string; to: string; taskId: string | null; kind: "goal" | "pass" | "return" | "summary"; context: string }[];
 }
 
 export interface RunDetail {
@@ -38,7 +40,7 @@ export interface RunDetail {
   language: PromptLanguage;
   createdAt: string;
   updatedAt: string;
-  brief: { title: string; goal: string; requirements: string[]; acceptance: string[]; constraints: string[]; outOfScope: string[]; userConfirmation: string } | null;
+  brief: { title: string; goal: string; requirements: string[]; acceptance: string[]; constraints: string[]; outOfScope: string[]; userConfirmation: string; autoApproved?: boolean } | null;
   leadReadSeq: number;
   members: { role: string; agentId: string; title: string; state: "working" | "done" | "attention" | "failed"; task: string; result: string | null; collected: boolean; readSeq: number; inboxSeq: number; retired: boolean; dispatchedAt: string; agent: string | null; model: string | null; live: string | null }[];
   tasks: { id: string; title: string; detail: string; role: string | null; deps: string[]; waitingOn: string[]; files: string[]; state: "todo" | "doing" | "done" | "dropped"; owner: string | null; ownerTitle: string | null; result: string; plan: { text: string; status: "pending" | "approved" | "rejected"; feedback: string; delivered: boolean } | null; feedback: string; createdBy: string; updatedAt: string }[];
@@ -46,6 +48,8 @@ export interface RunDetail {
   claims: { role: string; agentId: string; path: string; at: string }[];
   events: RunEvent[];
   batches: { round: number; title: string; reason: string; at: string; taskIds: string[]; warnings: string[]; followUp: boolean; summary: string; summaryAt: string | null }[];
+  /** Swarm runs: each handoff between agents. */
+  handoffs: { seq: number; at: string; from: string; to: string; taskId: string | null; kind: "goal" | "pass" | "return" | "summary"; context: string }[];
 }
 
 export interface PendingBriefView {

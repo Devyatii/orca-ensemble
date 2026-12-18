@@ -141,16 +141,16 @@ function Header({ run, now, leadId, refreshing, loadedAt, onRefresh }: { run: Ru
   return (
     <header className="r-head">
       <div className="r-head-main">
-        <span className="r-head-icon" style={tint(run.mode === "team" ? "var(--c-tasks)" : "var(--c-split)")}><Icon name={run.mode === "team" ? "users" : "split"} size={20} /></span>
+        <span className="r-head-icon" style={tint(run.mode === "team" ? "var(--c-tasks)" : run.mode === "swarm" ? "var(--c-handoffs)" : "var(--c-split)")}><Icon name={run.mode === "team" ? "users" : run.mode === "swarm" ? "share-2" : "split"} size={20} /></span>
         <div className="grow" style={{ minWidth: 0 }}>
           <h1 className="r-title" title={run.title}>{run.title}</h1>
           <div className="r-head-badges">
-            <Badge tone={run.mode === "team" ? "var(--c-tasks)" : "var(--c-split)"}>{t(`report.modeTag.${run.mode}`)}</Badge>
+            <Badge tone={run.mode === "team" ? "var(--c-tasks)" : run.mode === "swarm" ? "var(--c-handoffs)" : "var(--c-split)"}>{t(`report.modeTag.${run.mode}`)}</Badge>
             <span className={`r-status${active ? " active" : ""}`}>
               <span className={`dot${active ? " live" : ""}`} style={{ "--tone": active ? TONE.working : TONE.idle } as CSSProperties} />
               {active ? t("report.active") : t("report.closed")}
             </span>
-            <Badge>{run.mode === "team" ? t("session.round", { round: run.round, rounds: run.rounds }) : t("session.batch", { round: run.round })}</Badge>
+            <Badge>{run.mode === "team" ? t("session.round", { round: run.round, rounds: run.rounds }) : run.mode === "swarm" ? `${run.handoffs?.length ?? 0} handoffs` : t("session.batch", { round: run.round })}</Badge>
             {run.planApproval ? <Badge tone="var(--c-plans)"><Icon name="clipboard" size={11} />{t("session.planApprovalOn")}</Badge> : null}
           </div>
         </div>
