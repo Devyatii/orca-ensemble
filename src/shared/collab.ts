@@ -574,10 +574,17 @@ export function addHandoff(run: Run, handoff: Omit<Handoff, "seq">, now: string)
   return { run: next, handoff: fresh };
 }
 
-/** Handoffs the plugin hasn't delivered yet: a member still owes the seq. */
+/** Handoffs the plugin hasn't delivered yet: a member still owes the seq, or the receiver isn't a member yet (a role name). */
 export function undeliveredHandoffs(run: Run): Handoff[] {
   const owed = new Set(run.members.filter((member) => member.handoffOwed > 0).map((member) => member.handoffOwed));
-  return run.handoffs.filter((handoff) => owed.has(handoff.seq));
+  const known = new Set(run.members.map((member) => member.agentId));
+  return run.handoffs.filter((handoff) => (handoff.kind === "goal" || handoff.kind === "pass") && (owed.has(handoff.seq) || !known.has(handoff.to)));
+}
+
+/** Points a handoff at the member that was started for it, so it counts as delivered. */
+export function resolveHandoff(run: Run, seq: number, agentId: string, now: string): Run {
+  const pointed = { ...run, updatedAt: now, handoffs: run.handoffs.map((handoff) => (handoff.seq === seq ? { ...handoff, to: agentId } : handoff)) };
+  return markHandoffDelivered(pointed, seq, now);
 }
 
 /** Clears a delivered handoff's owed marker; the caller puts the receiver back to work itself. */
