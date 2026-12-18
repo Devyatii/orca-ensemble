@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   addBatch, addPost, addTasks, assignTasks, attachPacket, batchToSummarize, claimPaths, startBatch, summarizeBatch, claimTask, completeTask, createRun, finishMember, markCollected, markInbox, markPlansNotified,
-  markVerdictsDelivered, rejectTask, reviewPlan, submitPlan, updateMember, upsertMember, type Brief, type Run,
+  markVerdictsDelivered, rejectTask, reviewPlan, submitPlan, updateMember, upsertMember, addHandoff, markHandoffDelivered, returnToLead, summarizeSwarm, type Brief, type Run,
 } from "../src/shared/collab";
 import { componentsOf, flowTotals, logEvents, MAX_EVENTS, traceRun, type FlowParty, type NewEvent } from "../src/shared/flow";
 
@@ -186,6 +186,7 @@ describe("components and totals", () => {
   it("lists a mode's components", () => {
     expect(componentsOf("team")).toEqual(["brief", "tasks", "plans", "board", "claims"]);
     expect(componentsOf("delegation")).toEqual(["split", "contexts", "reports", "summary"]);
+    expect(componentsOf("swarm")).toEqual(["brief", "handoffs", "board", "claims", "summary"]);
   });
 
   it("counts what each party wrote into and got from each component", () => {
@@ -197,5 +198,52 @@ describe("components and totals", () => {
     expect(totals.get("lead")?.get("tasks")).toEqual({ in: 2, out: 0 });
     expect(totals.get("m1")?.get("tasks")).toEqual({ in: 0, out: 1 });
     expect(totals.get("m1")?.get("brief")).toEqual({ in: 0, out: 1 });
+  });
+});
+
+describe("swarm (MA-01): goal → peer handoffs → returns → summary", () => {
+  const swarm0 = () => {
+    const created = createRun({ id: "R4", leadAgentId: "lead1", workspaceId: "w", mode: "swarm", title: "Docs", now: T0 });
+    return logEvents(created, traceRun(null, created, "lead"), T0);
+  };
+
+  it("lists a swarm run's components", () => {
+    expect(componentsOf("swarm")).toEqual(["brief", "handoffs", "board", "claims", "summary"]);
+  });
+
+  it("traces the goal to the entry member, a pass between members, the return to the lead and the summary", () => {
+    let run = swarm0();
+    run = step(run, (current) => upsertMember(current, { role: "writer", agentId: "m1", title: "writer", task: "" }, T0), "lead");
+    run = step(run, (current) => upsertMember(current, { role: "checker", agentId: "m2", title: "checker", task: "" }, T0), "lead");
+    // The goal going from the lead to the entry member (swarm uses run.brief, so we set one first).
+    run = step(run, (current) => ({ ...current, brief }), "lead");
+    run = step(run, (current) => addHandoff(current, { at: T0, from: "lead1", to: "m1", taskId: null, kind: "goal", context: "Write the docs." }, T0).run, "plugin");
+    // The entry member passes the work to the checker.
+    run = step(run, (current) => addHandoff(current, { at: at(5), from: "m1", to: "m2", taskId: null, kind: "pass", context: "Written; please check." }, at(5)).run, "m1");
+    // Both handoffs are delivered to their receivers.
+    run = step(run, (current) => markHandoffDelivered(current, 1, at(6)), "plugin");
+    run = step(run, (current) => markHandoffDelivered(current, 2, at(7)), "plugin");
+    // The checker returns its result to the lead.
+    run = step(run, (current) => returnToLead(current, "m2", "Checked and green.", at(10)), "m2");
+    // The lead sums up.
+    run = step(run, (current) => summarizeSwarm(current, "All criteria met.", at(15)), "lead");
+    const events = run.events.map((event) => `${event.component}:${event.action}:${event.direction}:${event.from}>${event.to.join("+")}`);
+    expect(events).toEqual(expect.arrayContaining([
+      "handoffs:assign:out:lead>m1",
+      "brief:deliver:out:lead>m1",
+      "handoffs:handoff:in:m1>m2",
+      "handoffs:report:in:m2>lead",
+      "summary:summarize:in:lead>",
+    ]));
+    // The board's posts are traced the same as a team run's (swarm uses the board too).
+    run = step(run, (current) => addPost(current, { author: "checker", agentId: "m2", kind: "update", text: "halfway", to: [], files: [] }, at(8)).run, "m2");
+    expect(run.events.at(-1)).toMatchObject({ component: "board", action: "post", from: "m2" });
+  });
+
+  it("keeps summary as the close component when a swarm run closes", () => {
+    let run = swarm0();
+    run = step(run, (current) => ({ ...current, status: "closed" as const }), "lead", 20);
+    const closed = run.events.at(-1);
+    expect(closed).toMatchObject({ component: "summary", action: "close", direction: "in" });
   });
 });
