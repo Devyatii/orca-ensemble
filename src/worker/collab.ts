@@ -1462,8 +1462,8 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
     name: L.brief,
     title: tr("Record the brief", "记录需求简报"),
     description: tr(
-      `Team mode (${MODE_SPECS.team.pattern}), end of intake: record the brief and the task plan you are about to show the user. Show them in full and end your turn; once the user confirms in their reply, run ${L.kickoff}. Call it again to replace them after a correction.`,
-      `团队模式（${MODE_SPECS.team.pattern}），需求对接的最后一步：记录你要展示给用户的需求简报和任务计划。完整展示后结束本轮；用户回复确认后再运行 ${L.kickoff}。用户修改后再次调用以替换。`,
+      `Team mode (${MODE_SPECS.team.pattern}), end of intake: record the brief and the task plan you are about to show the user. Show them in full and end your turn; once the user confirms in their reply, run ${L.kickoff}. Call it again to replace them after a correction. When the team auto-approves briefs, recording it starts the team at once, without asking the user.`,
+      `团队模式（${MODE_SPECS.team.pattern}），需求对接的最后一步：记录你要展示给用户的需求简报和任务计划。完整展示后结束本轮；用户回复确认后再运行 ${L.kickoff}。用户修改后再次调用以替换。团队开启了自动审批时，记录后立即启动团队，不再请用户确认。`,
     ),
     input: z.object({
       brief: BriefInput,
@@ -1489,54 +1489,65 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const tail = await orca().readTerminal(agent.id, 400);
       const chat = await chatSnapshot(agent.id);
       const recorded = { title: brief.title.trim(), goal: brief.goal.trim(), requirements: brief.requirements, acceptance: brief.acceptance, constraints: brief.constraints, outOfScope: brief.outOfScope };
-      const pending: PendingBrief & { transcript?: string[]; chat?: string[] } = { brief: recorded, roles: specs.map((spec) => spec.name), rounds: rounds ?? DEFAULT_TEAM_ROUNDS, reason: reason?.trim() ?? "", tasks: plan, planApproval: planApproval === true, seq: 0, at: now(), transcript: tail, ...(chat ? { chat } : {}) };
+      const pending: NonNullable<LeadSession["brief"]> = { brief: recorded, roles: specs.map((spec) => spec.name), rounds: rounds ?? DEFAULT_TEAM_ROUNDS, reason: reason?.trim() ?? "", tasks: plan, planApproval: planApproval === true, seq: 0, at: now(), transcript: tail, ...(chat ? { chat } : {}) };
+      // A team that auto-approves briefs starts on this one without asking the user.
+      const auto = ctx.team.autoApprove === true;
+      if (auto) pending.confirmedBy = "auto";
       if (resolved.formed.length) await store.setSessionRoles(agent.id, resolved.ctx.sessionRoles);
       await store.setPendingBrief(agent.id, pending);
-      return ok([
-        tr("Brief recorded. Show it to the user as below, with the task plan and the roles taking part, ask them to confirm or correct it, and end your turn. Don't start members yet.", "需求简报已记录。请把下面的简报、任务计划和参与角色展示给用户，请对方确认或修改，然后结束本轮。先不要启动成员。"),
-        "",
+      const shown = [
         briefText({ ...recorded, userConfirmation: "" }, lang),
         "",
         tr("Task plan:", "任务计划："),
         ...(plan.length ? planText(plan) : pending.roles.map((role, index) => tr(`${index + 1}. ${role}: its part of the brief (${role})`, `${index + 1}. ${role}：简报中属于它的部分（${role}）`))),
         "",
         tr(`Roles: ${pending.roles.join(", ")} · rounds: ${pending.rounds}${pending.planApproval ? " · plans need your approval" : ""}`, `角色：${pending.roles.join(", ")} · 轮数：${pending.rounds}${pending.planApproval ? " · 计划需要你审批" : ""}`),
+      ];
+      if (auto) {
+        const started = await startTeam(await leadContext(agent), agent.id, store.pendingBrief(agent.id) ?? pending, "");
+        if (started.isError) {
+          return fail([
+            tr(`Brief recorded. The team auto-approves briefs, but it could not start yet: ${started.text}`, `需求简报已记录。团队开启了自动审批，但暂时无法启动：${started.text}`),
+            tr(`Run ${L.kickoff} (no userConfirmation needed) once that is resolved.`, `问题解决后运行 ${L.kickoff}（不需要 userConfirmation）。`),
+          ].join("\n"));
+        }
+        return ok([
+          tr("Brief recorded and auto-approved: this team starts without asking the user. Show the user the brief and task plan below for their information; don't ask them to confirm.", "需求简报已记录并自动审批：本团队无需用户确认即开工。请把下面的简报和任务计划告知用户，不要请对方确认。"),
+          "",
+          ...shown,
+          "",
+          started.text ?? "",
+        ].join("\n"), started.structuredContent);
+      }
+      return ok([
+        tr("Brief recorded. Show it to the user as below, with the task plan and the roles taking part, ask them to confirm or correct it, and end your turn. Don't start members yet.", "需求简报已记录。请把下面的简报、任务计划和参与角色展示给用户，请对方确认或修改，然后结束本轮。先不要启动成员。"),
+        "",
+        ...shown,
         "",
         tr(`When they confirm, run ${L.kickoff} with their confirming words. When they correct it, run ${L.brief} again.`, `用户确认后，用其确认原话运行 ${L.kickoff}；用户修改后，再次运行 ${L.brief}。`),
       ].join("\n"));
     },
   });
 
-  const kickoffTool = defineTool({
-    name: L.kickoff,
-    title: tr("Start a team run", "启动团队运行"),
-    description: tr(
-      `Team mode (${MODE_SPECS.team.pattern}): start the team on the brief and task plan recorded with ${L.brief}, once the user has confirmed them. Posts the brief, fills the task board and starts the roles together. Returns at once; then end your turn: the plugin messages you when the run needs you.`,
-      `团队模式（${MODE_SPECS.team.pattern}）：用户确认后，按 ${L.brief} 记录的简报和任务计划启动团队。会发布简报、填好任务板并同时启动各角色。立即返回，之后结束你的回合：运行需要你时插件会给你发消息。`,
-    ),
-    input: z.object({
-      userConfirmation: z.string().min(1).describe(tr("The user's words confirming the brief, quoted exactly from the message they sent after you showed it", "用户确认简报的原话，必须原样引用你展示简报之后用户发的消息")),
-    }),
-    async execute({ userConfirmation }, { agent }) {
-      const ctx = await leadContext(agent);
-      if (!allowsMode(ctx.effective, "team")) return fail(refusal(ctx));
-      const pending = store.pendingBrief(agent.id);
-      if (!pending) return fail(tr(`No brief is recorded. Finish intake: run ${L.brief} with the brief and task plan, show them to the user and end your turn; start the team after they confirm.`, `还没有记录需求简报。请先完成需求对接：用 ${L.brief} 记录简报和任务计划，展示给用户并结束本轮；用户确认后再启动团队。`));
-      if (!(await userConfirmed(agent.id, pending, userConfirmation))) {
-        return fail(tr(
-          `userConfirmation must quote the user's reply to the brief recorded with ${L.brief}: a message they sent after you showed it. It does not match one. Show the user the brief, end your turn, and call this tool once they confirm. A request, or anything said before the brief, cannot confirm it.`,
-          `userConfirmation 必须引用用户对 ${L.brief} 所记录简报的回复，也就是你展示简报之后用户发的消息，现在对不上。请把简报展示给用户并结束本轮，等用户确认后再调用。需求本身或简报之前说的话都不能算确认。`,
-        ));
-      }
+  /**
+   * Starts a team run on a recorded brief the user confirmed, or the team auto-approved: posts the brief, fills the task
+   * board and starts the roles together.
+   */
+  /**
+   * Starts a team run on a recorded brief the user confirmed, or the team auto-approved: posts the brief, fills the task
+   * board and starts the roles together.
+   */
+  async function startTeam(ctx: LeadContext, leadId: string, pending: NonNullable<LeadSession["brief"]>, userConfirmation: string): Promise<Result> {
       const tasks = pending.tasks ?? [];
       const specs = teamSpecs(ctx, pending.roles, tasks);
       if (typeof specs === "string") return fail(`${specs} ${tr(`Record the brief again with ${L.brief}.`, `请用 ${L.brief} 重新记录简报。`)}`);
-      const blocked = await closeActive(agent.id, lang);
+      const blocked = await closeActive(leadId, lang);
       if (blocked) return fail(blocked);
-      await lockIfAuto(ctx, agent.id, "team");
-      const full: Brief = { ...pending.brief, userConfirmation: userConfirmation.trim() };
-      let run = await store.create(createRun({ id: store.newId(), leadAgentId: agent.id, workspaceId: ctx.workspaceId, mode: "team", title: full.title, reason: pending.reason, rounds: pending.rounds, brief: full, planApproval: pending.planApproval, language: lang, now: now() }));
-      await store.setPendingBrief(agent.id, null);
+      await lockIfAuto(ctx, leadId, "team");
+      const autoApproved = pending.confirmedBy === "auto";
+      const full: Brief = { ...pending.brief, userConfirmation: autoApproved ? "" : userConfirmation.trim(), ...(autoApproved ? { autoApproved: true } : {}) };
+      let run = await store.create(createRun({ id: store.newId(), leadAgentId: leadId, workspaceId: ctx.workspaceId, mode: "team", title: full.title, reason: pending.reason, rounds: pending.rounds, brief: full, planApproval: pending.planApproval, language: lang, now: now() }));
+      await store.setPendingBrief(leadId, null);
       const plan = tasks.length ? tasks : specs.map((spec) => ({
         title: tr(`${spec.name}: its part of the brief`, `${spec.name}：简报中属于它的部分`),
         detail: tr(`Do the part of the brief that falls to the ${spec.name} role. Split it into further tasks (${MEMBER_TOOLS.task}, action "add") when it is large.`, `完成简报中属于 ${spec.name} 角色的部分。工作量大时拆成更多任务（${MEMBER_TOOLS.task}，action "add"）。`),
@@ -1547,15 +1558,15 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       for (const lock of locks) staffing.add(lock);
       const lines: string[] = [];
       try {
-        run = await store.mutate(run.id, (current) => addTasks(addPost(current, { author: "lead", agentId: agent.id, kind: "brief", text: briefText(full, lang), to: [], files: [] }, now()).run, plan, "lead", now()).run);
+        run = await store.mutate(run.id, (current) => addTasks(addPost(current, { author: "lead", agentId: leadId, kind: "brief", text: briefText(full, lang), to: [], files: [] }, now()).run, plan, "lead", now()).run);
         const roster = rosterOf(ctx, run, specs);
         for (const spec of specs) {
           try {
-            const started = await dispatch(ctx, agent.id, spec, P.teamKickoffPrompt(run, full, roster, spec, headerFor(spec, lang)), lang);
+            const started = await dispatch(ctx, leadId, spec, P.teamKickoffPrompt(run, full, roster, spec, headerFor(spec, lang)), lang);
             run = await store.mutate(run.id, (current) => upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now()));
             lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员") : tr("started", "已启动")}`);
             if (started.note) lines.push(`  ${started.note}`);
-            const attached = started.continued ? null : await attachWorker(ctx, agent.id, started, spec, lang);
+            const attached = started.continued ? null : await attachWorker(ctx, leadId, started, spec, lang);
             if (attached) lines.push(`  ${attached}`);
           } catch (error) {
             lines.push(`- ${spec.name}: ${tr("not started", "未启动")}: ${error instanceof Error ? error.message : String(error)}`);
@@ -1573,6 +1584,30 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         "",
         tr("End your turn now. The plugin hands open tasks to idle members, starts members for roles with work, runs the review round by itself, and messages you when a plan waits for you, a member writes to you or needs the user, and when the run has finished.", "现在结束你的回合。插件会把待办任务派给空闲成员、为有任务但没有成员的角色启动成员、自动进行互评轮；有计划等你审批、有成员给你发消息或需要用户处理、运行结束时，插件会给你发消息。"),
       ].join("\n"), { runId: run.id, members: run.members.map(({ role, agentId, title }) => ({ role, agentId, title })) });
+  }
+
+  const kickoffTool = defineTool({
+    name: L.kickoff,
+    title: tr("Start a team run", "启动团队运行"),
+    description: tr(
+      `Team mode (${MODE_SPECS.team.pattern}): start the team on the brief and task plan recorded with ${L.brief}, once the user has confirmed them. Posts the brief, fills the task board and starts the roles together. Returns at once; then end your turn: the plugin messages you when the run needs you. A team that auto-approves briefs starts when ${L.brief} records one; run this only when that start failed.`,
+      `团队模式（${MODE_SPECS.team.pattern}）：用户确认后，按 ${L.brief} 记录的简报和任务计划启动团队。会发布简报、填好任务板并同时启动各角色。立即返回，之后结束你的回合：运行需要你时插件会给你发消息。开启了自动审批的团队在 ${L.brief} 记录简报时就会启动，只有那次启动失败时才需要运行它。`,
+    ),
+    input: z.object({
+      userConfirmation: z.string().optional().describe(tr("The user's words confirming the brief, quoted exactly from the message they sent after you showed it; not needed when the team auto-approves briefs", "用户确认简报的原话，必须原样引用你展示简报之后用户发的消息；团队开启自动审批时不需要")),
+    }),
+    async execute({ userConfirmation }, { agent }) {
+      const ctx = await leadContext(agent);
+      if (!allowsMode(ctx.effective, "team")) return fail(refusal(ctx));
+      const pending = store.pendingBrief(agent.id);
+      if (!pending) return fail(tr(`No brief is recorded. Finish intake: run ${L.brief} with the brief and task plan, show them to the user and end your turn; start the team after they confirm.`, `还没有记录需求简报。请先完成需求对接：用 ${L.brief} 记录简报和任务计划，展示给用户并结束本轮；用户确认后再启动团队。`));
+      if (pending.confirmedBy !== "auto" && !(userConfirmation?.trim() && (await userConfirmed(agent.id, pending, userConfirmation)))) {
+        return fail(tr(
+          `userConfirmation must quote the user's reply to the brief recorded with ${L.brief}: a message they sent after you showed it. It does not match one. Show the user the brief, end your turn, and call this tool once they confirm. A request, or anything said before the brief, cannot confirm it.`,
+          `userConfirmation 必须引用用户对 ${L.brief} 所记录简报的回复，也就是你展示简报之后用户发的消息，现在对不上。请把简报展示给用户并结束本轮，等用户确认后再调用。需求本身或简报之前说的话都不能算确认。`,
+        ));
+      }
+      return startTeam(ctx, agent.id, pending, userConfirmation ?? "");
     },
   });
 

@@ -998,7 +998,7 @@ function confirmsBrief(conversation, after, quote) {
   });
 }
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/util.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -1854,7 +1854,7 @@ function constantCatch(value) {
   return fn;
 }
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/core.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/core.js
 var _a;
 var _zodDesc = { value: void 0, enumerable: false };
 var _E = "captureStackTrace" in Error ? Error : null;
@@ -1972,7 +1972,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/errors.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -2087,7 +2087,7 @@ function formatError(error2, mapper = (issue2) => issue2.message) {
   return fieldErrors;
 }
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/parse.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -2235,7 +2235,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
   return _safeParseAsync(_Err)(schema, value, _ctx);
 };
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/regexes.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/regexes.js
 var cuid = /^[cC][0-9a-z]{6,}$/;
 var cuid2 = /^[0-9a-z]+$/;
 var ulid = /^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$/;
@@ -2293,7 +2293,7 @@ var boolean = /^(?:true|false)$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/checks.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a3;
   inst._zod ?? (inst._zod = {});
@@ -2613,7 +2613,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/doc.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -2654,14 +2654,14 @@ ${content.join("\n")}
   }
 };
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/versions.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 7
 };
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/schemas.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a3;
   inst ?? (inst = {});
@@ -4073,7 +4073,7 @@ function handleRefineResult(result, payload, input, inst) {
   }
 }
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/memoizer.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -4347,7 +4347,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/locales/en.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/locales/en.js
 var error = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -4472,7 +4472,7 @@ function en_default() {
   };
 }
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/registries.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/registries.js
 var _a2;
 var $ZodRegistry = class {
   constructor() {
@@ -4520,7 +4520,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/api.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -5028,7 +5028,7 @@ function _check(fn, params) {
   return ch;
 }
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/to-json-schema.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key2 of Reflect.ownKeys(source)) {
@@ -5558,7 +5558,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/core/json-schema-processors.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key2, value) => {
   if (agg[key2] === void 0 || value > agg[key2])
     agg[key2] = value;
@@ -6306,7 +6306,7 @@ function toJSONSchema(input, params) {
   return finalize(ctx, input);
 }
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/classic/errors.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key2, make) {
   Object.defineProperty(proto, key2, {
@@ -6351,7 +6351,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/classic/parse.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/classic/parse.js
 var parse = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -6365,7 +6365,7 @@ var safeDecode = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// ../../../../Users/ila/Desktop/Protei projects/orca-ensemble/node_modules/zod/v4/classic/schemas.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -7333,6 +7333,11 @@ var TeamSchema = object({
   goal: string2().default(""),
   /** How the lead runs a request: a fixed collaboration mode, "auto" to pick one per request, or "none". */
   mode: _enum(TEAM_MODES).default("auto"),
+  /**
+   * Team mode without the user's confirmation: once the lead records the brief and task plan, the team starts right
+   * away. Off (or left out): the user confirms them first.
+   */
+  autoApprove: boolean2().optional(),
   lead: RuntimeSchema,
   /** Fixed roles. May be empty when the team has candidate members. */
   roles: array(RoleSchema).default([]),
@@ -7472,13 +7477,14 @@ function delegationRules(team) {
     "5. Report what each role did, what was checked and what is left. Your reply after collecting the results is recorded as the batch's summary."
   ];
 }
-function teamRules() {
+function teamRules(team) {
+  const auto = team.autoApprove === true;
   return [
     `## Team mode (${MODE_SPECS.team.pattern})`,
     "You are the team's liaison and lead. You work out the requirement with the user, plan the work as tasks on a shared task board, approve and check the members' work, and integrate the result. Never pass the user's message on as it is.",
     "1. Intake: restate the request in your own words and ask what you need to know: scope, acceptance criteria, constraints, priorities, which roles should take part. Ask at most five questions at a time. During intake, do not start members and do not change files; reading the repository is fine.",
-    `2. Brief and plan: write the brief (title, goal, requirements, acceptance criteria, constraints, out of scope) and break the work into tasks: a title, details saying what done means, the role that should do it (or none for anyone), the earlier tasks it waits for, and the files it will change. Set planApproval when the user wants to approve how members go about their tasks. Record it all with \`${T.brief}\`, show the brief and the tasks to the user, ask them to confirm or correct, and end your turn.`,
-    `3. Only after the user replies to confirm it, run \`${T.kickoff}\` with \`userConfirmation\` set to their confirming words, quoted exactly. The plugin checks that the user sent them after the brief was recorded (the user may also press Confirm in the Ensemble panel). After a correction, record it again with \`${T.brief}\`.`,
+    `2. Brief and plan: write the brief (title, goal, requirements, acceptance criteria, constraints, out of scope) and break the work into tasks: a title, details saying what done means, the role that should do it (or none for anyone), the earlier tasks it waits for, and the files it will change. Set planApproval when the user wants to approve how members go about their tasks. Record it all with \`${T.brief}\`${auto ? "." : ", show the brief and the tasks to the user, ask them to confirm or correct, and end your turn."}`,
+    auto ? `3. This team auto-approves briefs: \`${T.brief}\` starts the team at once, without asking the user. Show the user the brief and the tasks for their information, without asking them to confirm, and end your turn. Run \`${T.kickoff}\` (no \`userConfirmation\`) only when that start failed.` : `3. Only after the user replies to confirm it, run \`${T.kickoff}\` with \`userConfirmation\` set to their confirming words, quoted exactly. The plugin checks that the user sent them after the brief was recorded (the user may also press Confirm in the Ensemble panel). After a correction, record it again with \`${T.brief}\`.`,
     "4. The run: the plugin posts the brief, puts the tasks on the board and starts a member for each role. Members claim ready tasks, mark them done with what they changed, and take the next one. The plugin hands open tasks to idle members and starts members for roles with work. Members message each other and you through the board. After the work the plugin runs a review round: members check each other's done tasks and send back what doesn't meet the brief.",
     `5. Lead the run without waiting in it: after \`${T.kickoff}\`, end your turn. The plugin messages you when a plan waits for your approval, a member writes to you or needs the user, and when a round has finished; messages to you also come back in your command output. Approve plans or send them back with feedback (\`${T.tasks}\`); answer questions (\`${T.broadcast}\` to several members, \`${T.send}\` to one); add, reassign, reopen with feedback, or drop tasks (\`${T.tasks}\`); then end your turn again. \`${T.wait}\` returns at once with what has come in.`,
     `6. Integrate: when the plugin tells you the run has finished, read the board (\`${T.board}\`), check every acceptance criterion against the done tasks, send back tasks that miss one and end your turn until they are done again. Then report to the user what was done, how it was checked and what is left.`,
@@ -7507,7 +7513,7 @@ function orchestratorPrompt(team, source) {
     "",
     ...delegationRules(team),
     "",
-    ...teamRules(),
+    ...teamRules(team),
     "",
     "## Rules",
     `- Start and message members only with \`${TEAM_BIN}\`. Never start them yourself with \`orca agent launch\`, \`orca orchestration\`, sub-agents or other tools: \`${TEAM_BIN}\` gives each role its own agent, model and place on the team's dashboard.`,
@@ -7791,13 +7797,14 @@ function delegationRules2(team) {
     "5. 汇报每个角色做了什么、检查了什么、还剩什么。你收集完结果后的回复会记录为这一批的总结。"
   ];
 }
-function teamRules2() {
+function teamRules2(team) {
+  const auto = team.autoApprove === true;
   return [
     `## 团队模式（${MODE_SPECS.team.pattern}）`,
     "你是团队的需求对接人和负责人。你和用户一起理清需求，把工作规划成共享任务板上的任务，审批并检查成员的工作，最后整合结果。绝不把用户的消息原样转给成员。",
     "1. 需求对接：用你自己的话复述请求，并询问你需要知道的内容：范围、验收标准、约束、优先级、哪些角色应参与。每次最多问五个问题。需求对接期间，不要启动成员，也不要修改文件；可以阅读代码库。",
-    `2. 需求简报和计划：写出需求简报（标题、目标、需求、验收标准、约束、不在范围内的内容），并把工作拆成任务：标题、说明（写清怎样算完成）、应由哪个角色来做（或不指定，任何人都可以做）、它要等待的前置任务，以及它会修改的文件。用户希望审批成员的做法时，设置 planApproval（计划审批）。用 \`${T2.brief}\` 记录这一切，把需求简报和任务展示给用户，请用户确认或修正，然后结束你的回合。`,
-    `3. 只有在用户回复确认之后，才运行 \`${T2.kickoff}\`，并把 \`userConfirmation\` 设为用户确认的原话，逐字引用。插件会检查这句话是用户在需求简报记录之后发出的（用户也可以在「智能体团队」面板中点「确认」）。用户提出修正后，用 \`${T2.brief}\` 重新记录。`,
+    `2. 需求简报和计划：写出需求简报（标题、目标、需求、验收标准、约束、不在范围内的内容），并把工作拆成任务：标题、说明（写清怎样算完成）、应由哪个角色来做（或不指定，任何人都可以做）、它要等待的前置任务，以及它会修改的文件。用户希望审批成员的做法时，设置 planApproval（计划审批）。用 \`${T2.brief}\` 记录这一切${auto ? "。" : "，把需求简报和任务展示给用户，请用户确认或修正，然后结束你的回合。"}`,
+    auto ? `3. 本团队开启了自动审批：\`${T2.brief}\` 记录后立即启动团队，不再请用户确认。把需求简报和任务告知用户（不要请对方确认），然后结束你的回合。只有那次启动失败时，才运行 \`${T2.kickoff}\`（不需要 \`userConfirmation\`）。` : `3. 只有在用户回复确认之后，才运行 \`${T2.kickoff}\`，并把 \`userConfirmation\` 设为用户确认的原话，逐字引用。插件会检查这句话是用户在需求简报记录之后发出的（用户也可以在「智能体团队」面板中点「确认」）。用户提出修正后，用 \`${T2.brief}\` 重新记录。`,
     "4. 运行过程：插件会发布需求简报，把任务放上任务板，并为每个角色启动一个成员。成员认领就绪的任务，完成后标记为完成并写明改了什么，然后接下一个。插件会把未领取的任务交给空闲的成员，并为有工作的角色启动成员。成员之间以及成员和你之间通过黑板发消息。工作完成后，插件会进行一轮评审：成员互相检查对方已完成的任务，把不符合需求简报的打回。",
     `5. 主持运行但不要在其中等待：\`${T2.kickoff}\` 之后结束你的回合。有计划等你审批、有成员给你发消息或需要用户处理、某一轮结束时，插件会给你发消息；发给你的消息也会出现在命令输出中。批准计划，或附上反馈打回（\`${T2.tasks}\`）；回答问题（\`${T2.broadcast}\` 发给多个成员，\`${T2.send}\` 发给一个成员）；新增、重新分配、附上反馈重开或取消任务（\`${T2.tasks}\`）；然后再次结束回合。\`${T2.wait}\` 会立即返回已收到的内容。`,
     `6. 整合：插件告诉你运行结束后，阅读黑板（\`${T2.board}\`），对照已完成的任务逐条检查每个验收标准，把未达标的任务打回，然后结束回合直到它们重新完成。之后向用户汇报完成了什么、如何检查的、还剩什么。`,
@@ -7827,7 +7834,7 @@ function orchestratorPrompt2(team, source) {
     "",
     ...delegationRules2(team),
     "",
-    ...teamRules2(),
+    ...teamRules2(team),
     "",
     "## 规则",
     `- 只能用 \`${TEAM_BIN}\` 启动成员和给成员发消息。绝不自己用 \`orca agent launch\`、\`orca orchestration\`、子智能体或其他工具启动成员：\`${TEAM_BIN}\` 会为每个角色设置它自己的智能体、模型，以及在团队仪表盘上的位置。`,
@@ -9236,6 +9243,7 @@ function traceRun(before, after, actor = "plugin") {
   }
   if (!prior.brief && after.brief) {
     if (after.brief.userConfirmation) add("brief", "confirm", "in", "user", [], "", clip(after.brief.userConfirmation, 160));
+    else if (after.brief.autoApproved) add("brief", "confirm", "in", "plugin", [], "", "");
     add("brief", "publish", "in", "lead", [], "", clip(after.brief.title, 120));
   }
   for (const member of after.members) {
@@ -11001,8 +11009,8 @@ ${task}` : task), lang);
     name: L.brief,
     title: tr("Record the brief", "记录需求简报"),
     description: tr(
-      `Team mode (${MODE_SPECS.team.pattern}), end of intake: record the brief and the task plan you are about to show the user. Show them in full and end your turn; once the user confirms in their reply, run ${L.kickoff}. Call it again to replace them after a correction.`,
-      `团队模式（${MODE_SPECS.team.pattern}），需求对接的最后一步：记录你要展示给用户的需求简报和任务计划。完整展示后结束本轮；用户回复确认后再运行 ${L.kickoff}。用户修改后再次调用以替换。`
+      `Team mode (${MODE_SPECS.team.pattern}), end of intake: record the brief and the task plan you are about to show the user. Show them in full and end your turn; once the user confirms in their reply, run ${L.kickoff}. Call it again to replace them after a correction. When the team auto-approves briefs, recording it starts the team at once, without asking the user.`,
+      `团队模式（${MODE_SPECS.team.pattern}），需求对接的最后一步：记录你要展示给用户的需求简报和任务计划。完整展示后结束本轮；用户回复确认后再运行 ${L.kickoff}。用户修改后再次调用以替换。团队开启了自动审批时，记录后立即启动团队，不再请用户确认。`
     ),
     input: object({
       brief: BriefInput,
@@ -11028,87 +11036,112 @@ ${check.errors.map((error2) => `- ${error2}`).join("\n")}`);
       const chat = await chatSnapshot(agent.id);
       const recorded = { title: brief.title.trim(), goal: brief.goal.trim(), requirements: brief.requirements, acceptance: brief.acceptance, constraints: brief.constraints, outOfScope: brief.outOfScope };
       const pending = { brief: recorded, roles: specs.map((spec) => spec.name), rounds: rounds ?? DEFAULT_TEAM_ROUNDS, reason: reason?.trim() ?? "", tasks: plan, planApproval: planApproval === true, seq: 0, at: now(), transcript: tail, ...chat ? { chat } : {} };
+      const auto = ctx.team.autoApprove === true;
+      if (auto) pending.confirmedBy = "auto";
       if (resolved.formed.length) await store.setSessionRoles(agent.id, resolved.ctx.sessionRoles);
       await store.setPendingBrief(agent.id, pending);
-      return ok([
-        tr("Brief recorded. Show it to the user as below, with the task plan and the roles taking part, ask them to confirm or correct it, and end your turn. Don't start members yet.", "需求简报已记录。请把下面的简报、任务计划和参与角色展示给用户，请对方确认或修改，然后结束本轮。先不要启动成员。"),
-        "",
+      const shown2 = [
         briefText({ ...recorded, userConfirmation: "" }, lang),
         "",
         tr("Task plan:", "任务计划："),
         ...plan.length ? planText(plan) : pending.roles.map((role, index) => tr(`${index + 1}. ${role}: its part of the brief (${role})`, `${index + 1}. ${role}：简报中属于它的部分（${role}）`)),
         "",
-        tr(`Roles: ${pending.roles.join(", ")} · rounds: ${pending.rounds}${pending.planApproval ? " · plans need your approval" : ""}`, `角色：${pending.roles.join(", ")} · 轮数：${pending.rounds}${pending.planApproval ? " · 计划需要你审批" : ""}`),
+        tr(`Roles: ${pending.roles.join(", ")} · rounds: ${pending.rounds}${pending.planApproval ? " · plans need your approval" : ""}`, `角色：${pending.roles.join(", ")} · 轮数：${pending.rounds}${pending.planApproval ? " · 计划需要你审批" : ""}`)
+      ];
+      if (auto) {
+        const started = await startTeam(await leadContext(agent), agent.id, store.pendingBrief(agent.id) ?? pending, "");
+        if (started.isError) {
+          return fail([
+            tr(`Brief recorded. The team auto-approves briefs, but it could not start yet: ${started.text}`, `需求简报已记录。团队开启了自动审批，但暂时无法启动：${started.text}`),
+            tr(`Run ${L.kickoff} (no userConfirmation needed) once that is resolved.`, `问题解决后运行 ${L.kickoff}（不需要 userConfirmation）。`)
+          ].join("\n"));
+        }
+        return ok([
+          tr("Brief recorded and auto-approved: this team starts without asking the user. Show the user the brief and task plan below for their information; don't ask them to confirm.", "需求简报已记录并自动审批：本团队无需用户确认即开工。请把下面的简报和任务计划告知用户，不要请对方确认。"),
+          "",
+          ...shown2,
+          "",
+          started.text ?? ""
+        ].join("\n"), started.structuredContent);
+      }
+      return ok([
+        tr("Brief recorded. Show it to the user as below, with the task plan and the roles taking part, ask them to confirm or correct it, and end your turn. Don't start members yet.", "需求简报已记录。请把下面的简报、任务计划和参与角色展示给用户，请对方确认或修改，然后结束本轮。先不要启动成员。"),
+        "",
+        ...shown2,
         "",
         tr(`When they confirm, run ${L.kickoff} with their confirming words. When they correct it, run ${L.brief} again.`, `用户确认后，用其确认原话运行 ${L.kickoff}；用户修改后，再次运行 ${L.brief}。`)
       ].join("\n"));
     }
   });
+  async function startTeam(ctx, leadId, pending, userConfirmation) {
+    const tasks = pending.tasks ?? [];
+    const specs = teamSpecs(ctx, pending.roles, tasks);
+    if (typeof specs === "string") return fail(`${specs} ${tr(`Record the brief again with ${L.brief}.`, `请用 ${L.brief} 重新记录简报。`)}`);
+    const blocked = await closeActive(leadId, lang);
+    if (blocked) return fail(blocked);
+    await lockIfAuto(ctx, leadId, "team");
+    const autoApproved = pending.confirmedBy === "auto";
+    const full = { ...pending.brief, userConfirmation: autoApproved ? "" : userConfirmation.trim(), ...autoApproved ? { autoApproved: true } : {} };
+    let run = await store.create(createRun({ id: store.newId(), leadAgentId: leadId, workspaceId: ctx.workspaceId, mode: "team", title: full.title, reason: pending.reason, rounds: pending.rounds, brief: full, planApproval: pending.planApproval, language: lang, now: now() }));
+    await store.setPendingBrief(leadId, null);
+    const plan = tasks.length ? tasks : specs.map((spec) => ({
+      title: tr(`${spec.name}: its part of the brief`, `${spec.name}：简报中属于它的部分`),
+      detail: tr(`Do the part of the brief that falls to the ${spec.name} role. Split it into further tasks (${MEMBER_TOOLS.task}, action "add") when it is large.`, `完成简报中属于 ${spec.name} 角色的部分。工作量大时拆成更多任务（${MEMBER_TOOLS.task}，action "add"）。`),
+      role: spec.name
+    }));
+    const locks = specs.map((spec) => `${run.id}:${key(spec.name)}`);
+    for (const lock of locks) staffing.add(lock);
+    const lines = [];
+    try {
+      run = await store.mutate(run.id, (current) => addTasks(addPost(current, { author: "lead", agentId: leadId, kind: "brief", text: briefText(full, lang), to: [], files: [] }, now()).run, plan, "lead", now()).run);
+      const roster = rosterOf(ctx, run, specs);
+      for (const spec of specs) {
+        try {
+          const started = await dispatch(ctx, leadId, spec, P.teamKickoffPrompt(run, full, roster, spec, headerFor(spec, lang)), lang);
+          run = await store.mutate(run.id, (current) => upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now()));
+          lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员") : tr("started", "已启动")}`);
+          if (started.note) lines.push(`  ${started.note}`);
+          const attached = started.continued ? null : await attachWorker(ctx, leadId, started, spec, lang);
+          if (attached) lines.push(`  ${attached}`);
+        } catch (error2) {
+          lines.push(`- ${spec.name}: ${tr("not started", "未启动")}: ${error2 instanceof Error ? error2.message : String(error2)}`);
+          staffFailures.set(`${run.id}:${key(spec.name)}`, { role: spec.name, message: error2 instanceof Error ? error2.message : String(error2) });
+        }
+      }
+    } finally {
+      for (const lock of locks) staffing.delete(lock);
+    }
+    return ok([
+      tr(`Team run ${run.id} "${run.title}" started, ${run.rounds} round${run.rounds === 1 ? "" : "s"}${run.planApproval ? ", plans need your approval" : ""}. The brief is post #1 on the board.`, `团队运行 ${run.id}「${run.title}」已启动，共 ${run.rounds} 轮${run.planApproval ? "，计划需要你审批" : ""}。简报是黑板上的第 1 条帖子。`),
+      ...lines,
+      "",
+      taskBoardText(run, lang, leadReadsOne),
+      "",
+      tr("End your turn now. The plugin hands open tasks to idle members, starts members for roles with work, runs the review round by itself, and messages you when a plan waits for you, a member writes to you or needs the user, and when the run has finished.", "现在结束你的回合。插件会把待办任务派给空闲成员、为有任务但没有成员的角色启动成员、自动进行互评轮；有计划等你审批、有成员给你发消息或需要用户处理、运行结束时，插件会给你发消息。")
+    ].join("\n"), { runId: run.id, members: run.members.map(({ role, agentId, title }) => ({ role, agentId, title })) });
+  }
   const kickoffTool = defineTool({
     name: L.kickoff,
     title: tr("Start a team run", "启动团队运行"),
     description: tr(
-      `Team mode (${MODE_SPECS.team.pattern}): start the team on the brief and task plan recorded with ${L.brief}, once the user has confirmed them. Posts the brief, fills the task board and starts the roles together. Returns at once; then end your turn: the plugin messages you when the run needs you.`,
-      `团队模式（${MODE_SPECS.team.pattern}）：用户确认后，按 ${L.brief} 记录的简报和任务计划启动团队。会发布简报、填好任务板并同时启动各角色。立即返回，之后结束你的回合：运行需要你时插件会给你发消息。`
+      `Team mode (${MODE_SPECS.team.pattern}): start the team on the brief and task plan recorded with ${L.brief}, once the user has confirmed them. Posts the brief, fills the task board and starts the roles together. Returns at once; then end your turn: the plugin messages you when the run needs you. A team that auto-approves briefs starts when ${L.brief} records one; run this only when that start failed.`,
+      `团队模式（${MODE_SPECS.team.pattern}）：用户确认后，按 ${L.brief} 记录的简报和任务计划启动团队。会发布简报、填好任务板并同时启动各角色。立即返回，之后结束你的回合：运行需要你时插件会给你发消息。开启了自动审批的团队在 ${L.brief} 记录简报时就会启动，只有那次启动失败时才需要运行它。`
     ),
     input: object({
-      userConfirmation: string2().min(1).describe(tr("The user's words confirming the brief, quoted exactly from the message they sent after you showed it", "用户确认简报的原话，必须原样引用你展示简报之后用户发的消息"))
+      userConfirmation: string2().optional().describe(tr("The user's words confirming the brief, quoted exactly from the message they sent after you showed it; not needed when the team auto-approves briefs", "用户确认简报的原话，必须原样引用你展示简报之后用户发的消息；团队开启自动审批时不需要"))
     }),
     async execute({ userConfirmation }, { agent }) {
       const ctx = await leadContext(agent);
       if (!allowsMode(ctx.effective, "team")) return fail(refusal(ctx));
       const pending = store.pendingBrief(agent.id);
       if (!pending) return fail(tr(`No brief is recorded. Finish intake: run ${L.brief} with the brief and task plan, show them to the user and end your turn; start the team after they confirm.`, `还没有记录需求简报。请先完成需求对接：用 ${L.brief} 记录简报和任务计划，展示给用户并结束本轮；用户确认后再启动团队。`));
-      if (!await userConfirmed(agent.id, pending, userConfirmation)) {
+      if (pending.confirmedBy !== "auto" && !(userConfirmation?.trim() && await userConfirmed(agent.id, pending, userConfirmation))) {
         return fail(tr(
           `userConfirmation must quote the user's reply to the brief recorded with ${L.brief}: a message they sent after you showed it. It does not match one. Show the user the brief, end your turn, and call this tool once they confirm. A request, or anything said before the brief, cannot confirm it.`,
           `userConfirmation 必须引用用户对 ${L.brief} 所记录简报的回复，也就是你展示简报之后用户发的消息，现在对不上。请把简报展示给用户并结束本轮，等用户确认后再调用。需求本身或简报之前说的话都不能算确认。`
         ));
       }
-      const tasks = pending.tasks ?? [];
-      const specs = teamSpecs(ctx, pending.roles, tasks);
-      if (typeof specs === "string") return fail(`${specs} ${tr(`Record the brief again with ${L.brief}.`, `请用 ${L.brief} 重新记录简报。`)}`);
-      const blocked = await closeActive(agent.id, lang);
-      if (blocked) return fail(blocked);
-      await lockIfAuto(ctx, agent.id, "team");
-      const full = { ...pending.brief, userConfirmation: userConfirmation.trim() };
-      let run = await store.create(createRun({ id: store.newId(), leadAgentId: agent.id, workspaceId: ctx.workspaceId, mode: "team", title: full.title, reason: pending.reason, rounds: pending.rounds, brief: full, planApproval: pending.planApproval, language: lang, now: now() }));
-      await store.setPendingBrief(agent.id, null);
-      const plan = tasks.length ? tasks : specs.map((spec) => ({
-        title: tr(`${spec.name}: its part of the brief`, `${spec.name}：简报中属于它的部分`),
-        detail: tr(`Do the part of the brief that falls to the ${spec.name} role. Split it into further tasks (${MEMBER_TOOLS.task}, action "add") when it is large.`, `完成简报中属于 ${spec.name} 角色的部分。工作量大时拆成更多任务（${MEMBER_TOOLS.task}，action "add"）。`),
-        role: spec.name
-      }));
-      const locks = specs.map((spec) => `${run.id}:${key(spec.name)}`);
-      for (const lock of locks) staffing.add(lock);
-      const lines = [];
-      try {
-        run = await store.mutate(run.id, (current) => addTasks(addPost(current, { author: "lead", agentId: agent.id, kind: "brief", text: briefText(full, lang), to: [], files: [] }, now()).run, plan, "lead", now()).run);
-        const roster = rosterOf(ctx, run, specs);
-        for (const spec of specs) {
-          try {
-            const started = await dispatch(ctx, agent.id, spec, P.teamKickoffPrompt(run, full, roster, spec, headerFor(spec, lang)), lang);
-            run = await store.mutate(run.id, (current) => upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now()));
-            lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员") : tr("started", "已启动")}`);
-            if (started.note) lines.push(`  ${started.note}`);
-            const attached = started.continued ? null : await attachWorker(ctx, agent.id, started, spec, lang);
-            if (attached) lines.push(`  ${attached}`);
-          } catch (error2) {
-            lines.push(`- ${spec.name}: ${tr("not started", "未启动")}: ${error2 instanceof Error ? error2.message : String(error2)}`);
-            staffFailures.set(`${run.id}:${key(spec.name)}`, { role: spec.name, message: error2 instanceof Error ? error2.message : String(error2) });
-          }
-        }
-      } finally {
-        for (const lock of locks) staffing.delete(lock);
-      }
-      return ok([
-        tr(`Team run ${run.id} "${run.title}" started, ${run.rounds} round${run.rounds === 1 ? "" : "s"}${run.planApproval ? ", plans need your approval" : ""}. The brief is post #1 on the board.`, `团队运行 ${run.id}「${run.title}」已启动，共 ${run.rounds} 轮${run.planApproval ? "，计划需要你审批" : ""}。简报是黑板上的第 1 条帖子。`),
-        ...lines,
-        "",
-        taskBoardText(run, lang, leadReadsOne),
-        "",
-        tr("End your turn now. The plugin hands open tasks to idle members, starts members for roles with work, runs the review round by itself, and messages you when a plan waits for you, a member writes to you or needs the user, and when the run has finished.", "现在结束你的回合。插件会把待办任务派给空闲成员、为有任务但没有成员的角色启动成员、自动进行互评轮；有计划等你审批、有成员给你发消息或需要用户处理、运行结束时，插件会给你发消息。")
-      ].join("\n"), { runId: run.id, members: run.members.map(({ role, agentId, title }) => ({ role, agentId, title })) });
+      return startTeam(ctx, agent.id, pending, userConfirmation ?? "");
     }
   });
   const tasksTool = defineTool({
@@ -11871,7 +11904,7 @@ function pendingView(lead) {
     planApproval: pending.planApproval,
     tasks: (pending.tasks ?? []).map((task) => ({ title: task.title, detail: task.detail ?? "", role: task.role ?? null, after: (task.after ?? []).map(String), files: task.files ?? [] })),
     at: pending.at,
-    confirmed: pending.confirmedBy === "panel"
+    confirmed: !!pending.confirmedBy
   };
 }
 var sourceText2 = (lead) => lead.source.kind === "file" ? lead.source.file : lead.source.kind === "preset" ? "preset" : "inline";
@@ -12867,7 +12900,7 @@ async function activate(orca2) {
     const active = store2.activeRuns();
     const working = active.reduce((sum, run) => sum + run.members.filter((member) => member.state === "working").length, 0);
     const attention = active.some((run) => run.members.some((member) => member.state === "attention"));
-    const briefs = store2.leads().filter((lead) => lead.brief && !lead.endedAt).length;
+    const briefs = store2.leads().filter((lead) => lead.brief && !lead.brief.confirmedBy && !lead.endedAt).length;
     const zh = locale.toLowerCase().startsWith("zh");
     const text2 = active.length ? zh ? `团队 ${active.length} · ${working} 工作中${briefs ? ` · ${briefs} 待确认` : ""}` : `Teams ${active.length} · ${working} working${briefs ? ` · ${briefs} to confirm` : ""}` : briefs ? zh ? `团队 · ${briefs} 待确认` : `Teams · ${briefs} to confirm` : zh ? "团队" : "Teams";
     await orca2.host.call("statusBar.update", { id: "teams", text: text2, icon: "bot", tone: attention ? "warning" : briefs ? "accent" : working ? "success" : "neutral", tooltip: zh ? "智能体团队：打开面板" : "Ensemble: open the panel", visible: true }).catch(() => void 0);

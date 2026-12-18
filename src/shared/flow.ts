@@ -109,6 +109,7 @@ export function traceRun(before: Run | null, after: Run, actor: FlowParty = "plu
 
   if (!prior.brief && after.brief) {
     if (after.brief.userConfirmation) add("brief", "confirm", "in", "user", [], "", clip(after.brief.userConfirmation, 160));
+    else if (after.brief.autoApproved) add("brief", "confirm", "in", "plugin", [], "", "");
     add("brief", "publish", "in", "lead", [], "", clip(after.brief.title, 120));
   }
 

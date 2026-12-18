@@ -499,6 +499,10 @@ export function BriefPage({ run }: PageProps) {
           <div className="r-field-label">{t("flow.brief.confirmation")}</div>
           <div className="r-text">“{brief.userConfirmation}”</div>
         </div>
+      ) : brief.autoApproved ? (
+        <div className="r-quote">
+          <div className="r-text">{t("flow.brief.autoApproved")}</div>
+        </div>
       ) : null}
       {sentTo.length ? (
         <div className="r-brief-sent">

@@ -16,8 +16,10 @@ export interface Brief {
   acceptance: string[];
   constraints: string[];
   outOfScope: string[];
-  /** The user's own words confirming the brief, quoted by the lead. */
+  /** The user's own words confirming the brief, quoted by the lead; empty when the team auto-approved it. */
   userConfirmation: string;
+  /** The team auto-approves briefs: the run started without asking the user. */
+  autoApproved?: boolean;
 }
 
 export interface BoardPost {

@@ -99,6 +99,11 @@ export const TeamSchema = z
     goal: z.string().default(""),
     /** How the lead runs a request: a fixed collaboration mode, "auto" to pick one per request, or "none". */
     mode: z.enum(TEAM_MODES).default("auto"),
+    /**
+     * Team mode without the user's confirmation: once the lead records the brief and task plan, the team starts right
+     * away. Off (or left out): the user confirms them first.
+     */
+    autoApprove: z.boolean().optional(),
     lead: RuntimeSchema,
     /** Fixed roles. May be empty when the team has candidate members. */
     roles: z.array(RoleSchema).default([]),
