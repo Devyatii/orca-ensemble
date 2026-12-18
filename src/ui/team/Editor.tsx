@@ -18,8 +18,8 @@ type BrokenDraft = Extract<Draft, { kind: "broken" }>;
 type Patch = (team: TeamDraft) => TeamDraft;
 
 const ROLE_TONES = ["var(--c-tasks)", "var(--c-board)", "var(--c-plans)", "var(--c-claims)", "var(--c-brief)", "var(--c-reports)", "var(--c-split)", "var(--c-contexts)"];
-const MODE_ICON: Record<TeamMode, string> = { auto: "sparkles", team: "users", delegation: "split", none: "bot" };
-const MODE_FACETS: Record<TeamMode, string[]> = { auto: ["perRequest", "locked"], team: ["intake", "shared"], delegation: ["isolated", "reports"], none: ["solo"] };
+const MODE_ICON: Record<TeamMode, string> = { auto: "sparkles", team: "users", delegation: "split", swarm: "share-2", none: "bot" };
+const MODE_FACETS: Record<TeamMode, string[]> = { auto: ["perRequest", "locked"], team: ["intake", "shared"], delegation: ["isolated", "reports"], swarm: ["intake", "handoff"], none: ["solo"] };
 const SECTIONS = [
   { id: "overview", icon: "file-text" },
   { id: "collab", icon: "layers" },
@@ -44,7 +44,7 @@ const modeHint = (mode: TeamMode) => {
   const hint = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
   return hint.charAt(0).toUpperCase() + hint.slice(1);
 };
-const modePattern = (mode: TeamMode) => (mode === "auto" ? `${MODE_SPECS.team.pattern} · ${MODE_SPECS.delegation.pattern}` : mode === "none" ? "" : MODE_SPECS[mode].pattern);
+const modePattern = (mode: TeamMode) => (mode === "auto" ? `${MODE_SPECS.team.pattern} · ${MODE_SPECS.delegation.pattern} · ${MODE_SPECS.swarm.pattern}` : mode === "none" ? "" : MODE_SPECS[mode].pattern);
 
 const blankDraft = (name = ""): TeamDraft => toDraft(blankTeam(name) as unknown as Record<string, unknown>).team;
 
