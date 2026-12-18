@@ -69,6 +69,7 @@ function cases(): Array<[string, string, string]> {
   return [
     both("orchestratorPrompt", (m) => m.orchestratorPrompt, team, ".agents/teams/web.team.json"),
     both("orchestratorPrompt (no roles)", (m) => m.orchestratorPrompt, bare, "preset web"),
+    both("orchestratorPrompt (auto-approve)", (m) => m.orchestratorPrompt, { ...team, autoApprove: true }, ".agents/teams/web.team.json"),
     both("leadStartPrompt (request)", (m) => m.leadStartPrompt, team, "web", "Add a login page"),
     both("leadStartPrompt (no request)", (m) => m.leadStartPrompt, team, "web", "  "),
     both("teamChangedMessage", (m) => m.teamChangedMessage, team, "web.team.json"),
@@ -191,5 +192,15 @@ describe("Chinese prompts", () => {
 
   it("has no em dash pair anywhere in the source", () => {
     expect(readFileSync(new URL("../src/shared/prompt-zh.ts", import.meta.url), "utf8")).not.toContain("——");
+  });
+});
+
+describe("auto-approve in the lead's instructions", () => {
+  it("tells the lead that recording the brief starts the team, only when the team sets it", () => {
+    const team = makeTeam();
+    expect(en.orchestratorPrompt({ ...team, autoApprove: true }, "web")).toContain("This team auto-approves briefs");
+    expect(zh.orchestratorPrompt({ ...team, autoApprove: true }, "web")).toContain("本团队开启了自动审批");
+    expect(en.orchestratorPrompt(team, "web")).not.toContain("auto-approves");
+    expect(en.orchestratorPrompt(team, "web")).toContain("Only after the user replies to confirm it");
   });
 });

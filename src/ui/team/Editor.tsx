@@ -32,7 +32,7 @@ type SectionId = (typeof SECTIONS)[number]["id"];
 /** The section a field is shown in. */
 function sectionOf(field: string): SectionId {
   const head = field.split(".")[0];
-  if (head === "mode" || head === "language" || head === "maxMembers") return "collab";
+  if (head === "mode" || head === "language" || head === "maxMembers" || head === "autoApprove") return "collab";
   if (head === "lead" || head === "roles" || head === "candidates") return head;
   return "overview";
 }
@@ -585,6 +585,7 @@ export function Editor({ session, variant = "file", onBack }: { session: DocSess
                   <span className="te-fact"><Icon name="crown" size={13} /><span className="mono">{runtimeLabel({ agent: team.lead.agent || "?", model: team.lead.model, effort: team.lead.effort })}</span></span>
                   <span className="te-fact"><Icon name="users" size={13} />{t("editor.roleCount", { count: team.roles.length })}</span>
                   <span className="te-fact"><Icon name="boxes" size={13} />{t("editor.candidateCount", { count: team.candidates.length })}</span>
+                  {team.autoApprove ? <span className="te-fact"><Icon name="zap" size={13} />{t("editor.section.autoApprove")}</span> : null}
                   {team.language ? <span className="te-fact"><Icon name="languages" size={13} />{team.language === "zh" ? "中文" : "English"}</span> : null}
                   {team.preset ? <span className="te-fact"><Icon name="star" size={13} />{t("editor.fromPreset", { name: team.preset.name })}</span> : null}
                 </div>
@@ -600,6 +601,13 @@ export function Editor({ session, variant = "file", onBack }: { session: DocSess
                   </div>
                   <Segmented<LanguageChoice> value={language} options={languageOptions()} onChange={(value) => apply((draft) => ({ ...draft, language: value === "auto" ? undefined : value }))} />
                 </div>
+                <label className={`te-lang te-auto${team.mode === "delegation" || team.mode === "none" ? " off" : ""}`} data-field="autoApprove">
+                  <input type="checkbox" checked={team.autoApprove === true} onChange={(event) => { const on = event.target.checked; apply((draft) => ({ ...draft, autoApprove: on ? true : undefined })); }} />
+                  <div className="grow">
+                    <div className="te-label-strong"><Icon name="zap" size={14} />{t("editor.section.autoApprove")}</div>
+                    <div className="te-hint">{t("editor.section.autoApproveHint")}</div>
+                  </div>
+                </label>
                 <TeamSizeField value={team.maxMembers} onChange={(maxMembers) => apply((draft) => ({ ...draft, maxMembers }), "maxMembers")} />
               </Section>
 
