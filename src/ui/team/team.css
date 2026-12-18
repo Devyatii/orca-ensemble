@@ -81,6 +81,7 @@
 .te-mode.m-auto { --tone: var(--c-summary); }
 .te-mode.m-team { --tone: var(--c-board); }
 .te-mode.m-delegation { --tone: var(--c-split); }
+.te-mode.m-swarm { --tone: var(--c-handoffs); }
 .te-mode:hover:not(:disabled) { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
 .te-mode.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 6%, var(--card)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 17%, transparent); }
 .te-mode:disabled { cursor: default; }

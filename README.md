@@ -16,7 +16,8 @@
 | --- | --- | --- |
 | **Team** | MA-08, shared board | Intake with you first (the lead restates the request and asks), then a brief and a task plan you confirm (or, with **Auto-approve** on, that start right away). Members share a task board (dependencies, atomic claims, the plugin hands ready tasks to idle members), post on a team board (questions, findings, answers), claim the files they edit, optionally get their plans approved, and review each other's done tasks in a review round. |
 | **Delegation** | MA-04, orchestrator–workers | The lead splits the request into self-contained packets, one per role; each member works alone in its own context and reports only to the lead, who sums up. |
-| **Auto** | | The lead picks team or delegation per request; the first run fixes the session to that mode. |
+| **Swarm** | MA-01, peer handoffs | The lead agrees a goal and success criteria with you, hands the goal to one entry member, and the work then passes between members (`agent-team handoff`, each carrying its progress) until they report back; the lead sums up. |
+| **Auto** | | The lead picks team, delegation or swarm per request; the first run fixes the session to that mode. |
 | **None** | | No members: the lead works alone. |
 
 Everything the team does is recorded as a **data flow**: who wrote into which part of the mode (the brief, the task board, plan approval, the board, file claims; or the split, the sub-agent contexts, the reports and the summary) and what each part handed to whom. The plugin shows it live.
@@ -169,6 +170,7 @@ Versions: each release is a git tag `vX.Y.Z`, the version in `orca-plugin.json` 
 | --- | --- | --- |
 | **团队** | MA-08，共享黑板 | 先需求对接：协调器复述需求、提问，再写出需求简报和任务计划，由你确认（开启**自动审批**后则直接开工）。成员共用任务板（依赖、原子认领、插件把就绪任务派给空闲成员），在团队黑板上提问、报告问题、回答，认领要改的文件，可选计划审批，最后一轮互相评审已完成的任务。 |
 | **委派** | MA-04，编排者-执行者 | 协调器把需求拆成独立的任务包，每个角色一个；成员各自在自己的上下文里完成，只向协调器汇报，协调器汇总。 |
+| **蜂群** | MA-01，对等交接 | 协调器与你商定目标和成功标准，把目标交给一个入口成员；工作在成员之间传递（`agent-team handoff`，每次附上当前进展），直到成员交回结果；协调器汇总。 |
 | **自动** | | 协调器按需求选择团队或委派；第一次运行后整个会话固定为该模式。 |
 | **无** | | 不启动成员，协调器独自完成。 |
 

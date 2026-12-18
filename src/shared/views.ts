@@ -22,6 +22,8 @@ export interface RunView {
   claims: { role: string; path: string }[];
   events: RunEvent[];
   batches: { round: number; title: string; packets: number; warnings: number; followUp: boolean; summarized: boolean }[];
+  /** Swarm runs: each handoff between agents (the goal, a pass between members, a result back, the lead's summary). */
+  handoffs: { seq: number; at: string; from: string; to: string; taskId: string | null; kind: "goal" | "pass" | "return" | "summary"; context: string }[];
 }
 
 export interface RunDetail {
@@ -46,6 +48,8 @@ export interface RunDetail {
   claims: { role: string; agentId: string; path: string; at: string }[];
   events: RunEvent[];
   batches: { round: number; title: string; reason: string; at: string; taskIds: string[]; warnings: string[]; followUp: boolean; summary: string; summaryAt: string | null }[];
+  /** Swarm runs: each handoff between agents. */
+  handoffs: { seq: number; at: string; from: string; to: string; taskId: string | null; kind: "goal" | "pass" | "return" | "summary"; context: string }[];
 }
 
 export interface PendingBriefView {
